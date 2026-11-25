@@ -25,6 +25,8 @@ export interface LocalKeiRuntimeConnection {
   listModels(): Promise<Array<{ id: string; name?: string }>>;
 }
 
+export type LocalKeiModelOptions = Pick<LocalKeiRuntimeOptions, "configPath" | "socketPath">;
+
 /**
  * Connect to the installed local kei-proxy daemon. The runtime token is read
  * from the owner-only `kei` config and retained only in process memory for
@@ -36,13 +38,7 @@ export async function connectLocalKeiRuntime(
   if (!options.identitySource.trim()) {
     throw new Error("a registered Kei harness identity source is required");
   }
-  const configPath = options.configPath ?? join(homedir(), ".config", "kei.yaml");
-  const runtimeToken = await readRuntimeToken(configPath);
-  const socketPath = resolveSocketPath(options.socketPath);
-  const socketClient = new KeiProxySocketAuthorizeClient({
-    socketPath,
-    env: { KEI_RUNTIME_TOKEN: runtimeToken },
-  });
+  const socketClient = await createSocketClient(options);
   const authorizationClient = new KeiProxySocketAuthorizationClient(
     options.identitySource,
     socketClient,
@@ -50,13 +46,37 @@ export async function connectLocalKeiRuntime(
   return {
     policy: new KeiProxyEvaluator(authorizationClient),
     async listModels() {
-      const models = await socketClient.listModels();
-      return models.map((model) => ({
-        id: model.id as string,
-        ...(typeof model.name === "string" ? { name: model.name } : {}),
-      }));
+      return safeModelList(socketClient);
     },
   };
+}
+
+/** Read-only model discovery against the local runtime; no session or tool call. */
+export async function listLocalKeiModels(
+  options: LocalKeiModelOptions = {},
+): Promise<Array<{ id: string; name?: string }>> {
+  return safeModelList(await createSocketClient(options));
+}
+
+async function createSocketClient(
+  options: LocalKeiModelOptions,
+): Promise<KeiProxySocketAuthorizeClient> {
+  const configPath = options.configPath ?? join(homedir(), ".config", "kei.yaml");
+  const runtimeToken = await readRuntimeToken(configPath);
+  return new KeiProxySocketAuthorizeClient({
+    socketPath: resolveSocketPath(options.socketPath),
+    env: { KEI_RUNTIME_TOKEN: runtimeToken },
+  });
+}
+
+async function safeModelList(
+  client: KeiProxySocketAuthorizeClient,
+): Promise<Array<{ id: string; name?: string }>> {
+  const models = await client.listModels();
+  return models.map((model) => ({
+    id: model.id as string,
+    ...(typeof model.name === "string" ? { name: model.name } : {}),
+  }));
 }
 
 export function resolveSocketPath(explicitPath?: string): string {

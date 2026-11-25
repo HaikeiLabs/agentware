@@ -21,9 +21,10 @@ npm --prefix ../../../typescript ci
 npm --prefix ../../../typescript run build
 npm ci
 npm test
+npm run runtime:models
 ```
 
-The tests use deterministic fake policy and local configuration; they do not contact Kei, a model provider, or a connector.
+`runtime:models` reads the owner-only local config and requests the model list from the local daemon; it does not authorize a tool call or invoke a model. The tests use deterministic fake policy and local configuration; they do not contact Kei, a model provider, or a connector.
 
 ## Connect to a local Kei runtime
 
