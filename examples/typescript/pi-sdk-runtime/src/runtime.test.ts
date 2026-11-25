@@ -1,8 +1,12 @@
 import assert from "node:assert/strict";
+import { chmod, mkdtemp, rm, writeFile } from "node:fs/promises";
 import test from "node:test";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { Action, keiProxyToolArgsDigest } from "@haikeilabs/agentware";
 import type { CallerContext, Decision, LocalPolicyEvaluator } from "@haikeilabs/agentware";
 import { createDemoRegistry } from "./demo-tool.js";
+import { connectLocalKeiRuntime } from "./local-runtime.js";
 import { createPiToolAdapters } from "./runtime.js";
 
 const caller: CallerContext = {
@@ -120,6 +124,40 @@ test("policy errors fail closed", async () => {
   const result = await invoke(tools[0]!);
   assert.equal(result.isError, true);
   assert.match(JSON.stringify(result.content), /denied by policy/);
+});
+
+test("local runtime adapter reads owner-only config without calling authorize", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "kei-pi-runtime-test-"));
+  const configPath = join(directory, "kei.yaml");
+  try {
+    await writeFile(configPath, `runtime_token: test-only-secret
+`, { mode: 0o600 });
+    const runtime = await connectLocalKeiRuntime({
+      identitySource: "custom",
+      configPath,
+      socketPath: join(directory, "runtime.sock"),
+    });
+    assert.equal(typeof runtime.policy.evaluate, "function");
+    assert.equal(typeof runtime.listModels, "function");
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
+test("local runtime adapter refuses group/world-readable config", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "kei-pi-runtime-test-"));
+  const configPath = join(directory, "kei.yaml");
+  try {
+    await writeFile(configPath, `runtime_token: test-only-secret
+`, { mode: 0o600 });
+    await chmod(configPath, 0o644);
+    await assert.rejects(
+      connectLocalKeiRuntime({ identitySource: "custom", configPath, socketPath: "/tmp/not-used.sock" }),
+      /owner-only Kei runtime config/,
+    );
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
 });
 
 test("agent definitions cannot select tools absent from the host registry", () => {

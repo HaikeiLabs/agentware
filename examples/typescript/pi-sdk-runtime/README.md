@@ -23,17 +23,22 @@ npm ci
 npm test
 ```
 
-The tests use a deterministic local policy evaluator; they do not contact Kei, a model provider, or a connector.
+The tests use deterministic fake policy and local configuration; they do not contact Kei, a model provider, or a connector.
 
-## Host wiring sketch
+## Connect to a local Kei runtime
+
+`connectLocalKeiRuntime()` reads `~/.config/kei.yaml` only if it is a regular, owner-only file, retains the token in memory, and calls the local daemon over its Unix socket. On macOS it uses `$TMPDIR/kei-proxy/runtime.sock`; `KEI_RUNTIME_SOCKET_PATH` can override that. The connection exposes Agentware policy evaluation and a safe list of runtime model IDs/names.
 
 ```ts
+const runtime = await connectLocalKeiRuntime({ identitySource: registeredHarnessIdentitySource });
+const availableModels = await runtime.listModels();
+
 const handle = await createPiAgentSession({
   definition: demoAgent,
   registry: createDemoRegistry(),
-  policy: hostOwnedPolicyEvaluator, // Agentware policy adapter, injected by trusted host code
-  caller: authenticatedCallerContext, // supplied by the invocation adapter
-  modelProfiles: keiModelProfileResolver, // host-owned profile and credential resolution
+  policy: runtime.policy,
+  caller: authenticatedCallerContext, // from a trusted invocation adapter
+  modelProfiles: hostPiModelProfileResolver(availableModels),
   cwd: hostWorkingDirectory,
   agentDir: hostPiAgentDirectory,
 });
@@ -41,8 +46,8 @@ const handle = await createPiAgentSession({
 await handle.session.prompt("Please echo the word hello.");
 ```
 
-The model-profile resolver and caller context are injected by trusted host code. Never construct caller identity from agent instructions or user-provided tool arguments. `createDemoRegistry()` includes one harmless `demo.echo` implementation; its Agentware manifest registration is metadata, not a permission grant.
+The model-profile resolver and caller context are injected by trusted host code. Never construct caller identity from agent instructions or user-provided tool arguments. `identitySource` must match the registered harness identity namespace. `createDemoRegistry()` includes one harmless `demo.echo` implementation; its Agentware manifest registration is metadata, not a permission grant. The local connection does not register tools or change policies; a tool absent from the runtime registry or without an allow policy remains denied. The Pi model-profile resolver is still host-owned; this adapter only discovers model IDs/names.
 
-**Open integration mismatch:** the current TypeScript `KeiProxyEvaluator` derives `resource(s)` from tool arguments, while the harness contract says authorize by tool name only and let the catalog resolve resource patterns. This prototype keeps the policy evaluator injectable and does not wire a live proxy client until that contract is reconciled. The tests use a deterministic fake evaluator.
+**Open integration mismatch:** the current TypeScript `KeiProxyEvaluator` derives `resource(s)` from tool arguments, while the harness contract says authorize by tool name only and let the catalog resolve resource patterns. The local adapter uses Agentware's current socket/evaluator APIs, but this mismatch still needs reconciliation before trusting live decisions. No authorization or model-completion call is made by the tests.
 
 This slice does not implement a CLI/API/chat adapter, durable workflow state, scheduling, retries, checkpoint/resume, or deployment packaging. Those are separate ports/layers to define after validating this harness boundary.
