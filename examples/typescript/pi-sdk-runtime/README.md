@@ -24,22 +24,22 @@ npm test
 npm run runtime:models
 ```
 
-`runtime:models` reads the owner-only local config and requests the model list from the local daemon; it does not authorize a tool call or invoke a model. The tests use deterministic fake policy and local configuration; they do not contact Kei, a model provider, or a connector.
+`runtime:models` is a legacy read-only discovery check, not an inference test. It does not authorize a tool call or invoke a model. The checked runtime source's model-config route, rather than a daemon inference route, is the basis for the prototype model adapter. The tests use deterministic fake policy and local configuration; they do not contact Kei, a model provider, or a connector.
 
 ## Connect to a local Kei runtime
 
-`connectLocalKeiRuntime()` reads `~/.config/kei.yaml` only if it is a regular, owner-only file, retains the token in memory, and calls the local daemon over its Unix socket. On macOS it uses `$TMPDIR/kei-proxy/runtime.sock`; `KEI_RUNTIME_SOCKET_PATH` can override that. The connection exposes Agentware policy evaluation and a safe list of runtime model IDs/names.
+`connectLocalKeiRuntime()` reads `~/.config/kei.yaml` only if it is a regular, owner-only file, retains the token in memory, and calls the local daemon over its Unix socket. On macOS it uses `$TMPDIR/kei-proxy/runtime.sock`; `KEI_RUNTIME_SOCKET_PATH` can override that. The connection exposes Agentware policy evaluation plus a legacy read-only model-list helper. Do not use model discovery as inference routing. The direct model-config resolver is not yet wired into this example: the decision is to resolve the runtime-assigned default profile, then call its provider directly from the tenant-side host. See [MODEL-ADAPTER-DECISIONS.md](MODEL-ADAPTER-DECISIONS.md) for credential, identity, and audit limitations.
 
 ```ts
 const runtime = await connectLocalKeiRuntime({ identitySource: registeredHarnessIdentitySource });
-const availableModels = await runtime.listModels();
+const modelProfiles = hostPiModelProfileResolver; // host-owned resolver; direct model-config adapter is pending
 
 const handle = await createPiAgentSession({
   definition: demoAgent,
   registry: createDemoRegistry(),
   policy: runtime.policy,
   caller: authenticatedCallerContext, // from a trusted invocation adapter
-  modelProfiles: hostPiModelProfileResolver(availableModels),
+  modelProfiles,
   cwd: hostWorkingDirectory,
   agentDir: hostPiAgentDirectory,
 });
