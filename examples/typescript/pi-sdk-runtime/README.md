@@ -24,7 +24,15 @@ npm test
 npm run runtime:models
 ```
 
-`runtime:models` is a legacy read-only discovery check, not an inference route. The adapter now reads assigned config from the local runtime's `/v1/model-config` and calls the provider directly. Tests use a mock Unix socket and a local fake OpenAI-compatible provider; they do not contact Kei, a real model provider, or a connector.
+`runtime:models` is a legacy read-only discovery check, not an inference route. The adapter reads assigned config from the local runtime's `/v1/model-config` and calls the provider directly. Tests use a mock Unix socket and a local fake OpenAI-compatible provider; they do not contact Kei, a real model provider, or a connector.
+
+For a **live, no-tools smoke test**, start the local runtime with an active default model profile, then run from this directory:
+
+```sh
+printf 'Reply with READY.' | npm run runtime:prompt
+```
+
+This sends the prompt directly to the assigned provider and may incur provider charges. It exposes no tools, performs no tool authorization, and does not pin agent/profile IDs; use only for a prototype check, not a pilot.
 
 ## Connect to a local Kei runtime
 

@@ -1,0 +1,58 @@
+import { ToolRegistry } from "@haikeilabs/agentware";
+import type { AgentDefinition } from "./agent-definition.js";
+import { connectLocalKeiRuntime } from "./local-runtime.js";
+import { createLocalModelProfileResolver, RUNTIME_ASSIGNED_DEFAULT } from "./model-profile.js";
+import { createPiAgentSession } from "./runtime.js";
+
+async function readPrompt(): Promise<string> {
+  process.stdin.setEncoding("utf8");
+  let prompt = "";
+  for await (const chunk of process.stdin) {
+    prompt += chunk;
+    if (Buffer.byteLength(prompt, "utf8") > 64 * 1024) {
+      throw new Error("prompt exceeds the 64 KiB smoke-test limit");
+    }
+  }
+  if (!prompt.trim()) throw new Error("provide a prompt on stdin");
+  return prompt;
+}
+
+async function main(): Promise<void> {
+  const prompt = await readPrompt();
+  const runtime = await connectLocalKeiRuntime({ identitySource: "pi-sdk-runtime-smoke" });
+  const definition: AgentDefinition = {
+    id: "pi-runtime-smoke",
+    version: "1",
+    instructions: "Answer the caller directly. This smoke test has no tools.",
+    modelProfileId: RUNTIME_ASSIGNED_DEFAULT,
+    toolIds: [],
+  };
+  const handle = await createPiAgentSession({
+    definition,
+    registry: new ToolRegistry(),
+    policy: runtime.policy,
+    caller: {
+      trusted: false,
+      user_id: "local-model-smoke",
+      invoking_subject: "local-model-smoke",
+      session_id: "local-model-smoke",
+    },
+    modelProfiles: createLocalModelProfileResolver(runtime),
+    cwd: process.cwd(),
+    agentDir: process.cwd(),
+  });
+
+  try {
+    await handle.session.prompt(prompt, { expandPromptTemplates: false });
+    const answer = handle.session.getLastAssistantText();
+    if (!answer) throw new Error("model returned no assistant text");
+    process.stdout.write(`${answer}\n`);
+  } finally {
+    handle.session.dispose();
+  }
+}
+
+main().catch(() => {
+  process.stderr.write("Pi local model smoke test failed. Check runtime readiness and provider configuration.\n");
+  process.exitCode = 1;
+});
