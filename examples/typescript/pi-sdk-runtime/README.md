@@ -32,6 +32,8 @@ To inspect the assigned model without making an inference request, run:
 npm run runtime:assigned-model
 ```
 
+On failure it reports a sanitized reason (for example, missing profile, runtime HTTP status, or unreadable local config); it never prints the provider credential or response body.
+
 For a **live, no-tools smoke test**, start the local runtime with an active default model profile, then run from this directory:
 
 ```sh

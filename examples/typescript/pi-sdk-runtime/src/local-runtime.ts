@@ -95,6 +95,7 @@ function createSocketClient(access: RuntimeAccess): KeiProxySocketAuthorizeClien
 
 function requestAssignedModelConfig(access: RuntimeAccess): Promise<AssignedModelConfig> {
   return new Promise((resolve, reject) => {
+    let timedOut = false;
     const req = httpRequest({
       socketPath: access.socketPath,
       path: "/v1/model-config",
@@ -118,19 +119,30 @@ function requestAssignedModelConfig(access: RuntimeAccess): Promise<AssignedMode
       });
       res.on("end", () => {
         if (res.statusCode !== 200) {
-          reject(new Error(`local model config request failed with status ${res.statusCode ?? "unknown"}`));
+          reject(new Error(`local runtime model config returned HTTP ${res.statusCode ?? "unknown"}`));
+          return;
+        }
+        let body: unknown;
+        try {
+          body = JSON.parse(Buffer.concat(chunks).toString("utf8"));
+        } catch {
+          reject(new Error("local runtime returned invalid model config JSON"));
           return;
         }
         try {
-          const body: unknown = JSON.parse(Buffer.concat(chunks).toString("utf8"));
           resolve(parseAssignedModelConfig(body));
         } catch (error) {
           reject(error instanceof Error ? error : new Error("invalid local model config response"));
         }
       });
     });
-    req.setTimeout(10_000, () => req.destroy(new Error("local model config request timed out")));
-    req.on("error", () => reject(new Error("unable to read assigned model config from local runtime")));
+    req.setTimeout(10_000, () => {
+      timedOut = true;
+      req.destroy();
+    });
+    req.on("error", () => reject(new Error(
+      timedOut ? "local model config request timed out" : "unable to read assigned model config from local runtime",
+    )));
     req.end();
   });
 }
