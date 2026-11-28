@@ -153,6 +153,7 @@ jobs:
       - uses: actions/setup-go@v6
         with:
           go-version-file: go/go.mod
+          cache-dependency-path: go/go.sum
 
       - name: Check the module builds for an external consumer
         working-directory: go
