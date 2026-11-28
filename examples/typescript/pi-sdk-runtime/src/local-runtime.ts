@@ -1,4 +1,5 @@
 import { constants } from "node:fs";
+import { request as httpRequest } from "node:http";
 import { open } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
@@ -19,10 +20,19 @@ export interface LocalKeiRuntimeOptions {
   socketPath?: string;
 }
 
+export interface AssignedModelConfig {
+  model: string;
+  endpoint: string;
+  /** Provider secret. Keep in memory and pass only to the provider client. */
+  credential: string;
+}
+
 export interface LocalKeiRuntimeConnection {
   policy: LocalPolicyEvaluator;
-  /** Safe model IDs/names published by the runtime; no provider credentials. */
+  /** Legacy read-only discovery; not an inference route. */
   listModels(): Promise<Array<{ id: string; name?: string }>>;
+  /** Credential-bearing local config; never log or persist the returned value. */
+  getAssignedModelConfig(): Promise<AssignedModelConfig>;
 }
 
 export type LocalKeiModelOptions = Pick<LocalKeiRuntimeOptions, "configPath" | "socketPath">;
@@ -38,7 +48,8 @@ export async function connectLocalKeiRuntime(
   if (!options.identitySource.trim()) {
     throw new Error("a registered Kei harness identity source is required");
   }
-  const socketClient = await createSocketClient(options);
+  const access = await readRuntimeAccess(options);
+  const socketClient = createSocketClient(access);
   const authorizationClient = new KeiProxySocketAuthorizationClient(
     options.identitySource,
     socketClient,
@@ -48,6 +59,9 @@ export async function connectLocalKeiRuntime(
     async listModels() {
       return safeModelList(socketClient);
     },
+    getAssignedModelConfig() {
+      return requestAssignedModelConfig(access);
+    },
   };
 }
 
@@ -55,18 +69,107 @@ export async function connectLocalKeiRuntime(
 export async function listLocalKeiModels(
   options: LocalKeiModelOptions = {},
 ): Promise<Array<{ id: string; name?: string }>> {
-  return safeModelList(await createSocketClient(options));
+  const access = await readRuntimeAccess(options);
+  return safeModelList(createSocketClient(access));
 }
 
-async function createSocketClient(
-  options: LocalKeiModelOptions,
-): Promise<KeiProxySocketAuthorizeClient> {
+interface RuntimeAccess {
+  socketPath: string;
+  runtimeToken: string;
+}
+
+async function readRuntimeAccess(options: LocalKeiModelOptions): Promise<RuntimeAccess> {
   const configPath = options.configPath ?? join(homedir(), ".config", "kei.yaml");
-  const runtimeToken = await readRuntimeToken(configPath);
-  return new KeiProxySocketAuthorizeClient({
+  return {
     socketPath: resolveSocketPath(options.socketPath),
-    env: { KEI_RUNTIME_TOKEN: runtimeToken },
+    runtimeToken: await readRuntimeToken(configPath),
+  };
+}
+
+function createSocketClient(access: RuntimeAccess): KeiProxySocketAuthorizeClient {
+  return new KeiProxySocketAuthorizeClient({
+    socketPath: access.socketPath,
+    env: { KEI_RUNTIME_TOKEN: access.runtimeToken },
   });
+}
+
+function requestAssignedModelConfig(access: RuntimeAccess): Promise<AssignedModelConfig> {
+  return new Promise((resolve, reject) => {
+    const req = httpRequest({
+      socketPath: access.socketPath,
+      path: "/v1/model-config",
+      method: "GET",
+      headers: {
+        accept: "application/json",
+        authorization: `Bearer ${access.runtimeToken}`,
+      },
+    }, (res) => {
+      const chunks: Buffer[] = [];
+      let size = 0;
+      res.on("data", (chunk: Buffer | string) => {
+        const buffer = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+        size += buffer.length;
+        if (size > 16 * 1024) {
+          req.destroy();
+          reject(new Error("local model config response exceeded its size limit"));
+          return;
+        }
+        chunks.push(buffer);
+      });
+      res.on("end", () => {
+        if (res.statusCode !== 200) {
+          reject(new Error(`local model config request failed with status ${res.statusCode ?? "unknown"}`));
+          return;
+        }
+        try {
+          const body: unknown = JSON.parse(Buffer.concat(chunks).toString("utf8"));
+          resolve(parseAssignedModelConfig(body));
+        } catch (error) {
+          reject(error instanceof Error ? error : new Error("invalid local model config response"));
+        }
+      });
+    });
+    req.setTimeout(10_000, () => req.destroy(new Error("local model config request timed out")));
+    req.on("error", () => reject(new Error("unable to read assigned model config from local runtime")));
+    req.end();
+  });
+}
+
+function parseAssignedModelConfig(body: unknown): AssignedModelConfig {
+  if (typeof body !== "object" || body === null || Array.isArray(body)) {
+    throw new Error("invalid local model config response");
+  }
+  const config = body as Record<string, unknown>;
+  if (config.status === "no_profile" || config.status === "profile_revoked") {
+    throw new Error(`local runtime model profile unavailable: ${config.status}`);
+  }
+  if (
+    typeof config.model !== "string" || !config.model.trim() ||
+    typeof config.endpoint !== "string" || typeof config.credential !== "string"
+  ) {
+    throw new Error("local runtime returned an incomplete model config");
+  }
+  const endpoint = validateProviderEndpoint(config.endpoint);
+  if (!config.credential) throw new Error("assigned provider credential is unavailable");
+  return { model: config.model, endpoint, credential: config.credential };
+}
+
+function validateProviderEndpoint(value: string): string {
+  let endpoint: URL;
+  try {
+    endpoint = new URL(value);
+  } catch {
+    throw new Error("assigned provider endpoint is invalid");
+  }
+  const isLoopbackHttp = endpoint.protocol === "http:" &&
+    ["localhost", "127.0.0.1", "[::1]"].includes(endpoint.hostname.toLowerCase());
+  if (
+    (endpoint.protocol !== "https:" && !isLoopbackHttp) ||
+    endpoint.username || endpoint.password || endpoint.search || endpoint.hash
+  ) {
+    throw new Error("assigned provider endpoint must use HTTPS (or loopback HTTP) without embedded credentials or query data");
+  }
+  return endpoint.toString().replace(/\/+$/, "");
 }
 
 async function safeModelList(

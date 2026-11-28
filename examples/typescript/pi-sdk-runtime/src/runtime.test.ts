@@ -1,4 +1,6 @@
 import assert from "node:assert/strict";
+import { once } from "node:events";
+import { createServer } from "node:http";
 import { chmod, mkdtemp, rm, writeFile } from "node:fs/promises";
 import test from "node:test";
 import { tmpdir } from "node:os";
@@ -7,6 +9,7 @@ import { Action, keiProxyToolArgsDigest } from "@haikeilabs/agentware";
 import type { CallerContext, Decision, LocalPolicyEvaluator } from "@haikeilabs/agentware";
 import { createDemoRegistry } from "./demo-tool.js";
 import { connectLocalKeiRuntime } from "./local-runtime.js";
+import { createLocalModelProfileResolver, RUNTIME_ASSIGNED_DEFAULT } from "./model-profile.js";
 import { createPiToolAdapters } from "./runtime.js";
 
 const caller: CallerContext = {
@@ -124,6 +127,158 @@ test("policy errors fail closed", async () => {
   const result = await invoke(tools[0]!);
   assert.equal(result.isError, true);
   assert.match(JSON.stringify(result.content), /denied by policy/);
+});
+
+test("local runtime model config reads the credential only from the authenticated local socket", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "kei-pi-runtime-test-"));
+  const configPath = join(directory, "kei.yaml");
+  const socketPath = join(directory, "runtime.sock");
+  const requests: Array<{ path: string; authorization?: string }> = [];
+  const server = createServer((request, response) => {
+    requests.push({ path: request.url ?? "", authorization: request.headers.authorization });
+    response.writeHead(200, { "content-type": "application/json" });
+    response.end(JSON.stringify({
+      model: "model-test",
+      endpoint: "https://provider.example/v1",
+      credential: "provider-test-secret",
+    }));
+  });
+  try {
+    await writeFile(configPath, "runtime_token: runtime-test-secret\n", { mode: 0o600 });
+    const listening = once(server, "listening");
+    server.listen(socketPath);
+    await listening;
+
+    const runtime = await connectLocalKeiRuntime({
+      identitySource: "custom",
+      configPath,
+      socketPath,
+    });
+    assert.deepEqual(await runtime.getAssignedModelConfig(), {
+      model: "model-test",
+      endpoint: "https://provider.example/v1",
+      credential: "provider-test-secret",
+    });
+    assert.deepEqual(requests, [{
+      path: "/v1/model-config",
+      authorization: "Bearer runtime-test-secret",
+    }]);
+  } finally {
+    await new Promise<void>((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
+test("local model config fails closed for missing profiles and insecure remote endpoints", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "kei-pi-runtime-test-"));
+  const configPath = join(directory, "kei.yaml");
+  const socketPath = join(directory, "runtime.sock");
+  let responseBody: Record<string, string> = { status: "no_profile" };
+  const server = createServer((_request, response) => {
+    response.writeHead(200, { "content-type": "application/json" });
+    response.end(JSON.stringify(responseBody));
+  });
+  try {
+    await writeFile(configPath, "runtime_token: runtime-test-secret\n", { mode: 0o600 });
+    const listening = once(server, "listening");
+    server.listen(socketPath);
+    await listening;
+    const runtime = await connectLocalKeiRuntime({ identitySource: "custom", configPath, socketPath });
+
+    await assert.rejects(runtime.getAssignedModelConfig(), /no_profile/);
+    responseBody = {
+      model: "model-test",
+      endpoint: "http://model.example/v1",
+      credential: "provider-test-secret",
+    };
+    await assert.rejects(runtime.getAssignedModelConfig(), /HTTPS/);
+  } finally {
+    await new Promise<void>((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
+test("local model profile resolver accepts only the runtime-assigned default and keeps auth ephemeral", async () => {
+  let reads = 0;
+  const resolver = createLocalModelProfileResolver({
+    async getAssignedModelConfig() {
+      reads++;
+      return {
+        model: "model-test",
+        endpoint: "https://provider.example/v1",
+        credential: "provider-test-secret",
+      };
+    },
+  });
+
+  await assert.rejects(resolver.resolve("arbitrary-profile"), /runtime-assigned default/);
+  assert.equal(reads, 0);
+
+  const resolved = await resolver.resolve(RUNTIME_ASSIGNED_DEFAULT);
+  assert.equal(resolved.model.id, "model-test");
+  assert.equal(resolved.model.api, "openai-completions");
+  assert.equal(resolved.model.baseUrl, "https://provider.example/v1");
+  assert.equal(resolved.modelRuntime.getProvider("kei-runtime-assigned")?.baseUrl, "https://provider.example/v1");
+  assert.deepEqual(await resolved.modelRuntime.listCredentials(), []);
+  const auth = await resolved.modelRuntime.getAuth(resolved.model);
+  assert.equal(auth?.auth.apiKey, "provider-test-secret");
+});
+
+test("Pi streams model requests directly to the assigned provider", async () => {
+  let requestPath = "";
+  let authorization = "";
+  let requestedModel = "";
+  const server = createServer(async (request, response) => {
+    requestPath = request.url ?? "";
+    authorization = request.headers.authorization ?? "";
+    const chunks: Buffer[] = [];
+    for await (const chunk of request) chunks.push(Buffer.from(chunk));
+    const payload = JSON.parse(Buffer.concat(chunks).toString("utf8")) as { model: string };
+    requestedModel = payload.model;
+    response.writeHead(200, { "content-type": "text/event-stream" });
+    response.write(`data: ${JSON.stringify({
+      id: "chatcmpl-test",
+      object: "chat.completion.chunk",
+      created: 1,
+      model: "model-test",
+      choices: [{ index: 0, delta: { content: "direct-provider" }, finish_reason: null }],
+    })}\n\n`);
+    response.write(`data: ${JSON.stringify({
+      id: "chatcmpl-test",
+      object: "chat.completion.chunk",
+      created: 1,
+      model: "model-test",
+      choices: [{ index: 0, delta: {}, finish_reason: "stop" }],
+    })}\n\n`);
+    response.end("data: [DONE]\n\n");
+  });
+  try {
+    server.listen(0, "127.0.0.1");
+    await once(server, "listening");
+    const address = server.address();
+    assert.ok(address && typeof address !== "string");
+    const resolver = createLocalModelProfileResolver({
+      async getAssignedModelConfig() {
+        return {
+          model: "model-test",
+          endpoint: `http://127.0.0.1:${address.port}/v1`,
+          credential: "provider-test-secret",
+        };
+      },
+    });
+    const resolved = await resolver.resolve(RUNTIME_ASSIGNED_DEFAULT);
+    const events = [];
+    for await (const event of resolved.modelRuntime.streamSimple(resolved.model, {
+      messages: [{ role: "user", content: "hello", timestamp: Date.now() }],
+    })) events.push(event);
+
+    assert.equal(requestPath, "/v1/chat/completions");
+    assert.equal(authorization, "Bearer provider-test-secret");
+    assert.equal(requestedModel, "model-test");
+    assert.ok(events.some((event) => event.type === "text_delta" && event.delta === "direct-provider"));
+  } finally {
+    await new Promise<void>((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
+  }
 });
 
 test("local runtime adapter reads owner-only config without calling authorize", async () => {

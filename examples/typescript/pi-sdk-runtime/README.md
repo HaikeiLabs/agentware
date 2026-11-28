@@ -24,15 +24,15 @@ npm test
 npm run runtime:models
 ```
 
-`runtime:models` is a legacy read-only discovery check, not an inference test. It does not authorize a tool call or invoke a model. The checked runtime source's model-config route, rather than a daemon inference route, is the basis for the prototype model adapter. The tests use deterministic fake policy and local configuration; they do not contact Kei, a model provider, or a connector.
+`runtime:models` is a legacy read-only discovery check, not an inference route. The adapter now reads assigned config from the local runtime's `/v1/model-config` and calls the provider directly. Tests use a mock Unix socket and a local fake OpenAI-compatible provider; they do not contact Kei, a real model provider, or a connector.
 
 ## Connect to a local Kei runtime
 
-`connectLocalKeiRuntime()` reads `~/.config/kei.yaml` only if it is a regular, owner-only file, retains the token in memory, and calls the local daemon over its Unix socket. On macOS it uses `$TMPDIR/kei-proxy/runtime.sock`; `KEI_RUNTIME_SOCKET_PATH` can override that. The connection exposes Agentware policy evaluation plus a legacy read-only model-list helper. Do not use model discovery as inference routing. The direct model-config resolver is not yet wired into this example: the decision is to resolve the runtime-assigned default profile, then call its provider directly from the tenant-side host. See [MODEL-ADAPTER-DECISIONS.md](MODEL-ADAPTER-DECISIONS.md) for credential, identity, and audit limitations.
+`connectLocalKeiRuntime()` reads `~/.config/kei.yaml` only if it is a regular, owner-only file, retains the runtime token in memory, and calls the local daemon over its Unix socket. On macOS it uses `$TMPDIR/kei-proxy/runtime.sock`; `KEI_RUNTIME_SOCKET_PATH` can override that. The connection exposes Agentware policy evaluation, legacy model discovery, and `getAssignedModelConfig()`. The model resolver reads the assigned default from `/v1/model-config`; Pi then calls the provider directly. The credential-bearing config is held in memory, not persisted. See [MODEL-ADAPTER-DECISIONS.md](MODEL-ADAPTER-DECISIONS.md) for the prototype identity and audit limitations.
 
 ```ts
 const runtime = await connectLocalKeiRuntime({ identitySource: registeredHarnessIdentitySource });
-const modelProfiles = hostPiModelProfileResolver; // host-owned resolver; direct model-config adapter is pending
+const modelProfiles = createLocalModelProfileResolver(runtime);
 
 const handle = await createPiAgentSession({
   definition: demoAgent,
@@ -47,8 +47,8 @@ const handle = await createPiAgentSession({
 await handle.session.prompt("Please echo the word hello.");
 ```
 
-The model-profile resolver and caller context are injected by trusted host code. Never construct caller identity from agent instructions or user-provided tool arguments. `identitySource` must match the registered harness identity namespace. `createDemoRegistry()` includes one harmless `demo.echo` implementation; its Agentware manifest registration is metadata, not a permission grant. The local connection does not register tools or change policies; a tool absent from the runtime registry or without an allow policy remains denied. The Pi model-profile resolver is still host-owned; this adapter only discovers model IDs/names.
+The model-profile resolver and caller context are injected by trusted host code. Never construct caller identity from agent instructions or user-provided tool arguments. `identitySource` must match the registered harness identity namespace. `createDemoRegistry()` includes one harmless `demo.echo` implementation; its Agentware manifest registration is metadata, not a permission grant. The local connection does not register tools or change policies; a tool absent from the runtime registry or without an allow policy remains denied. The resolver accepts only `runtime-assigned-default`; it does not let an agent definition override the provider, endpoint, or model.
 
-**Open integration mismatch:** the current TypeScript `KeiProxyEvaluator` derives `resource(s)` from tool arguments, while the harness contract says authorize by tool name only and let the catalog resolve resource patterns. The local adapter uses Agentware's current socket/evaluator APIs, but this mismatch still needs reconciliation before trusting live decisions. No authorization or model-completion call is made by the tests.
+**Open integration mismatch:** the current TypeScript `KeiProxyEvaluator` derives `resource(s)` from tool arguments, while the harness contract says authorize by tool name only and let the catalog resolve resource patterns. This mismatch still needs reconciliation before trusting live decisions. Tests exercise only a fake local provider; no live authorization or inference is performed.
 
 This slice does not implement a CLI/API/chat adapter, durable workflow state, scheduling, retries, checkpoint/resume, or deployment packaging. Those are separate ports/layers to define after validating this harness boundary.

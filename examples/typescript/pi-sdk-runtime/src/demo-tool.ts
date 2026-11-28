@@ -36,6 +36,6 @@ export const demoAgent = {
   id: "demo-assistant",
   version: "1",
   instructions: "Answer clearly. Use demo.echo only when it helps return a caller-provided message.",
-  modelProfileId: "demo-chat",
+  modelProfileId: "runtime-assigned-default",
   toolIds: ["demo.echo"],
 } as const;
