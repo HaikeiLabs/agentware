@@ -10,7 +10,8 @@
     "typecheck": "tsc --noEmit -p tsconfig.json",
     "test": "npm run build && node --test dist/runtime.test.js",
     "runtime:models": "npm run build && node dist/runtime-check.js",
-    "runtime:prompt": "npm run build && node dist/runtime-prompt.js"
+    "runtime:prompt": "npm run build && node dist/runtime-prompt.js",
+    "runtime:assigned-model": "npm run build && node dist/runtime-assigned-model.js"
   },
   "dependencies": {
     "@earendil-works/pi-coding-agent": "1.5.2",

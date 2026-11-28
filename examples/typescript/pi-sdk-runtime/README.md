@@ -26,6 +26,12 @@ npm run runtime:models
 
 `runtime:models` is a legacy read-only discovery check, not an inference route. The adapter reads assigned config from the local runtime's `/v1/model-config` and calls the provider directly. Tests use a mock Unix socket and a local fake OpenAI-compatible provider; they do not contact Kei, a real model provider, or a connector.
 
+To inspect the assigned model without making an inference request, run:
+
+```sh
+npm run runtime:assigned-model
+```
+
 For a **live, no-tools smoke test**, start the local runtime with an active default model profile, then run from this directory:
 
 ```sh
