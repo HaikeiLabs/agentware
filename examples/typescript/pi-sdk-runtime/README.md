@@ -32,7 +32,7 @@ For a **live, no-tools smoke test**, start the local runtime with an active defa
 printf 'Reply with READY.' | npm run runtime:prompt
 ```
 
-This sends the prompt directly to the assigned provider and may incur provider charges. It exposes no tools, performs no tool authorization, and does not pin agent/profile IDs; use only for a prototype check, not a pilot.
+This prints the assigned model ID, then sends the prompt directly to that provider; it may incur provider charges. Failures report the stage without printing credentials or raw provider errors. It exposes no tools, performs no tool authorization, and does not pin agent/profile IDs; use only for a prototype check, not a pilot.
 
 ## Connect to a local Kei runtime
 
