@@ -34,6 +34,20 @@ def _make_executable(path: Path, body: str = "#!/bin/sh\nexit 0\n") -> Path:
     return path
 
 
+@pytest.fixture(autouse=True)
+def _path_is_unchanged():
+    """Fail any test here that leaves PATH different from how it found it.
+
+    A test that dropped PATH once made later subprocesses in the session
+    resolve tools from os.defpath instead (memory_client_test's go build).
+    """
+    before = os.environ.get("PATH")
+    yield
+    # Compare locals so a failure prints the two PATH values, not os.environ.
+    after = os.environ.get("PATH")
+    assert after == before, "test leaked a PATH change"
+
+
 class TestProxyDiscovery:
     """Tests for kei-proxy executable discovery (fail closed)."""
 
@@ -60,18 +74,17 @@ class TestProxyDiscovery:
         with pytest.raises(ProxyNotFoundError):
             process._discover_executable()
 
-    def test_discover_from_path_env(self, tmp_path: Path):
+    def test_discover_from_path_env(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
         """Executable found via PATH."""
         fake_bin = tmp_path / "bin"
         fake_bin.mkdir()
         exe = _make_executable(fake_bin / "kei-proxy-test")
-        os.environ["PATH"] = f"{fake_bin}{os.pathsep}{os.environ.get('PATH', '')}"
-        try:
-            config = ProxyConfig(executable="kei-proxy-test")
-            process = LocalProxyProcess(config)
-            assert process._discover_executable() == exe
-        finally:
-            os.environ.pop("PATH")
+        # monkeypatch restores the old PATH; popping it would leave the rest of
+        # the session with no PATH at all.
+        monkeypatch.setenv("PATH", f"{fake_bin}{os.pathsep}{os.environ.get('PATH', '')}")
+        config = ProxyConfig(executable="kei-proxy-test")
+        process = LocalProxyProcess(config)
+        assert process._discover_executable() == exe
 
     def test_discover_proxy_helper(self):
         """discover_proxy returns None when not found."""
