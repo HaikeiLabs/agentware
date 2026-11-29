@@ -143,7 +143,7 @@ func TestGenericToolSpecFormatterUsesModelFieldsOnly(t *testing.T) {
 		t.Fatal(err)
 	}
 	formatters := map[string]toolformat.ToolSpecFormatter{
-		"generic": &toolformat.GenericFormatter{}, "openai": &toolformat.OpenAIFOrmatter{},
+		"generic": &toolformat.GenericFormatter{}, "openai": &toolformat.OpenAIFormatter{},
 		"deepseek": &toolformat.DeepSeekFormatter{}, "glm": &toolformat.GLMFormatter{},
 		"anthropic": &toolformat.AnthropicFormatter{}, "qwen": &toolformat.QwenFormatter{},
 	}

@@ -69,7 +69,7 @@ export interface ToolFormatter {
 `ParsedToolCall` carries `id`, `name`, `args`, and `raw` in all three
 languages. If the family's wire format is the OpenAI-compatible JSON array,
 embed/extend `GenericFormatter` (Go `generic.go`, Python and TypeScript
-`GenericFormatter`) the way `OpenAIFOrmatter`, `DeepSeekFormatter`, and
+`GenericFormatter`) the way `OpenAIFormatter`, `DeepSeekFormatter`, and
 `GLMFormatter` do, rather than re-implementing JSON parsing.
 
 ### 2. Register the formatter in the selector

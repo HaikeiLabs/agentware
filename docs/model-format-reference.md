@@ -44,7 +44,11 @@ message's content unchanged between the `<tool_response>` tags, so a string
 result is not JSON-quoted. The shared fixtures pin all of this in every
 family's `format_result` section.
 
-### OpenAI (`OpenAIFOrmatter` / `OpenAIFOrmatter` / `OpenAIFOrmatter`)
+### OpenAI (`OpenAIFormatter` in Go, Python, TypeScript and Rust)
+
+The old, misspelled name `OpenAIFOrmatter` is a deprecated alias of the same
+class or type in Go, Python and TypeScript (Python warns with a
+`DeprecationWarning` when it is used). Use `OpenAIFormatter`.
 
 | | Detail |
 |---|---|
@@ -361,7 +365,7 @@ renderer do.
 
 **Harmony is opt-in.** `get_formatter` / `GetFormatter` / `getFormatter` /
 `for_model` never return `HarmonyFormatter`, and the executor dispatchers
-never pick it: a GPT-OSS id still selects `OpenAIFOrmatter`, so
+never pick it: a GPT-OSS id still selects `OpenAIFormatter`, so
 chat-completions callers see no change. A raw-completions caller constructs it
 (`HarmonyFormatter()`, `&toolformat.HarmonyFormatter{}`,
 `new HarmonyFormatter()`, `HarmonyFormatter`), renders the prompt with the
@@ -373,7 +377,7 @@ the caller's. The rendering follows the reference renderer
 
 | | Detail |
 |---|---|
-| **Selection** | Opt-in: construct `HarmonyFormatter` for raw completions. No model id selects it; `openai/gpt-oss-20b` and other GPT-OSS ids select `OpenAIFOrmatter` |
+| **Selection** | Opt-in: construct `HarmonyFormatter` for raw completions. No model id selects it; `openai/gpt-oss-20b` and other GPT-OSS ids select `OpenAIFormatter` |
 | **Definitions format** | The developer message's `# Tools` section: a TypeScript-style `namespace functions { ... }`, one `type NAME = (_: {...}) => any;` per tool, descriptions as `//` comments. JSON Schema maps as the reference does: `?` for optional properties, string enums as unions of literals, `// default: ...` comments, `T[]` arrays, `\| null` for `nullable`, `oneOf` as a `\|` list, nested objects inline. A tool with no schema is `() => any` |
 | **Parse format** | An assistant message on the commentary channel addressed `to=functions.NAME`, optionally with `<\|constrain\|>json`, its JSON arguments between `<\|message\|>` and `<\|call\|>`. The recipient is read after the role (`<\|start\|>assistant to=functions.NAME<\|channel\|>commentary ...`, the reference renderer) or after the channel (`<\|channel\|>commentary to=functions.NAME ...`, what the model emits). A message may also end at `<\|end\|>`, `<\|return\|>` or the end of the text, because servers strip the stop sequence. Calls have no id. `functions.github.get_issue` is the tool `github.get_issue` |
 | **Result format** | A tool message: `<\|start\|>functions.NAME to=assistant<\|channel\|>commentary<\|message\|>TEXT<\|end\|>` (see [Tool result serialization](#tool-result-serialization)); a failure is `{"error": <message>}` |
@@ -434,7 +438,7 @@ The next prompt keeps the turn and adds the result:
 
 | Component | Go | Python | TypeScript |
 |-----------|----|--------|------------|
-| `OpenAIFOrmatter` | `go/toolformat/openai.go` | `python/.../toolformat/formatter.py` | `typescript/src/toolformat/formatter.ts` |
+| `OpenAIFormatter` | `go/toolformat/openai.go` | `python/.../toolformat/formatter.py` | `typescript/src/toolformat/formatter.ts` |
 | `AnthropicFormatter` | `go/toolformat/anthropic.go` | same | same |
 | `QwenFormatter` | `go/toolformat/qwen.go` | same | same |
 | `DeepSeekFormatter` | `go/toolformat/deepseek.go` | same | same |

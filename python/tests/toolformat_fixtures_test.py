@@ -20,7 +20,7 @@ from haikeilabs.agentware.toolformat.formatter import (
     DeepSeekFormatter,
     GLMFormatter,
     MiniMaxFormatter,
-    OpenAIFOrmatter,
+    OpenAIFormatter,
     QwenFormatter,
 )
 from haikeilabs.agentware.toolformat.harmony import HarmonyFormatter
@@ -34,7 +34,7 @@ TOOLFORMAT_FORMATTERS = {
     "glm": GLMFormatter,
     "gpt-oss": HarmonyFormatter,
     "minimax": MiniMaxFormatter,
-    "openai": OpenAIFOrmatter,
+    "openai": OpenAIFormatter,
     "qwen": QwenFormatter,
 }
 

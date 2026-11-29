@@ -156,11 +156,21 @@ export class GenericFormatter implements ToolFormatter {
   }
 }
 
-export class OpenAIFOrmatter extends GenericFormatter {
+export class OpenAIFormatter extends GenericFormatter {
   modelFamily(): string {
     return "openai";
   }
 }
+
+/**
+ * The old, misspelled name of {@link OpenAIFormatter}: the same class, so
+ * `instanceof` checks keep working.
+ *
+ * @deprecated Use `OpenAIFormatter`. This alias will be removed in a future release.
+ */
+export const OpenAIFOrmatter = OpenAIFormatter;
+/** @deprecated Use `OpenAIFormatter`. This alias will be removed in a future release. */
+export type OpenAIFOrmatter = OpenAIFormatter;
 
 export class DeepSeekFormatter extends GenericFormatter {
   modelFamily(): string {
@@ -693,6 +703,6 @@ export function getFormatter(modelName: string): ToolFormatter {
   if (lower.includes("qwen") || lower.includes("qwq")) return new QwenFormatter();
   if (lower.includes("deepseek")) return new DeepSeekFormatter();
   if (lower.includes("glm") || lower.includes("chatglm")) return new GLMFormatter();
-  if (lower.includes("gpt") || lower.includes("o1") || lower.includes("o3")) return new OpenAIFOrmatter();
+  if (lower.includes("gpt") || lower.includes("o1") || lower.includes("o3")) return new OpenAIFormatter();
   return new GenericFormatter();
 }
