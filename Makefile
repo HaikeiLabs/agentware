@@ -1,7 +1,7 @@
 .PHONY: help evals evals-file-search evals-general evals-beta-tools evals-suite evals-suite-all-profiles evals-clean
 .PHONY: python-lint python-typecheck python-test python-format
 .PHONY: go-build go-test go-lint go-fmt go-vet
-.PHONY: version-check version-test version-set compat-check
+.PHONY: version-check version-test version-set compat-check conformance-test
 
 help:
 	@echo "Available targets:"
@@ -18,6 +18,7 @@ help:
 	@echo "  version-test       - Run the release version tool's tests"
 	@echo "  version-set        - Set the shared version everywhere (VERSION=X.Y.Z)"
 	@echo "  compat-check       - Check the README compatibility table, doc version floors and guardrails wording"
+	@echo "  conformance-test   - Run the fixture conformance gate's tests"
 	@echo ""
 	@echo "  evals              - Run all evals (file search + general) sequentially against models"
 	@echo "  evals-file-search  - Run only file search tool call evals"
@@ -121,3 +122,6 @@ version-set:
 compat-check:
 	python3 scripts/release/compat.py check
 	python3 scripts/docs/guardrails_lint.py
+
+conformance-test:
+	cd scripts/conformance && python3 -m unittest -v gate_test

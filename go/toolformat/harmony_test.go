@@ -9,8 +9,11 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/haikeilabs/agentware/go/internal/conformance"
 	"github.com/haikeilabs/agentware/go/tools"
 )
+
+const harmonyFixtureName = "toolformat/harmony-cases.json"
 
 // harmonyFixture holds the Harmony-only sections of
 // fixtures/toolformat/harmony-cases.json. Its four standard sections replay
@@ -66,7 +69,7 @@ type harmonySystemDef struct {
 
 func loadHarmonyFixture(t *testing.T) harmonyFixture {
 	t.Helper()
-	data, err := os.ReadFile(filepath.Join(toolformatFixtures, "harmony-cases.json"))
+	data, err := os.ReadFile(filepath.Join(toolformatFixtures, filepath.Base(harmonyFixtureName)))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -121,6 +124,7 @@ func harmonyOptions(t *testing.T, system json.RawMessage, instructions string, d
 func TestHarmonyRenderPrompt(t *testing.T) {
 	for _, tc := range loadHarmonyFixture(t).RenderPrompt {
 		t.Run(tc.Name, func(t *testing.T) {
+			conformance.Record(t, harmonyFixtureName, "render_prompt", tc.Name)
 			messages := make([]HarmonyMessage, len(tc.Messages))
 			for i, m := range tc.Messages {
 				messages[i] = HarmonyMessage(m)
@@ -139,6 +143,7 @@ func TestHarmonyRenderPrompt(t *testing.T) {
 func TestHarmonyParseCompletion(t *testing.T) {
 	for _, tc := range loadHarmonyFixture(t).ParseCompletion {
 		t.Run(tc.Name, func(t *testing.T) {
+			conformance.Record(t, harmonyFixtureName, "parse_completion", tc.Name)
 			got := ParseHarmonyCompletion(tc.Input)
 			if got.Reasoning != tc.Expected.Reasoning {
 				t.Errorf("reasoning = %q, want %q", got.Reasoning, tc.Expected.Reasoning)

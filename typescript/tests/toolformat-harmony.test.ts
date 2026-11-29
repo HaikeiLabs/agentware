@@ -4,7 +4,7 @@
 // render_prompt (whole conversations for raw /v1/completions) and
 // parse_completion. The four standard sections replay in
 // toolformat-reasoning-fixtures.test.ts.
-import { readFileSync } from "node:fs";
+import { appendFileSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import {
   HARMONY_STOP_TOKENS,
@@ -16,6 +16,11 @@ import {
   renderHarmonyPrompt,
 } from "../src/toolformat/index.js";
 import type { HarmonyMessage, HarmonySystem } from "../src/toolformat/index.js";
+
+function record(fixture: string, section: string, name: string): void {
+  const log = process.env.AGENTWARE_CONFORMANCE_LOG;
+  if (log) appendFileSync(log, `${JSON.stringify({ language: "typescript", fixture, section, case: name })}\n`);
+}
 
 type Case = Record<string, any>;
 const cases = (section: string): Array<[string, Case]> =>
@@ -58,6 +63,7 @@ describe("renderHarmonyPrompt fixtures", () => {
       nextRole: c.next_role,
     });
     expect(actual).toBe(c.expected);
+    record("toolformat/harmony-cases.json", "render_prompt", c.name);
   });
 });
 
@@ -68,6 +74,7 @@ describe("parseHarmonyCompletion fixtures", () => {
     expect(parsed.content).toBe(c.expected.content);
     expect(parsed.toolCalls.map(({ name, args }) => ({ name, args }))).toEqual(c.expected.tool_calls);
     expect(parsed.messages).toEqual(c.expected.messages.map(message));
+    record("toolformat/harmony-cases.json", "parse_completion", c.name);
   });
 });
 

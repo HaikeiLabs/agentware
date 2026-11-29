@@ -2,10 +2,15 @@
 // does not cover: it replays minimax-cases.json through the M2 formatter, so
 // this file checks the M3 variant against the fixture's m3_format_definitions
 // section and the selector routing for MiniMax ids.
-import { readFileSync } from "node:fs";
+import { appendFileSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { MiniMaxFormatter, getFormatter } from "../src/toolformat/index.js";
 import { Result } from "../src/tools/index.js";
+
+function record(fixture: string, section: string, name: string): void {
+  const log = process.env.AGENTWARE_CONFORMANCE_LOG;
+  if (log) appendFileSync(log, `${JSON.stringify({ language: "typescript", fixture, section, case: name })}\n`);
+}
 
 const root = resolve(process.cwd(), "../fixtures/toolformat");
 const cases = JSON.parse(readFileSync(resolve(root, "minimax-cases.json"), "utf8")) as Record<string, any>;
@@ -14,6 +19,7 @@ const tools = JSON.parse(readFileSync(resolve(root, "tools.json"), "utf8")).tool
 describe("MiniMaxFormatter", () => {
   test.each(cases.m3_format_definitions as Array<{ name: string; expected: string }>)("M3 definitions: $name", (c) => {
     expect(new MiniMaxFormatter({ version: "m3" }).formatToolDefinitions(tools)).toBe(c.expected);
+    record("toolformat/minimax-cases.json", "m3_format_definitions", c.name);
   });
 
   test("the M3 variant parses, validates and formats like M2", () => {
