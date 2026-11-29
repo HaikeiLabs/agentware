@@ -11,7 +11,7 @@ from haikeilabs.agentware.toolformat import (
     DeepSeekFormatter,
     GenericFormatter,
     GLMFormatter,
-    OpenAIFOrmatter,
+    OpenAIFormatter,
     QwenFormatter,
 )
 from haikeilabs.agentware.toolspec import ToolSpec, serialize_tool_specs
@@ -25,7 +25,7 @@ def test_cases_v1_replay_wire_and_json_toolformat() -> None:
     comparisons = fixture.get("toolformat_compare", {})
     formatters = {
         "generic": GenericFormatter(),
-        "openai": OpenAIFOrmatter(),
+        "openai": OpenAIFormatter(),
         "deepseek": DeepSeekFormatter(),
         "glm": GLMFormatter(),
         "anthropic": AnthropicFormatter(),
@@ -63,7 +63,7 @@ def test_tool_spec_converts_to_legacy_definition() -> None:
 def test_each_tool_spec_matches_its_tool_definition_for_every_flavor() -> None:
     formatters = [
         GenericFormatter(),
-        OpenAIFOrmatter(),
+        OpenAIFormatter(),
         DeepSeekFormatter(),
         GLMFormatter(),
         AnthropicFormatter(),

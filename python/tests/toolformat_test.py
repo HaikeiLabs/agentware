@@ -10,7 +10,7 @@ from haikeilabs.agentware.toolformat.formatter import (
     DeepSeekFormatter,
     GenericFormatter,
     GLMFormatter,
-    OpenAIFOrmatter,
+    OpenAIFormatter,
     ParsedToolCall,
     QwenFormatter,
     get_formatter,
@@ -244,17 +244,17 @@ class TestGenericFormatter:
 
 
 # ===========================================================================
-# OpenAIFOrmatter tests
+# OpenAIFormatter tests
 # ===========================================================================
 
 
-class TestOpenAIFOrmatter:
+class TestOpenAIFormatter:
     def test_model_family(self):
-        fmt = OpenAIFOrmatter()
+        fmt = OpenAIFormatter()
         assert fmt.model_family() == "openai"
 
     def test_inherits_format_tool_definitions(self):
-        fmt = OpenAIFOrmatter()
+        fmt = OpenAIFormatter()
         tool = _MockTool(name="my_tool", description="Does something")
         result = fmt.format_tool_definitions([tool])
         parsed = json.loads(result)
@@ -262,18 +262,18 @@ class TestOpenAIFOrmatter:
         assert parsed[0]["function"]["name"] == "my_tool"
 
     def test_inherits_parse_tool_calls(self):
-        fmt = OpenAIFOrmatter()
+        fmt = OpenAIFormatter()
         calls = fmt.parse_tool_calls('[{"id":"c1","name":"test","arguments":{"a":1}}]')
         assert len(calls) == 1
         assert calls[0].name == "test"
 
     def test_inherits_format_tool_result(self):
-        fmt = OpenAIFOrmatter()
+        fmt = OpenAIFormatter()
         r = Result(success=True, data="done")
         assert fmt.format_tool_result("t", r) == "done"
 
     def test_inherits_validate_format(self):
-        fmt = OpenAIFOrmatter()
+        fmt = OpenAIFormatter()
         assert fmt.validate_format('[{"id":"c1","name":"t","arguments":{}}]') is None
         assert fmt.validate_format("bad") is not None
 
@@ -750,21 +750,21 @@ class TestGetFormatter:
 
     def test_get_formatter_gpt(self):
         fmt = get_formatter("gpt-4")
-        assert isinstance(fmt, OpenAIFOrmatter)
+        assert isinstance(fmt, OpenAIFormatter)
         assert fmt.model_family() == "openai"
 
     def test_get_formatter_gpt35(self):
         fmt = get_formatter("gpt-3.5-turbo")
-        assert isinstance(fmt, OpenAIFOrmatter)
+        assert isinstance(fmt, OpenAIFormatter)
 
     def test_get_formatter_o1(self):
         fmt = get_formatter("o1-preview")
-        assert isinstance(fmt, OpenAIFOrmatter)
+        assert isinstance(fmt, OpenAIFormatter)
         assert fmt.model_family() == "openai"
 
     def test_get_formatter_o3(self):
         fmt = get_formatter("o3-mini")
-        assert isinstance(fmt, OpenAIFOrmatter)
+        assert isinstance(fmt, OpenAIFormatter)
         assert fmt.model_family() == "openai"
 
     def test_get_formatter_unknown(self):
@@ -792,7 +792,7 @@ class TestGetFormatter:
 
 _ALL_FORMATTERS = [
     GenericFormatter,
-    OpenAIFOrmatter,
+    OpenAIFormatter,
     AnthropicFormatter,
     QwenFormatter,
     DeepSeekFormatter,

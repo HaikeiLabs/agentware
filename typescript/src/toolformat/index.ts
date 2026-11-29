@@ -2,6 +2,7 @@ export {
   ToolFormatter,
   ParsedToolCall,
   GenericFormatter,
+  OpenAIFormatter,
   OpenAIFOrmatter,
   AnthropicFormatter,
   QwenFormatter,
