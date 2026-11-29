@@ -6,10 +6,11 @@ from .formatter import (
     GenericFormatter,
     GLMFormatter,
     MiniMaxFormatter,
-    OpenAIFOrmatter,
+    OpenAIFormatter,
     ParsedToolCall,
     QwenFormatter,
     ToolFormatter,
+    _deprecated_alias,
     get_formatter,
 )
 from .harmony import (
@@ -36,7 +37,7 @@ __all__ = [
     "HarmonyMessage",
     "HarmonySystem",
     "MiniMaxFormatter",
-    "OpenAIFOrmatter",
+    "OpenAIFormatter",
     "ParsedToolCall",
     "QwenFormatter",
     "ToolFormatter",
@@ -45,3 +46,8 @@ __all__ = [
     "render_harmony_message",
     "render_harmony_prompt",
 ]
+
+
+def __getattr__(name: str) -> type[OpenAIFormatter]:
+    # Deprecated names (OpenAIFOrmatter) warn and return the renamed class.
+    return _deprecated_alias(__name__, name)

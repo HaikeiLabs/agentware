@@ -54,7 +54,7 @@ func (f fixtureTool) Execute(context.Context, map[string]any) (*tools.Result, er
 // formattersByFamily maps a fixture's family field to the Go formatter that
 // implements it. The generic family has no fixture file.
 var formattersByFamily = map[string]ToolFormatter{
-	"openai":    &OpenAIFOrmatter{},
+	"openai":    &OpenAIFormatter{},
 	"glm":       &GLMFormatter{},
 	"deepseek":  &DeepSeekFormatter{},
 	"anthropic": &AnthropicFormatter{},

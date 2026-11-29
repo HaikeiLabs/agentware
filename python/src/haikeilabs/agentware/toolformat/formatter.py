@@ -2,6 +2,7 @@
 
 import json
 import re
+import warnings
 from dataclasses import dataclass
 from typing import Any, Literal, Protocol
 
@@ -168,7 +169,7 @@ class GenericFormatter:
         return None
 
 
-class OpenAIFOrmatter(GenericFormatter):
+class OpenAIFormatter(GenericFormatter):
     """OpenAI-compatible JSON tool formatter (OpenAI models)."""
 
     def model_family(self) -> str:
@@ -768,5 +769,29 @@ def get_formatter(model_name: str) -> ToolFormatter:
     if "chatglm" in lower or "glm" in lower:
         return GLMFormatter()
     if "o1" in lower or "o3" in lower or "gpt" in lower:
-        return OpenAIFOrmatter()
+        return OpenAIFormatter()
     return GenericFormatter()
+
+
+_DEPRECATED_NAMES = {"OpenAIFOrmatter": "OpenAIFormatter"}
+
+
+def _deprecated_alias(module: str, name: str) -> type[OpenAIFormatter]:
+    """Return the class behind a deprecated name, with a DeprecationWarning.
+
+    ``OpenAIFOrmatter`` was the old, misspelled name of ``OpenAIFormatter``.
+    It returns the same class, so ``isinstance`` checks keep working.
+    """
+    new = _DEPRECATED_NAMES.get(name)
+    if new is None:
+        raise AttributeError(f"module {module!r} has no attribute {name!r}")
+    warnings.warn(
+        f"{name} is deprecated; use {new}. The old name will be removed in a future release.",
+        DeprecationWarning,
+        stacklevel=3,
+    )
+    return OpenAIFormatter
+
+
+def __getattr__(name: str) -> type[OpenAIFormatter]:
+    return _deprecated_alias(__name__, name)

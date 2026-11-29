@@ -1,6 +1,6 @@
 import {
   GenericFormatter,
-  OpenAIFOrmatter,
+  OpenAIFormatter,
   AnthropicFormatter,
   QwenFormatter,
   DeepSeekFormatter,
@@ -199,13 +199,13 @@ describe("GenericFormatter", () => {
 });
 
 // ---------------------------------------------------------------------------
-// OpenAIFOrmatter
+// OpenAIFormatter
 // ---------------------------------------------------------------------------
-describe("OpenAIFOrmatter", () => {
-  let fmt: OpenAIFOrmatter;
+describe("OpenAIFormatter", () => {
+  let fmt: OpenAIFormatter;
 
   beforeEach(() => {
-    fmt = new OpenAIFOrmatter();
+    fmt = new OpenAIFormatter();
   });
 
   it("has modelFamily 'openai'", () => {
@@ -646,11 +646,11 @@ describe("getFormatter", () => {
     expect(getFormatter("ChatGLM3")).toBeInstanceOf(GLMFormatter);
   });
 
-  it("returns OpenAIFOrmatter for gpt/o1/o3 model names", () => {
-    expect(getFormatter("gpt-4o")).toBeInstanceOf(OpenAIFOrmatter);
-    expect(getFormatter("o1-mini")).toBeInstanceOf(OpenAIFOrmatter);
-    expect(getFormatter("o3-preview")).toBeInstanceOf(OpenAIFOrmatter);
-    expect(getFormatter("GPT-4-turbo")).toBeInstanceOf(OpenAIFOrmatter);
+  it("returns OpenAIFormatter for gpt/o1/o3 model names", () => {
+    expect(getFormatter("gpt-4o")).toBeInstanceOf(OpenAIFormatter);
+    expect(getFormatter("o1-mini")).toBeInstanceOf(OpenAIFormatter);
+    expect(getFormatter("o3-preview")).toBeInstanceOf(OpenAIFormatter);
+    expect(getFormatter("GPT-4-turbo")).toBeInstanceOf(OpenAIFormatter);
   });
 
   it("returns GenericFormatter for unknown model names", () => {
@@ -668,7 +668,7 @@ describe("getFormatter", () => {
 describe("result serialization", () => {
   const formatters = [
     new GenericFormatter(),
-    new OpenAIFOrmatter(),
+    new OpenAIFormatter(),
     new AnthropicFormatter(),
     new QwenFormatter(),
     new DeepSeekFormatter(),

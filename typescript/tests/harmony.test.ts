@@ -9,7 +9,7 @@ import { resolve } from "node:path";
 import {
   HARMONY_STOP_TOKENS,
   HarmonyFormatter,
-  OpenAIFOrmatter,
+  OpenAIFormatter,
   getFormatter,
   parseHarmonyCompletion,
   renderHarmonyMessage,
@@ -104,7 +104,7 @@ describe("Harmony is opt-in", () => {
   // Chat-completions users keep the OpenAI formatter; raw-completions callers
   // construct HarmonyFormatter themselves.
   test.each(["openai/gpt-oss-20b", "gpt-oss-120b", "ggml-org/gpt-oss-20b-GGUF"])("%s", (model) => {
-    expect(getFormatter(model)).toBeInstanceOf(OpenAIFOrmatter);
+    expect(getFormatter(model)).toBeInstanceOf(OpenAIFormatter);
     expect(new HarmonyFormatter().modelFamily()).toBe("gpt-oss");
   });
 

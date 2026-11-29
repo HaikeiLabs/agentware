@@ -15,7 +15,7 @@ import pytest
 
 from haikeilabs.agentware.toolformat import (
     HarmonyFormatter,
-    OpenAIFOrmatter,
+    OpenAIFormatter,
     get_formatter,
 )
 from haikeilabs.agentware.toolformat.harmony import (
@@ -120,7 +120,7 @@ def test_stop_tokens() -> None:
 def test_harmony_is_opt_in(model: str) -> None:
     # Chat-completions users keep the OpenAI formatter; raw-completions
     # callers construct HarmonyFormatter themselves.
-    assert isinstance(get_formatter(model), OpenAIFOrmatter)
+    assert isinstance(get_formatter(model), OpenAIFormatter)
     assert HarmonyFormatter().model_family() == "gpt-oss"
 
 

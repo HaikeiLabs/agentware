@@ -267,7 +267,7 @@ func TestAnthropicFormatToolResult(t *testing.T) {
 func TestFormatToolResultIgnoresCallIDOutsideAnthropic(t *testing.T) {
 	result := &tools.Result{Success: true, Output: "ok"}
 	for _, f := range []ToolFormatter{
-		&GenericFormatter{}, &OpenAIFOrmatter{}, &QwenFormatter{}, &LlamaFormatter{},
+		&GenericFormatter{}, &OpenAIFormatter{}, &QwenFormatter{}, &LlamaFormatter{},
 		&MistralFormatter{}, &MiniMaxFormatter{}, &NemotronFormatter{},
 	} {
 		if with, without := f.FormatToolResult("t", result, "call_1"), f.FormatToolResult("t", result); with != without {
@@ -521,7 +521,7 @@ func TestGLMValidateFormat(t *testing.T) {
 }
 
 func TestOpenAIModelFamily(t *testing.T) {
-	formatter := &OpenAIFOrmatter{}
+	formatter := &OpenAIFormatter{}
 	if formatter.ModelFamily() != "openai" {
 		t.Errorf("expected 'openai', got '%s'", formatter.ModelFamily())
 	}
@@ -567,7 +567,7 @@ func TestFormattersAcceptToolSpecs(t *testing.T) {
 		Service:    "weather", Source: "weather", OperationClass: "read",
 	}
 	formatters := []ToolSpecFormatter{
-		&GenericFormatter{}, &OpenAIFOrmatter{}, &LlamaFormatter{}, &QwenFormatter{},
+		&GenericFormatter{}, &OpenAIFormatter{}, &LlamaFormatter{}, &QwenFormatter{},
 		&AnthropicFormatter{}, &NemotronFormatter{}, &MistralFormatter{}, &MiniMaxFormatter{},
 	}
 	for _, formatter := range formatters {
@@ -600,7 +600,7 @@ func (toolSpecLegacyEquivalent) Execute(context.Context, map[string]any) (*tools
 // and OpenAI share GenericFormatter's implementation; Nemotron duplicates it.
 func jsonCallFormatters() []ToolFormatter {
 	return []ToolFormatter{
-		&GenericFormatter{}, &GLMFormatter{}, &DeepSeekFormatter{}, &OpenAIFOrmatter{}, &NemotronFormatter{},
+		&GenericFormatter{}, &GLMFormatter{}, &DeepSeekFormatter{}, &OpenAIFormatter{}, &NemotronFormatter{},
 	}
 }
 
@@ -669,7 +669,7 @@ func TestToolSpecFormattingMatchesLegacyToolDefinitionForEveryFlavor(t *testing.
 		spec   ToolSpecFormatter
 	}{
 		{"generic", &GenericFormatter{}, &GenericFormatter{}},
-		{"openai", &OpenAIFOrmatter{}, &OpenAIFOrmatter{}},
+		{"openai", &OpenAIFormatter{}, &OpenAIFormatter{}},
 		{"deepseek", &DeepSeekFormatter{}, &DeepSeekFormatter{}},
 		{"glm", &GLMFormatter{}, &GLMFormatter{}},
 		{"anthropic", &AnthropicFormatter{}, &AnthropicFormatter{}},
