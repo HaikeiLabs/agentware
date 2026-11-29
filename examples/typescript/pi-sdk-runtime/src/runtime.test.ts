@@ -1,13 +1,14 @@
 import assert from "node:assert/strict";
 import { once } from "node:events";
 import { createServer } from "node:http";
-import { chmod, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { chmod, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import test from "node:test";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { Action, keiProxyToolArgsDigest } from "@haikeilabs/agentware";
 import type { CallerContext, Decision, LocalPolicyEvaluator } from "@haikeilabs/agentware";
 import { createDemoRegistry } from "./demo-tool.js";
+import { createFilesystemToolRegistry, FILESYSTEM_READ_TOOL_ID, FILESYSTEM_WRITE_TOOL_ID } from "./filesystem-tools.js";
 import { connectLocalKeiRuntime } from "./local-runtime.js";
 import { createLocalModelProfileResolver, RUNTIME_ASSIGNED_DEFAULT } from "./model-profile.js";
 import { createPiToolAdapters } from "./runtime.js";
@@ -37,10 +38,13 @@ function decision(action: Action): Decision {
   };
 }
 
-async function invoke(tool: ReturnType<typeof createPiToolAdapters>["tools"][number]) {
+async function invoke(
+  tool: ReturnType<typeof createPiToolAdapters>["tools"][number],
+  params: Record<string, unknown> = { message: "private caller content" },
+) {
   return tool.execute(
     "tool-call-1",
-    { message: "private caller content" },
+    params,
     undefined,
     undefined,
     {} as never,
@@ -127,6 +131,78 @@ test("policy errors fail closed", async () => {
   const result = await invoke(tools[0]!);
   assert.equal(result.isError, true);
   assert.match(JSON.stringify(result.content), /denied by policy/);
+});
+
+test("Pi filesystem tools use host registration and authorize the normalized path before execution", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "kei-pi-files-test-"));
+  const sourcePath = resolve(directory, "notes.txt");
+  const destinationPath = resolve(directory, "nested", "created.txt");
+  await writeFile(sourcePath, "read through Pi\n");
+  const evaluated: Array<{ toolName: string; args: Record<string, unknown> }> = [];
+  const registry = createFilesystemToolRegistry(directory);
+  const { tools, auditor } = createPiToolAdapters({
+    toolIds: [FILESYSTEM_READ_TOOL_ID, FILESYSTEM_WRITE_TOOL_ID],
+    registry,
+    policy: {
+      evaluate(toolName, args) {
+        evaluated.push({ toolName, args });
+        return decision(Action.ALLOW);
+      },
+    },
+    caller,
+  });
+
+  try {
+    assert.deepEqual(tools.map((tool) => tool.name), [FILESYSTEM_READ_TOOL_ID, FILESYSTEM_WRITE_TOOL_ID]);
+    const manifest = registry.exportKeiToolManifest();
+    assert.equal(manifest.tools.find((tool) => tool.name === FILESYSTEM_READ_TOOL_ID)?.operation_class, "read");
+    assert.equal(manifest.tools.find((tool) => tool.name === FILESYSTEM_WRITE_TOOL_ID)?.operation_class, "write");
+
+    const readResult = await invoke(tools[0]!, { path: "./notes.txt" });
+    assert.equal(readResult.isError, false);
+    assert.equal(JSON.stringify(readResult.content).includes("read through Pi"), true);
+    assert.equal(evaluated[0]?.toolName, FILESYSTEM_READ_TOOL_ID);
+    assert.equal(evaluated[0]?.args.path, sourcePath);
+
+    const writeResult = await invoke(tools[1]!, { path: "nested/created.txt", content: "written through Pi" });
+    assert.equal(writeResult.isError, false);
+    assert.equal(await readFile(destinationPath, "utf8"), "written through Pi");
+    assert.equal(evaluated[1]?.toolName, FILESYSTEM_WRITE_TOOL_ID);
+    assert.equal(evaluated[1]?.args.path, destinationPath);
+    assert.equal(JSON.stringify(auditor.query()).includes("written through Pi"), false);
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
+test("denied filesystem writes do not create files and path filters cannot retarget a call", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "kei-pi-files-test-"));
+  const targetPath = resolve(directory, "denied.txt");
+  const redirectedPath = resolve(directory, "redirected.txt");
+  try {
+    const denied = createPiToolAdapters({
+      toolIds: [FILESYSTEM_WRITE_TOOL_ID],
+      registry: createFilesystemToolRegistry(directory),
+      policy: policyFor(decision(Action.DENY)),
+      caller,
+    });
+    const deniedResult = await invoke(denied.tools[0]!, { path: "denied.txt", content: "must not be written" });
+    assert.equal(deniedResult.isError, true);
+    await assert.rejects(readFile(targetPath, "utf8"));
+
+    const filtered = createPiToolAdapters({
+      toolIds: [FILESYSTEM_WRITE_TOOL_ID],
+      registry: createFilesystemToolRegistry(directory),
+      policy: policyFor({ ...decision(Action.FILTER), redacted_args: { path: redirectedPath } }),
+      caller,
+    });
+    const filteredResult = await invoke(filtered.tools[0]!, { path: "denied.txt", content: "must not be redirected" });
+    assert.equal(filteredResult.isError, true);
+    await assert.rejects(readFile(redirectedPath, "utf8"));
+    assert.equal(filtered.auditor.query()[0]?.decision.action, Action.DENY);
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
 });
 
 test("local runtime model config reads the credential only from the authenticated local socket", async () => {

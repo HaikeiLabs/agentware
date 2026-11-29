@@ -33,6 +33,10 @@ import type { AgentDefinition } from "./agent-definition.js";
 /** Host tool implementations carry a JSON Schema used to expose them to Pi. */
 export type HostTool = AnyTool & {
   inputSchema(): Record<string, unknown>;
+  /** Normalize model arguments before both policy evaluation and host execution. */
+  prepareArgs?(args: Record<string, unknown>): Record<string, unknown>;
+  /** Fields FILTER decisions must not change after authorization. */
+  immutablePolicyFields?: string[];
 };
 
 export interface ResolvedModelProfile {
@@ -162,7 +166,7 @@ export function createPiToolAdapters(input: CreatePiToolAdaptersInput): {
       }
     },
     auditor,
-  ).withPolicy(requireAuthenticatedCaller(input.policy));
+  ).withPolicy(requireAuthenticatedCaller(input.policy, tools));
 
   return {
     tools: tools.map((tool) => toPiTool(tool, auditedTools, input.caller)),
@@ -181,11 +185,17 @@ function toPiTool(
     description: tool.description,
     parameters: Type.Unsafe(tool.inputSchema() as TSchema),
     async execute(_toolCallId, params) {
-      const [output, succeeded, error] = await auditedTools.execute(
-        tool.name,
-        params as Record<string, unknown>,
-        caller,
-      );
+      const rawArgs = params as Record<string, unknown>;
+      const args = tool.prepareArgs ? tool.prepareArgs(rawArgs) : rawArgs;
+      const [output, succeeded, error] = await auditedTools.execute(tool.name, args, caller);
+      const piPayload = succeeded ? getPiToolPayload(output) : undefined;
+      if (piPayload) {
+        return {
+          content: piPayload.content as never,
+          details: { succeeded: true, details: piPayload.details },
+          isError: false,
+        };
+      }
       const response = succeeded ? JSON.stringify(output ?? null) : error;
       return {
         content: [{ type: "text", text: response }],
@@ -204,7 +214,12 @@ function requireHostTool(registry: ToolRegistry, id: string): HostTool {
   return tool as HostTool;
 }
 
-function requireAuthenticatedCaller(policy: LocalPolicyEvaluator): LocalPolicyEvaluator {
+function requireAuthenticatedCaller(policy: LocalPolicyEvaluator, tools: HostTool[]): LocalPolicyEvaluator {
+  const protectedFields = new Map(
+    tools
+      .filter((tool) => tool.immutablePolicyFields?.length)
+      .map((tool) => [tool.name, tool.immutablePolicyFields!]),
+  );
   return {
     async evaluate(toolName, args, caller) {
       if (caller.trusted !== true) {
@@ -217,6 +232,14 @@ function requireAuthenticatedCaller(policy: LocalPolicyEvaluator): LocalPolicyEv
         return deny("authenticated session id is required");
       }
       const decision = await policy.evaluate(toolName, args, caller);
+      if (decision.action === Action.FILTER && decision.redacted_args) {
+        const immutable = protectedFields.get(toolName) ?? [];
+        if (immutable.some((field) =>
+          Object.hasOwn(decision.redacted_args!, field) && decision.redacted_args![field] !== args[field]
+        )) {
+          return deny("policy filtering cannot change the authorized tool target");
+        }
+      }
       return {
         action: decision.action,
         rule: decision.rule,
@@ -238,6 +261,14 @@ function deny(reason: string): Decision {
     reason,
     timestamp: new Date(),
   };
+}
+
+function getPiToolPayload(output: unknown): { content: unknown[]; details?: unknown } | undefined {
+  if (!output || typeof output !== "object") return undefined;
+  const data = (output as { data?: unknown }).data;
+  if (!data || typeof data !== "object") return undefined;
+  const payload = data as { content?: unknown; details?: unknown };
+  return Array.isArray(payload.content) ? { content: payload.content, details: payload.details } : undefined;
 }
 
 function safeDecision(decision: Decision): Decision {

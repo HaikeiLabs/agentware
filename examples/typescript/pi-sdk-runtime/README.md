@@ -49,10 +49,11 @@ This prints the assigned model ID, then sends the prompt directly to that provid
 ```ts
 const runtime = await connectLocalKeiRuntime({ identitySource: registeredHarnessIdentitySource });
 const modelProfiles = createLocalModelProfileResolver(runtime);
+const registry = createFilesystemToolRegistry(hostWorkingDirectory);
 
 const handle = await createPiAgentSession({
-  definition: demoAgent,
-  registry: createDemoRegistry(),
+  definition: filesystemAgent,
+  registry,
   policy: runtime.policy,
   caller: authenticatedCallerContext, // from a trusted invocation adapter
   modelProfiles,
@@ -60,11 +61,13 @@ const handle = await createPiAgentSession({
   agentDir: hostPiAgentDirectory,
 });
 
-await handle.session.prompt("Please echo the word hello.");
+await handle.session.prompt("Read the project README and summarize it.");
 ```
 
-The model-profile resolver and caller context are injected by trusted host code. Never construct caller identity from agent instructions or user-provided tool arguments. `identitySource` must match the registered harness identity namespace. `createDemoRegistry()` includes one harmless `demo.echo` implementation; its Agentware manifest registration is metadata, not a permission grant. The local connection does not register tools or change policies; a tool absent from the runtime registry or without an allow policy remains denied. The resolver accepts only `runtime-assigned-default`; it does not let an agent definition override the provider, endpoint, or model.
+The model-profile resolver and caller context are injected by trusted host code. Never construct caller identity from agent instructions or user-provided tool arguments. `identitySource` must match the registered harness identity namespace. `createDemoRegistry()` includes one harmless `demo.echo` implementation; its Agentware manifest registration is metadata, not a permission grant. `createFilesystemToolRegistry(cwd)` exposes `filesystem.read` and `filesystem.write` by wrapping Pi's own file-tool implementations. The example `filesystemAgent` selects those registered tools. Each call still passes through Agentware authorization and auditing; the local connection does not register tools or change policies, and the tools remain denied without an explicit allow policy.
 
-**Open integration mismatch:** the current TypeScript `KeiProxyEvaluator` derives `resource(s)` from tool arguments, while the harness contract says authorize by tool name only and let the catalog resolve resource patterns. This mismatch still needs reconciliation before trusting live decisions. Tests exercise only a fake local provider; no live authorization or inference is performed.
+The host makes the requested file path absolute before policy evaluation and passes that same path to the Pi implementation. A policy `FILTER` decision cannot retarget a file operation. This is lexical path normalization, not a filesystem sandbox or symlink-safe path authorization. Kei currently has no filepath-scoped policy contract, so an allow for a generic read/write tool is tool-level only; the process can access any path permitted by its OS identity. Limit filesystem access at the deployment boundary if that is not acceptable. Tests use temporary files and a fake evaluator; they do not use live policy grants or perform live filesystem operations. The resolver accepts only `runtime-assigned-default`; it does not let an agent definition override the provider, endpoint, or model.
+
+**Open integration mismatch:** the current TypeScript `KeiProxyEvaluator` derives `resource(s)` from tool arguments, while the harness contract says authorize by tool name only and let the catalog resolve resource patterns. This mismatch still needs reconciliation before trusting live decisions. Automated tests use fake Unix-socket and provider servers; no live tool authorization or filesystem operation is performed. A separate no-tools live prompt smoke test returned `READY` during prototype validation.
 
 This slice does not implement a CLI/API/chat adapter, durable workflow state, scheduling, retries, checkpoint/resume, or deployment packaging. Those are separate ports/layers to define after validating this harness boundary.
