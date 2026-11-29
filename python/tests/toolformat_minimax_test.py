@@ -10,6 +10,7 @@ import json
 from pathlib import Path
 
 import pytest
+from conformance import record
 
 from haikeilabs.agentware.toolformat import MiniMaxFormatter, get_formatter
 from haikeilabs.agentware.tools import Result
@@ -33,6 +34,7 @@ def _tools() -> list[_Tool]:
 @pytest.mark.parametrize("case", CASES["m3_format_definitions"], ids=lambda c: c["name"])
 def test_m3_format_definitions(case: dict) -> None:
     assert MiniMaxFormatter(version="m3").format_tool_definitions(_tools()) == case["expected"]
+    record("toolformat/minimax-cases.json", "m3_format_definitions", case["name"])
 
 
 def test_m3_variant_parses_validates_and_formats_like_m2() -> None:

@@ -73,7 +73,7 @@ summary, and the `Conformance gate` job then runs
 
 | Family | Fixture files | Sections that hold cases |
 |---|---|---|
-| toolformat | `toolformat/*-cases.json` | `format_definitions`, `parse_calls`, `format_result`, `validate_format` |
+| toolformat | `toolformat/*-cases.json` | `format_definitions`, `parse_calls`, `format_result`, `validate_format`; plus `render_prompt` and `parse_completion` (Harmony only) and `m3_format_definitions` (MiniMax only) |
 | reasoning | `reasoning/*-cases.json` | `examples` |
 | manifest-v3 loader | `toolspec/manifest-v3/index.json` | `valid`, `invalid` |
 | ToolSpec contract | `toolspec/cases.v1.json` | `cases` |
@@ -98,6 +98,22 @@ log=$(mktemp -d)
 touch "$log/rust.jsonl" && AGENTWARE_CONFORMANCE_LOG=$log/rust.jsonl cargo test --manifest-path rust/Cargo.toml --workspace
 python3 scripts/conformance/gate.py check --logs "$log"
 ```
+
+The gate's own tests (`scripts/conformance/gate_test.py`, standard library
+only) check that every named-case array in a counted fixture is in
+`FAMILIES`, and that the gate fails when a language skips a case:
+
+```sh
+make conformance-test   # or: cd scripts/conformance && python3 -m unittest -v gate_test
+```
+
+The conformance legs select tests by name: Go runs `./toolformat/...`,
+`./toolspec/...` and `./reasoning/...`, Python runs `pytest -k "toolformat or
+reasoning or toolspec or manifest"` and TypeScript runs the jest patterns
+`toolspec toolformat reasoning manifest`. Name a new fixture test so the
+filter selects it (for example `toolformat_harmony_test.py` and
+`toolformat-harmony.test.ts`), or the leg does not run it and the gate
+reports its cases as skipped.
 
 Go needs `-count=1`: a cached test result skips the run and records nothing.
 
@@ -243,7 +259,9 @@ the new `Linux_x86_64` line from the release's checksums file.
    so a new case is picked up without test changes; if a language now fails,
    fix that language in the same PR.
 4. A new section, or a new fixture family, needs a runner in every language
-   and an entry in `FAMILIES` in `scripts/conformance/gate.py`.
+   that records each case, and an entry in `FAMILIES` in
+   `scripts/conformance/gate.py`. `gate_test.py` fails while a fixture has a
+   named-case section the gate does not count.
 
 ## Exclusions
 

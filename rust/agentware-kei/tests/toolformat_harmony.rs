@@ -13,6 +13,29 @@ use haikeilabs_agentware::toolformat::{
 use serde_json::Value;
 use std::path::PathBuf;
 
+/// Appends one JSONL record for the equal-coverage gate
+/// (`scripts/conformance/gate.py`); a no-op unless
+/// AGENTWARE_CONFORMANCE_LOG is set. Called after a case's assertions, so
+/// only passing cases are recorded.
+fn record(fixture: &str, section: &str, case: &str) {
+    let Some(log) = std::env::var_os("AGENTWARE_CONFORMANCE_LOG") else {
+        return;
+    };
+    let line = serde_json::json!({"language": "rust", "fixture": fixture, "section": section, "case": case});
+    let mut file = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&log)
+        .unwrap_or_else(|error| panic!("open conformance log: {error}"));
+    use std::io::Write;
+    // One write call per record: the fixture tests run in parallel threads
+    // against the same log, and writeln!'s fragmented writes would interleave.
+    let mut row = line.to_string();
+    row.push('\n');
+    file.write_all(row.as_bytes())
+        .unwrap_or_else(|error| panic!("write conformance log: {error}"));
+}
+
 fn fixture() -> Value {
     let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("../../fixtures/toolformat/harmony-cases.json");
@@ -104,6 +127,7 @@ fn render_prompt_cases() {
         let got = render_harmony_prompt(&messages, &opts)
             .unwrap_or_else(|error| panic!("{name}: {error}"));
         assert_eq!(got, text(case, "expected"), "render_prompt case {name:?}");
+        record("toolformat/harmony-cases.json", "render_prompt", &name);
     }
 }
 
@@ -133,6 +157,7 @@ fn parse_completion_cases() {
             .map(message)
             .collect();
         assert_eq!(got.messages, messages, "{name}: messages");
+        record("toolformat/harmony-cases.json", "parse_completion", &name);
     }
 }
 

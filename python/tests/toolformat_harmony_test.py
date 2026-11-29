@@ -12,6 +12,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from conformance import record
 
 from haikeilabs.agentware.toolformat import (
     HarmonyFormatter,
@@ -69,6 +70,7 @@ def test_render_prompt(case: dict[str, Any]) -> None:
         next_role=case.get("next_role", "assistant"),
     )
     assert actual == case["expected"]
+    record("toolformat/harmony-cases.json", "render_prompt", case["name"])
 
 
 @pytest.mark.parametrize("case", DATA["parse_completion"], ids=lambda c: c["name"])
@@ -89,6 +91,7 @@ def test_parse_completion(case: dict[str, Any]) -> None:
         }
         for m in parsed.messages
     ] == want["messages"]
+    record("toolformat/harmony-cases.json", "parse_completion", case["name"])
 
 
 def test_parsed_messages_render_back_into_history() -> None:

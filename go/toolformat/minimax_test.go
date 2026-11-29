@@ -7,6 +7,7 @@ import (
 	"reflect"
 	"testing"
 
+	"github.com/haikeilabs/agentware/go/internal/conformance"
 	"github.com/haikeilabs/agentware/go/tools"
 )
 
@@ -42,9 +43,12 @@ func TestMiniMaxM3FormatDefinitions(t *testing.T) {
 	}
 	f := &MiniMaxFormatter{Version: MiniMaxM3}
 	for _, tc := range fx.M3FormatDefinitions {
-		if got := f.FormatToolDefinitions(loadFixtureTools(t)); got != tc.Expected {
-			t.Errorf("%s:\n got:  %q\n want: %q", tc.Name, got, tc.Expected)
-		}
+		t.Run(tc.Name, func(t *testing.T) {
+			conformance.Record(t, "toolformat/minimax-cases.json", "m3_format_definitions", tc.Name)
+			if got := f.FormatToolDefinitions(loadFixtureTools(t)); got != tc.Expected {
+				t.Errorf("got:  %q\n want: %q", got, tc.Expected)
+			}
+		})
 	}
 }
 

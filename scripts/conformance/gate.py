@@ -34,9 +34,22 @@ EXCLUSIONS = FIXTURES / "EXCLUSIONS.md"
 LANGUAGES = ("go", "python", "typescript", "rust")
 
 # Fixture families in the conformance suite: a glob under fixtures/ and the
-# top-level arrays whose named entries are cases.
+# top-level arrays whose named entries are cases. A section only some fixtures
+# carry (Harmony's render_prompt and parse_completion, MiniMax's
+# m3_format_definitions) is listed with the family; a fixture without it has
+# no cases there. gate_test.py fails when a fixture has a named-case array
+# that is not listed here.
+TOOLFORMAT_SECTIONS = (
+    "format_definitions",
+    "parse_calls",
+    "format_result",
+    "validate_format",
+    "m3_format_definitions",  # minimax-cases.json
+    "render_prompt",  # harmony-cases.json
+    "parse_completion",  # harmony-cases.json
+)
 FAMILIES = (
-    ("toolformat/*-cases.json", ("format_definitions", "parse_calls", "format_result", "validate_format")),
+    ("toolformat/*-cases.json", TOOLFORMAT_SECTIONS),
     ("reasoning/*-cases.json", ("examples",)),
     ("toolspec/manifest-v3/index.json", ("valid", "invalid")),
     ("toolspec/cases.v1.json", ("cases",)),
