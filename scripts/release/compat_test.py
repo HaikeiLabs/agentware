@@ -74,6 +74,14 @@ class CheckTest(unittest.TestCase):
         self.assertEqual(len(errors), 1)
         self.assertIn("1.2.0", errors[0])
 
+    def test_repository_018_rows_name_released_kei_cli(self) -> None:
+        # The kei-cli column is hand-written. 0.18.0 and 0.18.1 once listed
+        # kei-cli 0.9.1, which was never released (kei-cli releases stop at
+        # v0.6.0); the minimum for both is kei-cli 0.6.0.
+        rows = {row.sdk: row for row in compat.parse_table((REPO / "README.md").read_text())}
+        for sdk in ("0.18.1", "0.18.0"):
+            self.assertEqual(rows.get(sdk), compat.Row(sdk=sdk, kei_proxy="v0.11.0", kei_cli="0.6.0"))
+
     def test_invalid_pin_fails(self) -> None:
         (self.root / "KEI_PROXY_VERSION").write_text("main\n")
         errors = compat.check(self.root)
