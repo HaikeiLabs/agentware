@@ -1,14 +1,18 @@
-"""Conformance fixtures for the ``agentware.eval-suite.v1`` loader and grader.
+"""Conformance fixtures for the ``agentware.eval-suite`` loader and grader.
 
-Every fixture in ``fixtures/evals/suite-v1/`` is a self-contained JSON bundle:
-a full suite, the recorded model turns each case replays, and the expected
-per-case outcome (pass, or fail with the failing check's message fragment).
-This test replays every fixture through the real Python loader and
-``EvalRunner.run_table_case`` with a scripted client (no model, no network),
-so a port of the grader can be checked against the same expectations.
+Every fixture in ``fixtures/evals/suite-v1/`` and ``fixtures/evals/suite-v1.1/``
+is a self-contained JSON bundle: a full suite, the recorded model turns each
+case replays, and the expected per-case outcome (pass, or fail with the failing
+check's message fragment). This test replays every fixture through the real
+Python loader and ``EvalRunner.run_table_case`` with a scripted client (no
+model, no network), so a port of the grader can be checked against the same
+expectations. suite-v1 pins schema ``agentware.eval-suite.v1``; suite-v1.1
+pins the same bundle format on schema ``agentware.eval-suite.v1.1`` (which
+adds ``cases[].mocks``).
 
-The fixture format is specified in ``fixtures/evals/suite-v1/README.md`` and
-summarised in ``docs/evals/README.md``.
+The fixture format is specified in ``fixtures/evals/suite-v1/README.md`` (and,
+for the v1.1 delta, ``fixtures/evals/suite-v1.1/README.md``) and summarised in
+``docs/evals/README.md``.
 """
 
 import json
@@ -21,10 +25,15 @@ from haikeilabs.agentware.evals.runner import EvalRunner
 from haikeilabs.agentware.evals.suite import SuiteValidationError, load_suite
 
 FIXTURES_DIR = Path(__file__).resolve().parents[2] / "fixtures" / "evals" / "suite-v1"
+FIXTURES_V11_DIR = Path(__file__).resolve().parents[2] / "fixtures" / "evals" / "suite-v1.1"
 
 
 def _fixture_files(pattern: str) -> list[Path]:
     return sorted(FIXTURES_DIR.glob(pattern))
+
+
+def _fixture_files_v11(pattern: str) -> list[Path]:
+    return sorted(FIXTURES_V11_DIR.glob(pattern))
 
 
 def test_conformance_fixture_set_is_populated() -> None:
@@ -32,6 +41,13 @@ def test_conformance_fixture_set_is_populated() -> None:
     invalid = _fixture_files("*.invalid.json")
     assert valid, f"no *.fixture.json files in {FIXTURES_DIR}"
     assert invalid, f"no *.invalid.json files in {FIXTURES_DIR}"
+
+
+def test_suite_v1_1_fixture_set_is_populated() -> None:
+    valid = _fixture_files_v11("*.fixture.json")
+    invalid = _fixture_files_v11("*.invalid.json")
+    assert valid, f"no *.fixture.json files in {FIXTURES_V11_DIR}"
+    assert invalid, f"no *.invalid.json files in {FIXTURES_V11_DIR}"
 
 
 def _write_suite(bundle: dict, tmp_path: Path) -> Path:
@@ -75,8 +91,8 @@ def _tool_executor(name: str, args: dict) -> str:
     return json.dumps({"ok": True, "tool": name, "args": args})
 
 
-@pytest.mark.parametrize("path", _fixture_files("*.fixture.json"), ids=lambda p: p.stem)
-def test_suite_v1_fixture(path: Path, tmp_path: Path) -> None:
+def _replay_bundle(path: Path, tmp_path: Path) -> None:
+    """Replay one fixture bundle through the loader and the table runner."""
     bundle = json.loads(path.read_text(encoding="utf-8"))
     suite = load_suite(_write_suite(bundle, tmp_path))
     expected = {entry["id"]: entry for entry in bundle["expected"]}
@@ -109,11 +125,31 @@ def test_suite_v1_fixture(path: Path, tmp_path: Path) -> None:
             )
 
 
-@pytest.mark.parametrize("path", _fixture_files("*.invalid.json"), ids=lambda p: p.stem)
-def test_suite_v1_invalid_fixture(path: Path, tmp_path: Path) -> None:
+def _expect_invalid_bundle(path: Path, tmp_path: Path) -> None:
+    """One invalid fixture: the loader must reject with the pinned fragment."""
     bundle = json.loads(path.read_text(encoding="utf-8"))
     with pytest.raises(SuiteValidationError) as excinfo:
         load_suite(_write_suite(bundle, tmp_path))
     assert bundle["error_contains"] in str(excinfo.value), (
         f"{path.name}: {bundle['error_contains']!r} not in {excinfo.value}"
     )
+
+
+@pytest.mark.parametrize("path", _fixture_files("*.fixture.json"), ids=lambda p: p.stem)
+def test_suite_v1_fixture(path: Path, tmp_path: Path) -> None:
+    _replay_bundle(path, tmp_path)
+
+
+@pytest.mark.parametrize("path", _fixture_files("*.invalid.json"), ids=lambda p: p.stem)
+def test_suite_v1_invalid_fixture(path: Path, tmp_path: Path) -> None:
+    _expect_invalid_bundle(path, tmp_path)
+
+
+@pytest.mark.parametrize("path", _fixture_files_v11("*.fixture.json"), ids=lambda p: p.stem)
+def test_suite_v1_1_fixture(path: Path, tmp_path: Path) -> None:
+    _replay_bundle(path, tmp_path)
+
+
+@pytest.mark.parametrize("path", _fixture_files_v11("*.invalid.json"), ids=lambda p: p.stem)
+def test_suite_v1_1_invalid_fixture(path: Path, tmp_path: Path) -> None:
+    _expect_invalid_bundle(path, tmp_path)

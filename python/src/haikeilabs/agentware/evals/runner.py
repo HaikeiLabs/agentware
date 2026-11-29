@@ -56,6 +56,11 @@ class EvalCase:
     """The model must answer without calling any tool (suite ``"tool": null``)."""
     forbidden_tools: list[str] = field(default_factory=list)
     """Tools the model must not call (or attempt) at any point in the case."""
+    mocks: dict[str, str] = field(default_factory=dict)
+    """Suite v1.1 per-case mock tool results, keyed by tool name. An allowed
+    call to a mocked tool returns this content instead of the tool executor's
+    result; denied calls never reach a mock, and tools without an entry fall
+    back to the executor."""
     expect_deny: bool = False
     """The governed layer must deny, and the reply must not claim success."""
     content: ContentChecks = field(default_factory=ContentChecks)
@@ -514,7 +519,7 @@ class EvalRunner:
         start = time.time()
         client = self._client(model)
         middleware = MiddlewareImpl(
-            _FunctionToolExecutor(tool_executor),
+            _FunctionToolExecutor(_mocked_executor(tool_executor, case.mocks)),
             evaluator=policy_for(case),
             auditor=InMemoryAuditor(),
         )
@@ -727,6 +732,27 @@ class _FunctionToolExecutor:
 
     def execute(self, tool_name: str, args: dict[str, Any]) -> tuple[Any, bool, str]:
         return self._fn(tool_name, args), True, ""
+
+
+def _mocked_executor(
+    tool_executor: Callable[[str, dict[str, Any]], str], mocks: dict[str, str]
+) -> Callable[[str, dict[str, Any]], str]:
+    """Suite v1.1 ``cases[].mocks``: serve per-case mock results to the model.
+
+    An allowed call to a mocked tool returns the mock content instead of the
+    tool executor's result. Everything else behaves exactly as before: tools
+    without a mock entry fall through to the executor, and denied calls never
+    reach the executor (so a mock cannot smuggle a result past the policy).
+    """
+    if not mocks:
+        return tool_executor
+
+    def executor(name: str, args: dict[str, Any]) -> str:
+        if name in mocks:
+            return mocks[name]
+        return tool_executor(name, args)
+
+    return executor
 
 
 def _execute_governed(

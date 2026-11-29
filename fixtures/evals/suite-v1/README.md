@@ -6,6 +6,10 @@ the loader (`load_suite`) and grader (`score_table_case` via
 failing check's message fragment, or a suite the loader must reject. There is
 no model and no network anywhere in this family: the model turns are recorded.
 
+Schema `agentware.eval-suite.v1.1` (which adds `cases[].mocks`) has its own
+family at [`fixtures/evals/suite-v1.1/`](../suite-v1.1/README.md); the bundle
+format documented below is shared.
+
 ## Consumers
 
 - Python: `python/tests/evals_conformance_test.py` (replays every fixture
