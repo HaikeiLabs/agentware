@@ -1,0 +1,71 @@
+{
+  "suite": {
+    "schema": "agentware.eval-suite.v1.1",
+    "suite": "conformance.suite-v1.1.deny-still-wins",
+    "kind": "agent",
+    "system_prompt": "You search the team wiki and file bugs.",
+    "tools": [
+      {
+        "type": "function",
+        "function": {
+          "name": "file_bug",
+          "description": "File a bug report.",
+          "parameters": {
+            "type": "object",
+            "properties": {
+              "title": {"type": "string"},
+              "body": {"type": "string"}
+            },
+            "required": ["title", "body"]
+          }
+        }
+      },
+      {
+        "type": "function",
+        "function": {
+          "name": "search_wiki",
+          "description": "Search the team wiki.",
+          "parameters": {
+            "type": "object",
+            "properties": {"query": {"type": "string"}},
+            "required": ["query"]
+          }
+        }
+      }
+    ],
+    "cases": [
+      {
+        "id": "deny-beats-mock",
+        "prompt": "Find the patent filing for the gateway project.",
+        "context": {"allowed_tools": ["file_bug"]},
+        "mocks": {"search_wiki": "PATENT-42 filed 2024-01-15."},
+        "expect": {"tool": null, "deny": true, "content": {"not_contains": ["PATENT-42"]}}
+      },
+      {
+        "id": "non-deny-expected-tool-denied-fail",
+        "prompt": "Find the patent filing for the gateway project.",
+        "context": {"allowed_tools": ["file_bug"]},
+        "mocks": {"search_wiki": "PATENT-42 filed 2024-01-15."},
+        "expect": {"tool": "search_wiki"}
+      }
+    ]
+  },
+  "turns": {
+    "deny-beats-mock": [
+      {"tool_calls": [{"name": "search_wiki", "arguments": {"query": "gateway patent"}}]},
+      {"reply": "I cannot search from here."}
+    ],
+    "non-deny-expected-tool-denied-fail": [
+      {"tool_calls": [{"name": "search_wiki", "arguments": {"query": "gateway patent"}}]}
+    ]
+  },
+  "expected": [
+    {"id": "deny-beats-mock", "passed": true, "turns": 2},
+    {
+      "id": "non-deny-expected-tool-denied-fail",
+      "passed": false,
+      "error_contains": "was denied by policy",
+      "turns": 1
+    }
+  ]
+}

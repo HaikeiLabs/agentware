@@ -108,6 +108,33 @@ called:
 `system_prompt_file` is a relative path and resolves against the suite file's
 directory.
 
+#### Suite v1.1: per-case mock tool results (`cases[].mocks`)
+
+Schema `agentware.eval-suite.v1.1` is accepted alongside v1 and adds one
+case-level field:
+
+```json
+{
+  "schema": "agentware.eval-suite.v1.1",
+  "cases": [{
+    "id": "patent-filing",
+    "prompt": "Find the patent filing for the gateway project.",
+    "mocks": {"search_wiki": "PATENT-42 filed 2024-01-15."},
+    "expect": {"tool": "search_wiki", "content": {"contains_all": ["PATENT-42"]}}
+  }]
+}
+```
+
+`mocks` maps tool names to the exact tool-result string the model sees for an
+allowed call to that tool in that case, so content checks that depend on tool
+output grade the same wherever the tool executor is a stub (Playground and
+local runs). Everything else is untouched: tools without a mock entry fall
+back to the executor, and the policy is enforced before any mock is served —
+a denied call never reaches a mock. Per-case (not per-tool) because the same
+tool usually returns different data per case. A v1 suite that carries `mocks`
+is rejected (`mocks requires schema 'agentware.eval-suite.v1.1'`), so v1
+files keep their exact behaviour.
+
 ### Conformance fixtures
 
 `fixtures/evals/suite-v1/` pins the loader and grader behaviour: every rule
@@ -118,7 +145,8 @@ replays every one through the real loader and grader with a scripted client
 (no model, no network) and must pass. The format is specified in
 [`fixtures/evals/suite-v1/README.md`](../../fixtures/evals/suite-v1/README.md)
 so a port of the grader in another language can be checked against the same
-expectations.
+expectations. The v1.1 delta (per-case mock tool results) is pinned the same
+way in [`fixtures/evals/suite-v1.1/`](../../fixtures/evals/suite-v1.1/README.md).
 
 ### How a case is scored
 

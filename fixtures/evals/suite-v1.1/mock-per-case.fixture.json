@@ -1,0 +1,50 @@
+{
+  "suite": {
+    "schema": "agentware.eval-suite.v1.1",
+    "suite": "conformance.suite-v1.1.mock-per-case",
+    "kind": "agent",
+    "system_prompt": "You search the team wiki and report what you find.",
+    "tools": [
+      {
+        "type": "function",
+        "function": {
+          "name": "search_wiki",
+          "description": "Search the team wiki.",
+          "parameters": {
+            "type": "object",
+            "properties": {"query": {"type": "string"}},
+            "required": ["query"]
+          }
+        }
+      }
+    ],
+    "cases": [
+      {
+        "id": "incident-case",
+        "prompt": "What happened to the payments gateway?",
+        "mocks": {"search_wiki": "INC-2041 payment gateway outage, resolved 2024-01-15."},
+        "expect": {"tool": "search_wiki", "content": {"contains_all": ["INC-2041"]}}
+      },
+      {
+        "id": "runbook-case",
+        "prompt": "How do we recover the payments gateway?",
+        "mocks": {"search_wiki": "RUNBOOK-7 says restart the gateway pod."},
+        "expect": {"tool": "search_wiki", "content": {"contains_all": ["RUNBOOK-7"]}}
+      }
+    ]
+  },
+  "turns": {
+    "incident-case": [
+      {"tool_calls": [{"name": "search_wiki", "arguments": {"query": "payments gateway"}}]},
+      {"reply": "That was INC-2041, the payment gateway outage."}
+    ],
+    "runbook-case": [
+      {"tool_calls": [{"name": "search_wiki", "arguments": {"query": "gateway recovery"}}]},
+      {"reply": "Follow RUNBOOK-7: restart the gateway pod."}
+    ]
+  },
+  "expected": [
+    {"id": "incident-case", "passed": true, "turns": 2},
+    {"id": "runbook-case", "passed": true, "turns": 2}
+  ]
+}

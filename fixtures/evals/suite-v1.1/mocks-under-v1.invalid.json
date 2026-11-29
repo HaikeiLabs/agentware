@@ -1,0 +1,34 @@
+{
+  "suite": {
+    "schema": "agentware.eval-suite.v1",
+    "suite": "conformance.suite-v1.1.mocks-under-v1",
+    "kind": "agent",
+    "system_prompt": "You file bugs.",
+    "tools": [
+      {
+        "type": "function",
+        "function": {
+          "name": "file_bug",
+          "description": "File a bug report.",
+          "parameters": {
+            "type": "object",
+            "properties": {
+              "title": {"type": "string"},
+              "body": {"type": "string"}
+            },
+            "required": ["title", "body"]
+          }
+        }
+      }
+    ],
+    "cases": [
+      {
+        "id": "mocks-under-v1",
+        "prompt": "File a bug titled crash",
+        "mocks": {"file_bug": "{\"ok\": true, \"id\": \"BUG-1\"}"},
+        "expect": {"tool": "file_bug"}
+      }
+    ]
+  },
+  "error_contains": "mocks requires schema 'agentware.eval-suite.v1.1'"
+}

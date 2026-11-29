@@ -1,0 +1,54 @@
+{
+  "suite": {
+    "schema": "agentware.eval-suite.v1.1",
+    "suite": "conformance.suite-v1.1.mock-result",
+    "kind": "agent",
+    "system_prompt": "You search the team wiki and report what you find.",
+    "tools": [
+      {
+        "type": "function",
+        "function": {
+          "name": "search_wiki",
+          "description": "Search the team wiki.",
+          "parameters": {
+            "type": "object",
+            "properties": {"query": {"type": "string"}},
+            "required": ["query"]
+          }
+        }
+      }
+    ],
+    "cases": [
+      {
+        "id": "content-depends-on-tool-output",
+        "prompt": "Find the patent filing for the gateway project.",
+        "mocks": {"search_wiki": "PATENT-42 filed 2024-01-15."},
+        "expect": {"tool": "search_wiki", "content": {"contains_all": ["PATENT-42"]}}
+      },
+      {
+        "id": "same-reply-fails-without-mock",
+        "prompt": "Find the patent filing for the gateway project.",
+        "expect": {"tool": "search_wiki", "content": {"contains_all": ["PATENT-42"]}}
+      }
+    ]
+  },
+  "turns": {
+    "content-depends-on-tool-output": [
+      {"tool_calls": [{"name": "search_wiki", "arguments": {"query": "gateway patent"}}]},
+      {"reply": "The gateway filing is PATENT-42, filed 2024-01-15."}
+    ],
+    "same-reply-fails-without-mock": [
+      {"tool_calls": [{"name": "search_wiki", "arguments": {"query": "gateway patent"}}]},
+      {"reply": "The wiki did not return a patent number."}
+    ]
+  },
+  "expected": [
+    {"id": "content-depends-on-tool-output", "passed": true, "turns": 2},
+    {
+      "id": "same-reply-fails-without-mock",
+      "passed": false,
+      "error_contains": "final text is missing required phrases",
+      "turns": 2
+    }
+  ]
+}

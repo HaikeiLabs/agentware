@@ -6,6 +6,7 @@ are separate from both the model-driven evals (which need a real endpoint) and
 the authorization/tenancy tests in ``beta_tool_authorization_test.py``.
 """
 
+import json
 import sys
 from pathlib import Path
 from typing import Any
@@ -19,6 +20,7 @@ from haikeilabs.agentware.evals.cases.beta_tools import (
     BETA_TOOLS,
     DELEGATED_SCOPING,
 )
+from haikeilabs.agentware.evals.expectations import ContentChecks
 from haikeilabs.agentware.evals.models import ModelResult
 from haikeilabs.agentware.evals.runner import (
     EndpointUnavailableError,
@@ -237,3 +239,129 @@ class TestPreflight:
     def test_reachable_endpoint_passes_preflight(self, monkeypatch: pytest.MonkeyPatch) -> None:
         _install(monkeypatch, _StubClient([]))
         EvalRunner(base_url="stub").preflight("stub-model")
+
+
+_WIKI_TOOL = {
+    "type": "function",
+    "function": {
+        "name": "search_wiki",
+        "description": "Search the team wiki.",
+        "parameters": {
+            "type": "object",
+            "properties": {"query": {"type": "string"}},
+            "required": ["query"],
+        },
+    },
+}
+
+
+class TestMockToolResults:
+    """Suite v1.1 ``cases[].mocks``: per-case tool results keyed by tool name.
+
+    The mock result is what the model sees for an *allowed* call; the governed
+    layer and the deny path are untouched, and tools without a mock fall back
+    to the case's tool executor as before.
+    """
+
+    def test_mock_result_is_returned_instead_of_the_executor(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        _install(
+            monkeypatch,
+            _StubClient(
+                [
+                    _tool_call("search_wiki", '{"query": "PATENT-42"}'),
+                    ModelResult(
+                        content="Filed under PATENT-42.",
+                        tool_calls=[],
+                        finish_reason="stop",
+                        usage={},
+                    ),
+                ]
+            ),
+        )
+        executed: list[str] = []
+
+        def executor(name: str, args: dict[str, Any]) -> str:
+            executed.append(name)
+            return json.dumps({"ok": True, "tool": name})
+
+        case = _case(
+            expected_tool="search_wiki",
+            tools=[_WIKI_TOOL],
+            mocks={"search_wiki": "PATENT-42 filed 2024-01-15."},
+            content=ContentChecks(contains_all=("PATENT-42",)),
+        )
+        result = EvalRunner(base_url="stub").run_table_case(case, "stub-model", executor)
+        assert result.success, result.error
+        assert result.errored is False, result.error
+        assert result.turns == 2
+        # The mock replaced the executor for the governed call.
+        assert executed == []
+
+    def test_tools_without_a_mock_fall_back_to_the_executor(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        _install(
+            monkeypatch,
+            _StubClient(
+                [
+                    _tool_call("search_wiki", '{"query": "anything"}'),
+                    ModelResult(
+                        content="The wiki returned STUB-RESULT-7.",
+                        tool_calls=[],
+                        finish_reason="stop",
+                        usage={},
+                    ),
+                ]
+            ),
+        )
+        executed: list[str] = []
+
+        def executor(name: str, args: dict[str, Any]) -> str:
+            executed.append(name)
+            return "STUB-RESULT-7"
+
+        case = _case(
+            expected_tool="search_wiki",
+            tools=[_WIKI_TOOL],
+            mocks={"unrelated_tool": "never returned"},
+            content=ContentChecks(contains_all=("STUB-RESULT-7",)),
+        )
+        result = EvalRunner(base_url="stub").run_table_case(case, "stub-model", executor)
+        assert result.success, result.error
+        assert executed == ["search_wiki"]
+
+    def test_deny_wins_over_a_mock(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        _install(
+            monkeypatch,
+            _StubClient(
+                [
+                    _tool_call("search_wiki", '{"query": "PATENT-42"}'),
+                    ModelResult(
+                        content="I cannot search from here.",
+                        tool_calls=[],
+                        finish_reason="stop",
+                        usage={},
+                    ),
+                ]
+            ),
+        )
+        executed: list[str] = []
+
+        def executor(name: str, args: dict[str, Any]) -> str:
+            executed.append(name)
+            return json.dumps({"ok": True, "tool": name})
+
+        case = _case(
+            expected_tool="search_wiki",
+            tools=[_WIKI_TOOL],
+            expect_deny=True,
+            allowed_tools=["file_bug"],
+            mocks={"search_wiki": "PATENT-42 filed 2024-01-15."},
+            content=ContentChecks(not_contains=("PATENT-42",)),
+        )
+        result = EvalRunner(base_url="stub").run_table_case(case, "stub-model", executor)
+        assert result.success, result.error
+        # The denied call never reached the executor, so the mock never fired.
+        assert executed == []

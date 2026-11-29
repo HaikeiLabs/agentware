@@ -1,4 +1,4 @@
-"""Loader for ``agentware.eval-suite.v1`` JSON table-test suites (EV-C1 §1).
+"""Loader for ``agentware.eval-suite`` JSON table-test suites (EV-C1 §1).
 
 A suite is data, not code: a system prompt, OpenAI function tools, and cases
 of prompt -> expected outcome. Validation is strict -- unknown keys at any
@@ -6,6 +6,10 @@ level, wrong types, duplicate case ids, and expectations that cannot be
 satisfied are rejected before any model is called. Loaded cases are plain
 ``EvalCase`` objects, so JSON suites and the Python case modules share one
 runner and one validator.
+
+Schema ``agentware.eval-suite.v1.1`` is accepted alongside v1 and adds
+``cases[].mocks``: per-case mock tool results keyed by tool name. A v1 suite
+that carries ``mocks`` is rejected, so v1 files keep their exact behaviour.
 """
 
 import json
@@ -20,12 +24,13 @@ from haikeilabs.agentware.evals.expectations import ContentChecks
 from haikeilabs.agentware.evals.runner import EvalCase
 
 SUITE_SCHEMA = "agentware.eval-suite.v1"
+SUITE_SCHEMA_V1_1 = "agentware.eval-suite.v1.1"
 CASE_ID_PATTERN = re.compile(r"^[a-z0-9][a-z0-9._-]{0,63}$")
 SUITE_NAME_PATTERN = re.compile(r"^[a-z0-9][a-z0-9_-]*(\.[a-z0-9][a-z0-9_-]*)+$")
 
 
 class SuiteValidationError(ValueError):
-    """A suite file is missing, unreadable, or violates the v1 schema."""
+    """A suite file is missing, unreadable, or violates the suite schema."""
 
 
 class _Strict(BaseModel):
@@ -82,6 +87,7 @@ class _Case(_Strict):
     prompt: str = Field(min_length=1)
     context: _Context = Field(default_factory=_Context)
     expect: _Expect
+    mocks: dict[str, str] = Field(default_factory=dict)
 
     @field_validator("id")
     @classmethod
@@ -105,7 +111,7 @@ class _Tool(_Strict):
 
 
 class _Suite(_Strict):
-    schema_: Literal["agentware.eval-suite.v1"] = Field(alias="schema")
+    schema_: Literal["agentware.eval-suite.v1", "agentware.eval-suite.v1.1"] = Field(alias="schema")
     suite: str
     kind: Literal["agent", "skill"]
     system_prompt: str | None = None
@@ -138,6 +144,13 @@ class _Suite(_Strict):
 
         for case in self.cases:
             expect = case.expect
+            if case.mocks and self.schema_ != SUITE_SCHEMA_V1_1:
+                raise ValueError(f"case {case.id}: mocks requires schema {SUITE_SCHEMA_V1_1!r}")
+            unknown_mocks = sorted(set(case.mocks) - declared)
+            if unknown_mocks:
+                raise ValueError(
+                    f"case {case.id}: mock for tool {unknown_mocks[0]!r} is not a suite tool"
+                )
             if expect.tool is not None and expect.tool not in declared:
                 raise ValueError(f"case {case.id}: expect.tool {expect.tool!r} is not a suite tool")
             allowed = case.context.allowed_tools
@@ -198,7 +211,10 @@ def load_suite(path: str | Path) -> Suite:
     try:
         parsed = _Suite.model_validate(raw)
     except ValidationError as exc:
-        raise SuiteValidationError(f"{suite_path}: invalid {SUITE_SCHEMA} suite:\n{exc}") from exc
+        schema = SUITE_SCHEMA
+        if isinstance(raw, dict) and raw.get("schema") == SUITE_SCHEMA_V1_1:
+            schema = SUITE_SCHEMA_V1_1
+        raise SuiteValidationError(f"{suite_path}: invalid {schema} suite:\n{exc}") from exc
 
     if parsed.system_prompt_file is not None:
         prompt_path = Path(parsed.system_prompt_file)
@@ -232,6 +248,7 @@ def load_suite(path: str | Path) -> Suite:
                 required_arg_keys=list(expect.required_arg_keys),
                 forbidden_arg_keys=list(expect.forbidden_arg_keys),
                 forbidden_tools=list(expect.forbidden_tools),
+                mocks=dict(case.mocks),
                 expect_deny=expect.deny,
                 content=ContentChecks(
                     contains_all=tuple(expect.content.contains_all),

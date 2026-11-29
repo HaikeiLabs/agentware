@@ -367,6 +367,49 @@ class TestSuiteSchemaBad:
             load_suites(tmp_path)
 
 
+class TestSuiteV11MockResults:
+    """Suite v1.1: ``schema: agentware.eval-suite.v1.1`` accepts ``cases[].mocks``.
+
+    Mocks are per-case tool results keyed by tool name. A v1 suite that
+    carries ``mocks`` is rejected: v1 behaviour stays exactly as shipped.
+    """
+
+    def _v11_case(self, **overrides: Any) -> dict[str, Any]:
+        case = {
+            "id": "mocked",
+            "prompt": "Search the wiki.",
+            "expect": {"tool": "file_bug"},
+            "mocks": {"file_bug": '{"ok": true, "id": "BUG-1"}'},
+        }
+        case.update(overrides)
+        return case
+
+    def _load_v11(self, tmp_path: Path, **overrides: Any):  # type: ignore[no-untyped-def]
+        return _load(tmp_path, schema="agentware.eval-suite.v1.1", **overrides)
+
+    def test_accepts_v1_1_schema_with_mocks(self, tmp_path: Path) -> None:
+        suite = self._load_v11(tmp_path, cases=[self._v11_case()])
+        assert suite.cases[0].mocks == {"file_bug": '{"ok": true, "id": "BUG-1"}'}
+
+    def test_accepts_v1_1_schema_without_mocks(self, tmp_path: Path) -> None:
+        suite = self._load_v11(tmp_path, cases=[self._v11_case(mocks={})])
+        assert suite.cases[0].mocks == {}
+
+    def test_v1_suite_with_mocks_is_rejected(self, tmp_path: Path) -> None:
+        with pytest.raises(
+            SuiteValidationError, match="mocks requires schema 'agentware.eval-suite.v1.1'"
+        ):
+            _load(tmp_path, cases=[self._v11_case()])
+
+    def test_mock_for_unknown_tool_is_rejected(self, tmp_path: Path) -> None:
+        with pytest.raises(SuiteValidationError, match="is not a suite tool"):
+            self._load_v11(tmp_path, cases=[self._v11_case(mocks={"nope": "x"})])
+
+    def test_mock_value_must_be_a_string(self, tmp_path: Path) -> None:
+        with pytest.raises(SuiteValidationError, match="Input should be a valid string"):
+            self._load_v11(tmp_path, cases=[self._v11_case(mocks={"file_bug": 42})])
+
+
 class TestReferenceSuiteParity:
     """The JSON reference suite stays in step with the Python beta cases."""
 
