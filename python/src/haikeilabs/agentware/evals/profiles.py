@@ -15,7 +15,6 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from haikeilabs.agentware.evals.kei_backend import KeiModelError, is_profile_id, resolve_kei_model
 from haikeilabs.agentware.evals.models import ModelBackend
 
 KEI_BACKEND = "kei"
@@ -98,6 +97,8 @@ def resolve_endpoint(
         return ResolvedEndpoint(
             base_url=profile.base_url(env), model=profile.model, source=f"${profile.base_url_env}"
         )
+    # Imported here so native profiles load without httpx (live captures run dependency-light).
+    from haikeilabs.agentware.evals.kei_backend import KeiModelError, resolve_kei_model
     try:
         config = resolve_kei_model(
             profile.kei_model_profile, agent_id=profile.kei_agent_id, env=env
@@ -135,8 +136,12 @@ def _kei_fields(name: str, raw: dict[str, Any]) -> tuple[ModelBackend, str, str]
             f"profile {name!r}: kei_wire must be one of {[w.value for w in KEI_WIRES]}"
         )
     agent_id = raw.get("kei_agent_id", "")
-    if agent_id and (not isinstance(agent_id, str) or not is_profile_id(agent_id)):
-        raise ProfileError(f"profile {name!r}: kei_agent_id must be an agent UUID")
+    if agent_id:
+        # Imported here so native profiles load without httpx (live captures run
+        # dependency-light); only a profile carrying kei_agent_id needs it.
+        from haikeilabs.agentware.evals.kei_backend import is_profile_id
+        if not isinstance(agent_id, str) or not is_profile_id(agent_id):
+            raise ProfileError(f"profile {name!r}: kei_agent_id must be an agent UUID")
     return wire, selector.strip(), agent_id
 
 
