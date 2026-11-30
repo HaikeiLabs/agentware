@@ -18,7 +18,8 @@ behaviour with Python idioms. For one operation call the runner:
 
 Fail-closed: anything that is not an explicit allow (``allow``/``permit``)
 raises :class:`OperationDeniedError`; a failed authorize or release denies before
-any provider request. The credential never appears in a log line, an error
+any provider request. A write whose 2xx response lacks a ``result_required``
+proof field raises :class:`OperationContractViolationError`, never a result. The credential never appears in a log line, an error
 message or an audit record: errors carry reason codes only, and the audit
 record is metadata only (operation id, decision, outcome).
 """
@@ -32,6 +33,7 @@ from urllib.parse import quote
 import httpx
 from google.protobuf.message import Message
 from kei.connection import HttpConnection, Op
+from kei.connection.errors import CONTRACT_VIOLATION, OperationError
 from kei.contracts.v1 import options_pb2
 
 from haikeilabs.agentware.kei import KeiProxySocketSession
@@ -52,6 +54,7 @@ __all__ = [
     "OperationAudit",
     "OperationAuditSink",
     "OperationBinding",
+    "OperationContractViolationError",
     "OperationDeniedError",
     "OperationRunner",
     "OperationSocketClient",
@@ -67,15 +70,18 @@ class OperationSocketClient(Protocol):
     """The socket methods the runner needs.
 
     :class:`~haikeilabs.agentware.kei.KeiProxySocketAuthorizeClient` satisfies
-    this protocol; tests substitute a fake. Only ``permit``/``allow`` is an
-    allow; a deny is returned as a dict, never raised.
+    this protocol, so a harness passes it to :class:`OperationRunner` directly;
+    tests substitute a fake. The runner always sends ``tool`` on authorize and
+    ``resource`` on release, so the protocol requires them as the client does.
+    Only ``permit``/``allow`` is an allow; a deny is returned as a dict, never
+    raised.
     """
 
     async def authorize(
         self,
         session: KeiProxySocketSession,
         *,
-        tool: str = "",
+        tool: str,
         action: str = "",
         resource: str = "",
         parent_span: str = "",
@@ -91,7 +97,7 @@ class OperationSocketClient(Protocol):
         *,
         connector_id: str = "",
         capability: str = "",
-        resource: str = "",
+        resource: str,
         tool: str = "",
         parent_span: str = "",
         delegation_depth: int = 0,
@@ -160,6 +166,24 @@ class OperationDeniedError(Exception):
         super().__init__(f"Operation denied ({reason_code})")
         self.reason_code = reason_code
         self.decision = decision
+
+
+class OperationContractViolationError(Exception):
+    """A write returned 2xx without the fields that prove it happened.
+
+    The operation declares ``result_required`` (``linear.issues.create``
+    requires ``success``, ``issue.id`` and ``issue.identifier``) and the
+    provider's response is missing one, so the write is unconfirmed: never
+    treat it as a success. Carries the operation id and HTTP status only,
+    never the response body or a credential.
+    """
+
+    kind = CONTRACT_VIOLATION
+
+    def __init__(self, operation_id: str, status: int) -> None:
+        super().__init__(f"Operation contract violation ({operation_id})")
+        self.operation_id = operation_id
+        self.status = status
 
 
 class EnrollmentRequiredError(Exception):
@@ -424,7 +448,12 @@ class OperationRunner:
                 method = getattr(queries, _snake(meta.method_name), None)
                 if not callable(method):
                     raise RuntimeError("Generated operation method is unavailable")
-                response = await method(request)
+                try:
+                    response = await method(request)
+                except OperationError as error:
+                    if error.kind == CONTRACT_VIOLATION:
+                        raise OperationContractViolationError(op.id, error.status) from None
+                    raise
             finally:
                 if own_client is not None:
                     await own_client.aclose()
@@ -432,6 +461,7 @@ class OperationRunner:
             return response
         except (
             OperationDeniedError,
+            OperationContractViolationError,
             EnrollmentRequiredError,
             ConnectRequiredError,
             UnsupportedConnectionError,

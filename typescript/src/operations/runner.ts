@@ -1,8 +1,9 @@
 import { getOption, hasOption, type DescMessage } from "@bufbuild/protobuf";
 import { operation } from "@haikeilabs/connector-contracts/kei/contracts/v1/options_pb";
-import type {
-  HTTP,
-  Op,
+import {
+  ConnectionError,
+  type HTTP,
+  type Op,
 } from "@haikeilabs/connector-contracts/kei/connection/index";
 import type {
   KeiProxySocketSession,
@@ -71,6 +72,23 @@ export class OperationDenied extends Error {
   ) {
     super(`Operation denied (${reasonCode})`);
     this.name = "OperationDenied";
+  }
+}
+/**
+ * A write returned 2xx without the fields that prove it happened: the
+ * operation declares `result_required` (`linear.issues.create` requires
+ * `success`, `issue.id` and `issue.identifier`) and the response is missing
+ * one, so the write is unconfirmed and never a result. Carries the operation
+ * id and HTTP status only, never the response body or a credential.
+ */
+export class OperationContractViolation extends Error {
+  readonly kind = "contract_violation";
+  constructor(
+    readonly operationId: string,
+    readonly status: number,
+  ) {
+    super(`Operation contract violation (${operationId})`);
+    this.name = "OperationContractViolation";
   }
 }
 /** Enrollment details are passed back to the caller without logging. */
@@ -294,12 +312,20 @@ export class OperationRunner {
       const method = queries[name];
       if (typeof method !== "function")
         throw new Error("Generated operation method is unavailable");
-      const response = (await method.call(queries, request)) as Resp;
+      let response: Resp;
+      try {
+        response = (await method.call(queries, request)) as Resp;
+      } catch (error) {
+        if (error instanceof ConnectionError && error.kind === "contract_violation")
+          throw new OperationContractViolation(op.id, error.status);
+        throw error;
+      }
       outcome = "success";
       return response;
     } catch (error) {
       if (
         error instanceof OperationDenied ||
+        error instanceof OperationContractViolation ||
         error instanceof EnrollmentRequired ||
         error instanceof ConnectRequired ||
         error instanceof UnsupportedConnection

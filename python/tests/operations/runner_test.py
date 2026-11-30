@@ -16,6 +16,8 @@ import httpx
 import pytest
 from kei.connection import HttpConnection
 from kei.connectors.github.v1 import issues_pb2, ops
+from kei.connectors.linear.v1 import issues_pb2 as linear_issues_pb2
+from kei.connectors.linear.v1 import ops as linear_ops
 
 from haikeilabs.agentware.kei import KeiProxySocketSession
 from haikeilabs.agentware.middleware.types import CallerContext
@@ -26,6 +28,7 @@ from haikeilabs.agentware.operations import (
     EnrollmentRequiredError,
     OperationAudit,
     OperationBinding,
+    OperationContractViolationError,
     OperationDeniedError,
     OperationRunner,
     UnsupportedConnectionError,
@@ -566,3 +569,92 @@ async def test_without_tool_arguments_none_are_sent() -> None:
     assert socket.authorize_calls[0]["action"] == ""
     assert socket.release_calls[0]["tool_args"] is None
     assert socket.release_calls[0]["capability"] == "github.issues.get"
+
+
+# A write operation that declares result_required (linear.issues.create
+# requires success, issue.id and issue.identifier) and gets a 2xx response
+# missing one of them did not happen as far as the contract can tell: the
+# runner raises OperationContractViolationError, never a result.
+
+LINEAR_URL = "http://linear.test"
+CREATED_ISSUE = {"id": "issue-1", "identifier": "ENG-1", "title": "bug"}
+
+
+def make_linear_runner(
+    payload: dict[str, Any], audit: list[OperationAudit] | None = None
+) -> tuple[OperationRunner, list[int]]:
+    requests: list[int] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        requests.append(1)
+        assert request.headers["authorization"] == f"Bearer {SECRET}"
+        return httpx.Response(200, json={"data": {"issueCreate": payload}})
+
+    connectors: ConnectorConfig = {
+        "linear": ConnectorEntry(
+            connector_id="installed-linear",
+            connection_name="user_oauth",
+            kind="http_bearer",
+            base_url=LINEAR_URL,
+            operations={
+                linear_ops.OP_CREATE_ISSUE.id: OperationBinding(
+                    linear_issues_pb2.CreateIssueRequest, linear_ops.LinearQueries
+                )
+            },
+        )
+    }
+    http = httpx.AsyncClient(transport=httpx.MockTransport(handler), base_url=LINEAR_URL)
+    runner = OperationRunner(
+        FakeSocketClient(),
+        SESSION,
+        connectors,
+        audit=audit.append if audit is not None else None,
+        http_client=http,
+    )
+    return runner, requests
+
+
+def make_create_issue_request() -> linear_issues_pb2.CreateIssueRequest:
+    return linear_issues_pb2.CreateIssueRequest(team_id="team-1", title="bug")
+
+
+async def test_write_with_its_proof_fields_succeeds() -> None:
+    runner, requests = make_linear_runner({"success": True, "issue": CREATED_ISSUE})
+
+    result = await runner.run(CALLER, linear_ops.OP_CREATE_ISSUE, make_create_issue_request())
+
+    assert result.issue.identifier == "ENG-1"
+    assert requests == [1]
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        pytest.param({"success": False, "issue": CREATED_ISSUE}, id="success_false"),
+        pytest.param({"success": True}, id="missing_issue"),
+        pytest.param(
+            {"success": True, "issue": {**CREATED_ISSUE, "identifier": ""}}, id="empty_identifier"
+        ),
+        pytest.param(
+            {"success": True, "issue": {"title": "bug", "identifier": "ENG-1"}}, id="missing_id"
+        ),
+    ],
+)
+async def test_write_missing_its_proof_field_is_a_contract_violation(
+    payload: dict[str, Any],
+) -> None:
+    audit: list[OperationAudit] = []
+    runner, requests = make_linear_runner(payload, audit)
+
+    with pytest.raises(OperationContractViolationError) as excinfo:
+        await runner.run(CALLER, linear_ops.OP_CREATE_ISSUE, make_create_issue_request())
+
+    error = excinfo.value
+    assert error.kind == "contract_violation"
+    assert error.operation_id == "linear.issues.create"
+    assert error.status == 200
+    assert str(error) == "Operation contract violation (linear.issues.create)"
+    assert SECRET not in repr(error)
+    assert requests == [1]
+    # The provider was called after an allow, but the write is unconfirmed.
+    assert audit == [OperationAudit("linear.issues.create", "allow", "error")]

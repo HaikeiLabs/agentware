@@ -5,6 +5,11 @@ one shared version across npm, PyPI, Go and crates.io.
 
 ## Unreleased
 
+### Fixed
+
+- The operation runners no longer return an unconfirmed write as a result. When a write operation declares `result_required` (for example `linear.issues.create` requires `success`, `issue.id` and `issue.identifier`) and the provider answers 2xx without one of those fields, the runner raises a typed contract violation with the same shape in every language: Python `OperationContractViolationError`, TypeScript `OperationContractViolation`, Go `*operations.OperationContractViolationError` (also `errors.Is(err, operations.ErrContractViolation)`). Each carries `kind` `contract_violation`, the operation id and the HTTP status, never the response body or a credential; the audit record is `allow` / `error`. Before this, Python and TypeScript raised a generic "Operation execution failed" error and Go wrapped the provider error. The connector contracts pin moves to 0.21.1 (Python, TypeScript and Go), the release that adds the response check.
+- Python: `KeiProxySocketAuthorizeClient` now satisfies the `OperationSocketClient` protocol under mypy strict (checked with mypy 2.4.1), so a harness passes it to `OperationRunner` directly without an adapter. The protocol now requires `tool` on `authorize` and `resource` on `release_credential`, as the client does; the runner always sends both. A fake written against the old protocol, with defaults for those arguments, still satisfies it. Type-level tests cover the same pairing in TypeScript and Go.
+
 ## [0.19.0] - 2026-11-29
 
 ### Added
