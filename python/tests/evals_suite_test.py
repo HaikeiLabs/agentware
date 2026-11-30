@@ -8,6 +8,7 @@ an endpoint.
 """
 
 import copy
+import importlib
 import json
 import sys
 from pathlib import Path
@@ -879,6 +880,27 @@ class TestProfiles:
         assert qwen.backend is ModelBackend.LLAMACPP
         assert qwen.base_url_env == "EVAL_QWEN_BASE_URL"
         assert qwen.concurrency == 1
+
+    def test_loads_without_httpx(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        # Live captures import profiles dependency-light (uv run --no-project
+        # --with pyyaml): the module must load, and a native profile must load,
+        # with httpx blocked.
+        monkeypatch.setitem(sys.modules, "httpx", None)
+        monkeypatch.delitem(sys.modules, "haikeilabs.agentware.evals.profiles", raising=False)
+        monkeypatch.delitem(sys.modules, "haikeilabs.agentware.evals.kei_backend", raising=False)
+        profiles = importlib.import_module("haikeilabs.agentware.evals.profiles")
+        loaded = profiles.load_profiles(
+            _profiles(tmp_path, "profiles:\n  p: {backend: vllm, model: m, base_url_env: E}\n")
+        )
+        assert set(loaded) == {"p"}
+        assert loaded["p"].backend is ModelBackend.VLLM
+        # The capture job loads the canonical file, whose backend: kei profiles
+        # must parse without httpx too (none of them sets kei_agent_id).
+        assert set(profiles.load_profiles(CANONICAL_PROFILES)) == {
+            "glm-5.3-flash",
+            "qwen3.8-27b",
+            *KEI_CI_PROFILES,
+        }
 
     def test_ci_matrix_profiles_resolve_through_kei(self) -> None:
         # Owner decision 2026-11-29: CI evals run on Kei model profiles, as the
