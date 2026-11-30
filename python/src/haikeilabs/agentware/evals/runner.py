@@ -332,8 +332,10 @@ class EvalRunner:
         top_p: float | None = None,
         top_k: int | None = None,
         client_factory: Callable[[str], BaseModelClient] | None = None,
+        api_key: str | None = None,
     ):
         self.base_url = base_url
+        self._api_key = api_key
         self.max_turns = max_turns
         self.backend = backend
         self.timeout = timeout
@@ -349,7 +351,9 @@ class EvalRunner:
     def _client(self, model: str) -> BaseModelClient:
         if self.client_factory is not None:
             return self.client_factory(model)
-        return create_model_client(self.backend, model, self.base_url, timeout=self.timeout)
+        return create_model_client(
+            self.backend, model, self.base_url, api_key=self._api_key or None, timeout=self.timeout
+        )
 
     def run_case(
         self, case: EvalCase, model: str, tool_executor: Callable[[str, dict[str, Any]], str]

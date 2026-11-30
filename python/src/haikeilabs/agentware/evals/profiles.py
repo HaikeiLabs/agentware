@@ -1,17 +1,26 @@
 """Model profiles for eval runs (EV-C1 §3).
 
-A profile names an OpenAI-compatible endpoint by the *environment variable*
-that holds its base URL, never the URL itself, so profile files can live in
-public repos without leaking private hostnames or addresses.
+A native profile names an OpenAI-compatible endpoint by the *environment
+variable* that holds its base URL, never the URL itself, so profile files can
+live in public repos without leaking private hostnames or addresses.
+
+A ``backend: kei`` profile names a Kei model profile instead (by id or display
+name); its endpoint, model and provider credential come from ``kei-proxy
+serve`` at run time (see ``kei_backend``).
 """
 
 import os
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from haikeilabs.agentware.evals.kei_backend import KeiModelError, is_profile_id, resolve_kei_model
 from haikeilabs.agentware.evals.models import ModelBackend
+
+KEI_BACKEND = "kei"
+KEI_WIRES = (ModelBackend.OPENAI, ModelBackend.VLLM, ModelBackend.LLAMACPP)
+"""Request dialects a Kei-resolved endpoint can speak (``kei_wire``)."""
 
 
 class ProfileError(RuntimeError):
@@ -22,8 +31,11 @@ class ProfileError(RuntimeError):
 class ModelProfile:
     name: str
     backend: ModelBackend
+    """The request dialect; for a Kei profile, its ``kei_wire``."""
     model: str
+    """Empty for a Kei profile until resolved: Kei names the model."""
     base_url_env: str
+    """Empty for a Kei profile."""
     concurrency: int = 1
     opencode_model: str = ""
     temperature: float = 0.0
@@ -37,6 +49,14 @@ class ModelProfile:
     thinking: bool | None = None
     """Turns the model's reasoning on or off on every request; ``None``
     leaves the server's default."""
+    kei_model_profile: str = ""
+    """The Kei model profile (id or display name); set only for ``backend: kei``."""
+    kei_agent_id: str = ""
+    """Scopes the Kei lookup to this agent; empty means the runtime's own agent."""
+
+    @property
+    def is_kei(self) -> bool:
+        return bool(self.kei_model_profile)
 
     def base_url(self, environ: Mapping[str, str] | None = None) -> str:
         """Resolve the base URL from ``base_url_env``.
@@ -53,17 +73,94 @@ class ModelProfile:
         return value.rstrip("/")
 
 
+@dataclass(frozen=True)
+class ResolvedEndpoint:
+    """Where a profile's requests go, resolved at run time."""
+
+    base_url: str
+    model: str
+    source: str
+    """How to name the endpoint in messages: ``$VAR`` or the Kei profile, never the URL."""
+    api_key: str = field(default="", repr=False)
+
+    @property
+    def secrets(self) -> tuple[str, ...]:
+        """Values to scrub from every report, transcript and message."""
+        return tuple(v for v in (self.base_url, self.api_key) if v)
+
+
+def resolve_endpoint(
+    profile: ModelProfile, environ: Mapping[str, str] | None = None
+) -> ResolvedEndpoint:
+    """Resolve ``profile`` to an endpoint; ``ProfileError`` blocks the run."""
+    env = os.environ if environ is None else environ
+    if not profile.is_kei:
+        return ResolvedEndpoint(
+            base_url=profile.base_url(env), model=profile.model, source=f"${profile.base_url_env}"
+        )
+    try:
+        config = resolve_kei_model(
+            profile.kei_model_profile, agent_id=profile.kei_agent_id, env=env
+        )
+    except KeiModelError as exc:
+        raise ProfileError(f"profile {profile.name!r}: {exc}") from None
+    if profile.model and profile.model != config.model:
+        # An optional pin: a benchmark labelled with one model must not score another.
+        raise ProfileError(
+            f"profile {profile.name!r} pins model {profile.model!r}, but Kei model profile "
+            f"{profile.kei_model_profile!r} resolves to model {config.model!r}"
+        )
+    return ResolvedEndpoint(
+        base_url=config.endpoint,
+        model=config.model,
+        source=f"Kei model profile {profile.kei_model_profile!r}",
+        api_key=config.credential,
+    )
+
+
+def _kei_fields(name: str, raw: dict[str, Any]) -> tuple[ModelBackend, str, str]:
+    """``(wire, kei_model_profile, kei_agent_id)`` of a ``backend: kei`` profile."""
+    selector = raw.get("kei_model_profile")
+    if not isinstance(selector, str) or not selector.strip():
+        raise ProfileError(f"profile {name!r}: kei_model_profile must be a non-empty string")
+    if "base_url_env" in raw:
+        raise ProfileError(
+            f"profile {name!r}: base_url_env is not used with backend: kei "
+            "(kei-proxy resolves the endpoint)"
+        )
+    wire_name = raw.get("kei_wire", ModelBackend.OPENAI.value)
+    wire = next((w for w in KEI_WIRES if w.value == wire_name), None)
+    if wire is None:
+        raise ProfileError(
+            f"profile {name!r}: kei_wire must be one of {[w.value for w in KEI_WIRES]}"
+        )
+    agent_id = raw.get("kei_agent_id", "")
+    if agent_id and (not isinstance(agent_id, str) or not is_profile_id(agent_id)):
+        raise ProfileError(f"profile {name!r}: kei_agent_id must be an agent UUID")
+    return wire, selector.strip(), agent_id
+
+
 def _profile(name: str, raw: Any) -> ModelProfile:
     if not isinstance(raw, dict):
         raise ProfileError(f"profile {name!r}: must be a mapping")
-    for key in ("backend", "model", "base_url_env"):
-        if not isinstance(raw.get(key), str) or not raw[key]:
-            raise ProfileError(f"profile {name!r}: {key} must be a non-empty string")
-    try:
-        backend = ModelBackend(raw["backend"])
-    except ValueError as exc:
-        choices = [b.value for b in ModelBackend]
-        raise ProfileError(f"profile {name!r}: backend must be one of {choices}") from exc
+    kei_model_profile = kei_agent_id = ""
+    if raw.get("backend") == KEI_BACKEND:
+        backend, kei_model_profile, kei_agent_id = _kei_fields(name, raw)
+        model = raw.get("model", "")
+        if not isinstance(model, str):
+            raise ProfileError(f"profile {name!r}: model must be a string")
+    else:
+        if "kei_model_profile" in raw or "kei_agent_id" in raw or "kei_wire" in raw:
+            raise ProfileError(f"profile {name!r}: kei_* fields need backend: kei")
+        for key in ("backend", "model", "base_url_env"):
+            if not isinstance(raw.get(key), str) or not raw[key]:
+                raise ProfileError(f"profile {name!r}: {key} must be a non-empty string")
+        try:
+            backend = ModelBackend(raw["backend"])
+        except ValueError as exc:
+            choices = [b.value for b in ModelBackend] + [KEI_BACKEND]
+            raise ProfileError(f"profile {name!r}: backend must be one of {choices}") from exc
+        model = raw["model"]
     concurrency = raw.get("concurrency", 1)
     if not isinstance(concurrency, int) or isinstance(concurrency, bool) or concurrency < 1:
         raise ProfileError(f"profile {name!r}: concurrency must be a positive integer")
@@ -94,8 +191,8 @@ def _profile(name: str, raw: Any) -> ModelProfile:
     return ModelProfile(
         name=name,
         backend=backend,
-        model=raw["model"],
-        base_url_env=raw["base_url_env"],
+        model=model,
+        base_url_env=raw.get("base_url_env", ""),
         concurrency=concurrency,
         opencode_model=opencode_model,
         temperature=float(temperature),
@@ -103,6 +200,8 @@ def _profile(name: str, raw: Any) -> ModelProfile:
         top_p=None if top_p is None else float(top_p),
         top_k=top_k,
         thinking=thinking,
+        kei_model_profile=kei_model_profile,
+        kei_agent_id=kei_agent_id,
     )
 
 

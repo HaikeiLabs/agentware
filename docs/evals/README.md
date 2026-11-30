@@ -240,6 +240,75 @@ go to every client that accepts them; OpenAI's API has no `top_k`.
 Add a model by adding one entry. The endpoints are shared with other
 workers, so use `--jobs 1` unless you hold the host.
 
+#### Kei model profiles (`backend: kei`)
+
+A `backend: kei` profile names a Kei model profile instead of an endpoint.
+The run then uses the model Kei assigns to the runtime's agent, the same way
+a deployed harness reads it, and runs as that Kei agent.
+
+```yaml
+profiles:
+  gemini-flash:
+    backend: kei
+    kei_model_profile: gemini-flash   # display name, or the profile id (UUID)
+    kei_wire: openai                  # request dialect: openai (default), vllm or llamacpp
+    # kei_agent_id: <agent UUID>      # optional; default: the runtime's own agent
+    # model: gemini-flash             # optional pin; blocks the run if Kei resolves another
+    concurrency: 2
+    seed: 42
+```
+
+| Field | Meaning |
+|---|---|
+| `kei_model_profile` | Required. A profile id, or a display name assigned to the agent. Two assigned profiles with the same name block the run: use the id. |
+| `kei_wire` | The request dialect at the resolved endpoint. Use `vllm` or `llamacpp` to send `chat_template_kwargs` and `top_k`. Default: `openai`. |
+| `kei_agent_id` | Optional. Asks for that agent's profiles; leave it unset to use the agent of the runtime installation. |
+| `model` | Optional pin. Kei names the model; if this is set and differs, the run is blocked. |
+
+`base_url_env` is not allowed on a Kei profile. The sampling fields
+(`temperature`, `top_p`, `top_k`, `seed`, `thinking`) and `concurrency` work
+as for native profiles.
+
+**How the model is resolved.** The runner talks to `kei-proxy serve` over its
+owner-only Unix socket. It needs two variables:
+
+| Variable | Value |
+|---|---|
+| `KEI_RUNTIME_SOCKET_PATH` | The daemon's socket. Required: the runner does not guess a default path. |
+| `KEI_RUNTIME_TOKEN` | The runtime installation credential, from a secret store. Never put it on a command line. |
+
+1. If `kei_model_profile` is a display name, `GET /v1/model-profiles` (through
+   the SDK socket client's `list_model_profiles`) maps it to a profile id.
+2. `GET /v1/model-config?profile_id=<id>` returns the endpoint, the model and,
+   for an `api_key` profile, the provider credential. kei-proxy reads that
+   credential from the tenant secret store. The SDK client's `model_config`
+   removes credentials on purpose, so the runner reads this route itself,
+   exactly as the Playground harness does.
+
+The runner keeps the credential in memory and sends it only as
+`Authorization: Bearer` to the resolved endpoint. It is never printed or
+logged, and it is never put in a repr. The runner scrubs both the credential
+and the endpoint URL from the benchmark, the transcripts and every message.
+Messages name the endpoint as `Kei model profile '<name>'`.
+
+Every failure blocks the run (exit `2`, no benchmark):
+
+- the socket variable or token is unset;
+- the daemon is unreachable or answers non-2xx (for example
+  `invalid_runtime_token` or `credential_unavailable`);
+- the profile is unknown, shared by two assigned profiles, `no_profile` or
+  `profile_revoked`;
+- the model differs from a pinned `model`;
+- the resolved endpoint does not answer the preflight.
+
+```sh
+kei-proxy serve &          # with KEI_RUNTIME_TOKEN and the KEI_RUNTIME_* settings
+export KEI_RUNTIME_SOCKET_PATH=/run/kei-proxy/runtime.sock
+agentware-evals --suite fixtures/evals/suite-v1 --model-profile gemini-flash --out /tmp/eval-out
+```
+
+Native profiles (`vllm`, `llamacpp`, ...) work as before.
+
 ### Benchmark output (`haikei.eval-benchmark.v1`)
 
 ```json
