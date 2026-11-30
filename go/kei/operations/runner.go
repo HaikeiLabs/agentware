@@ -165,6 +165,38 @@ var ErrConnectRequired = errors.New("connecting the provider account is required
 
 func (e *ConnectRequiredError) Unwrap() error { return ErrConnectRequired }
 
+// ErrContractViolation is the sentinel an *OperationContractViolationError
+// unwraps to, for errors.Is.
+var ErrContractViolation = errors.New("operation contract violation")
+
+// OperationContractViolationError is returned when a write operation that
+// declares result_required (linear.issues.create requires success, issue.id
+// and issue.identifier) gets a 2xx response missing one of those fields: the
+// write is unconfirmed, so Run never returns it as a result. It carries the
+// operation id and HTTP status only, never the response body or a
+// credential. Kind is always "contract_violation".
+type OperationContractViolationError struct {
+	Kind        string
+	OperationID string
+	Status      int
+}
+
+func (e *OperationContractViolationError) Error() string {
+	return "operation contract violation (" + e.OperationID + ")"
+}
+
+func (e *OperationContractViolationError) Unwrap() error { return ErrContractViolation }
+
+// contractViolation reports the typed error for a generated operation's
+// contract_violation, or nil for any other error.
+func contractViolation(opID string, err error) *OperationContractViolationError {
+	var ce *connection.Error
+	if !errors.As(err, &ce) || ce.Kind != contracts.ErrorKind_ERROR_KIND_CONTRACT_VIOLATION {
+		return nil
+	}
+	return &OperationContractViolationError{Kind: "contract_violation", OperationID: opID, Status: ce.Status}
+}
+
 // ErrUnsupportedConnection is returned for connection kinds the runner
 // cannot execute (SQL today; SQL support is a follow-up).
 var ErrUnsupportedConnection = errors.New("connection kind is not supported by the operation runner")
@@ -326,6 +358,10 @@ func Run[Req, Resp proto.Message](ctx context.Context, r *Runner, caller middlew
 	resp, err := call(conn)
 	if err != nil {
 		outcome = "error"
+		if cv := contractViolation(op.ID, err); cv != nil {
+			r.logger.WarnContext(ctx, "operation contract violation", "operation", op.ID, "status", cv.Status)
+			return zero, cv
+		}
 		return zero, fmt.Errorf("operation execution failed: %w", err)
 	}
 	outcome = "success"
