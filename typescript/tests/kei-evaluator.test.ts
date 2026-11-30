@@ -29,6 +29,8 @@ import {
   KeiProxyEvaluator,
   keiProxyResourcesTouched,
   keiProxyToolArgsDigest,
+  BaseTool,
+  ToolRegistry,
 } from "../src/index.js";
 import type {
   CallerContext,
@@ -45,6 +47,24 @@ const TABLE = load("authorize-cases.v1.json");
 const POLICY = load(TABLE.policy);
 const CASES: Json[] = TABLE.cases;
 const CANARIES: Record<string, string> = TABLE.canaries;
+
+// The seeded policy's tool registrations are the trusted source of each
+// tool's action. The cases also carry `args.action`; TypeScript ignores it,
+// because model-controlled arguments never choose the authorization action.
+const POLICY_REGISTRY = {
+  registeredAction: (tool: string): string | undefined =>
+    POLICY.tools[tool]?.action,
+};
+
+// With a registry, TypeScript authorizes the tool name as the resource rather
+// than one derived from the arguments (see docs/kei-proxy-evaluator-parity.md).
+// Every other argv element is the shared table's.
+function registeredArgv(argv: string[], tool: string): string[] {
+  const out = [...argv];
+  const at = out.indexOf("--resource");
+  if (at >= 0) out[at + 1] = tool;
+  return out;
+}
 
 function buildCaller(c: Json): CallerContext {
   const subject = POLICY.users[c.input.user].id as string;
@@ -146,6 +166,7 @@ async function runCase(
     extraEnv,
   });
   const evaluator = new KeiProxyEvaluator(client, {
+    registry: POLICY_REGISTRY,
     logger: (level, message) => logs.push(`${level} ${message}`),
   });
   let executions = 0;
@@ -237,7 +258,8 @@ posix("KeiProxyEvaluator authorize-cases.v1", () => {
       expect(argv.some((a) => a.includes(CANARIES.runtime_token))).toBe(false);
       for (const flag of TABLE.argv_forbidden.flags as string[])
         expect(argv).not.toContain(flag);
-      if (expected.argv) expect(argv).toEqual(expected.argv);
+      if (expected.argv)
+        expect(argv).toEqual(registeredArgv(expected.argv, c.input.tool));
     }
     if (expected.group_killed) {
       const pid = Number(readFileSync(join(dir, "hang_pid"), "utf8").trim());
@@ -474,6 +496,100 @@ describe("KeiProxyEvaluator injected client", () => {
     );
     expect(seen[0].userId).toBe("U_HUMAN");
     expect(seen[0].resource).toBe("github:repo:acme/pipe");
+    expect(seen[0].action).toBe("execute");
+  });
+});
+
+describe("KeiProxyEvaluator trusted tool registration", () => {
+  const caller: CallerContext = {
+    user_id: "U123",
+    invoking_subject: "U_HUMAN",
+    trusted: false,
+  };
+  const harness = { executor: "local", registration: "fixture" };
+
+  function registry(): ToolRegistry {
+    const reg = new ToolRegistry();
+    reg.register(new BaseTool("notes.write", "write a note"), {
+      service: "notes",
+      source: "notes",
+      operation_class: "write",
+      route: { harness_executor: harness },
+    });
+    reg.register(new BaseTool("notes.read", "read a note"), {
+      service: "notes",
+      source: "notes",
+      operation_class: "read",
+      route: { harness_executor: harness },
+    });
+    return reg;
+  }
+
+  function recording(): {
+    seen: KeiProxyAuthorizeRequest[];
+    evaluator: KeiProxyEvaluator;
+  } {
+    const seen: KeiProxyAuthorizeRequest[] = [];
+    const evaluator = new KeiProxyEvaluator(
+      {
+        authorize: (req) => {
+          seen.push(req);
+          return { decision: "allow" };
+        },
+      },
+      { registry: registry(), logger: () => undefined },
+    );
+    return { seen, evaluator };
+  }
+
+  test("args.action cannot downgrade a write-class tool to read", async () => {
+    const { seen, evaluator } = recording();
+    await evaluator.evaluate(
+      "notes.write",
+      { action: "read", body: "x" },
+      caller,
+    );
+    expect(seen).toHaveLength(1);
+    expect(seen[0].tool).toBe("notes.write");
+    expect(seen[0].action).toBe("write");
+  });
+
+  test("path args do not change the authorized resource", async () => {
+    const { seen, evaluator } = recording();
+    await evaluator.evaluate("notes.read", { path: "/etc/shadow" }, caller);
+    await evaluator.evaluate(
+      "notes.read",
+      { file_path: "../secrets", owner: "acme", repo: "x" },
+      caller,
+    );
+    expect(seen.map((r) => r.resource)).toEqual(["notes.read", "notes.read"]);
+  });
+
+  test("a tool missing from the registry fails closed without asking the proxy", async () => {
+    const { seen, evaluator } = recording();
+    const decision = await evaluator.evaluate(
+      "notes.delete",
+      { action: "read" },
+      caller,
+    );
+    expect(seen).toHaveLength(0);
+    expect(decision.action).toBe(Action.DENY);
+    expect(decision.reason.startsWith("kei-proxy deny:")).toBe(true);
+    expect(decision.reason_code).toBe("tool_not_registered");
+  });
+
+  test("without a registry, args.action never chooses the action", async () => {
+    const seen: KeiProxyAuthorizeRequest[] = [];
+    const evaluator = new KeiProxyEvaluator(
+      {
+        authorize: (req) => {
+          seen.push(req);
+          return { decision: "allow" };
+        },
+      },
+      { logger: () => undefined },
+    );
+    await evaluator.evaluate("github.read", { action: "admin" }, caller);
     expect(seen[0].action).toBe("execute");
   });
 });

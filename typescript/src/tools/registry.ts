@@ -46,6 +46,15 @@ export class ToolRegistry {
     else this.registrations.delete(tool.name);
   }
 
+  /**
+   * The registered `operation_class` for `name`, or `undefined` when the tool
+   * has no Kei registration. Satisfies `KeiProxyToolRegistrations`, so a
+   * registry can be passed to `KeiProxyEvaluator` as its trusted source.
+   */
+  registeredAction(name: string): string | undefined {
+    return this.registrations.get(name)?.operation_class;
+  }
+
   get(name: string): AnyTool | undefined {
     return this.tools.get(name);
   }

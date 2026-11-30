@@ -5,6 +5,10 @@ one shared version across npm, PyPI, Go and crates.io.
 
 ## Unreleased
 
+### Security
+
+- TypeScript `KeiProxyEvaluator` no longer lets tool-call arguments choose the authorization action: `args.action` is ignored. The new `registry` option (`ToolRegistry` implements it through its new `registeredAction(name)`) authorizes by tool name: the action is the registered `operation_class`, the resource is the tool name rather than a path or repo from the arguments, and a tool that is not registered is denied with `reason_code` `tool_not_registered` without calling kei-proxy. Without a registry the action is `defaultAction` (default `execute`). `defaultAction` and the argument-derived resource are deprecated: pass a `registry`. See `docs/kei-proxy-evaluator-parity.md` "Action and resource". Python, Go and Rust are unchanged for now.
+
 ## [0.19.0] - 2026-11-29
 
 ### Added

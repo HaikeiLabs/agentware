@@ -151,8 +151,35 @@ function isPlainObject(value: unknown): value is Record<string, unknown> {
 
 export type KeiProxyLogger = (level: "debug" | "warn", message: string) => void;
 
+/**
+ * The trusted, harness-side tool registrations the evaluator authorizes
+ * against. `ToolRegistry` implements it from the same entries it exports in
+ * the `kei.tool-manifest/v3` manifest.
+ */
+export interface KeiProxyToolRegistrations {
+  /**
+   * The registered authorization action (the manifest's `operation_class`)
+   * for `toolName`, or `undefined` when the tool is not registered.
+   */
+  registeredAction(toolName: string): string | undefined;
+}
+
 export interface KeiProxyEvaluatorOptions {
-  /** Action verb sent when a tool call names none in `args.action`. Default `execute`. */
+  /**
+   * Trusted tool registrations. When set, the evaluator authorizes by tool
+   * name: the action is the tool's registered `operation_class`, the resource
+   * is the tool name, and a tool that is not registered is denied without
+   * asking kei-proxy. Recommended for every harness.
+   */
+  registry?: KeiProxyToolRegistrations;
+  /**
+   * Action verb sent when no `registry` is set. Default `execute`. Tool-call
+   * arguments never choose the action.
+   *
+   * @deprecated Pass `registry` so the action comes from the tool's
+   * registration. Without a registry the resource is still derived from the
+   * arguments for compatibility.
+   */
   defaultAction?: string;
   /** Receives class-level diagnostics only. Default: `console.warn` for warnings. */
   logger?: KeiProxyLogger;
@@ -172,6 +199,7 @@ export class KeiProxyEvaluator {
 
   private readonly client: KeiProxyAuthorizationClient;
   private readonly defaultAction: string;
+  private readonly registry: KeiProxyToolRegistrations | undefined;
   private readonly logger: KeiProxyLogger;
 
   constructor(
@@ -180,6 +208,7 @@ export class KeiProxyEvaluator {
   ) {
     this.client = client;
     this.defaultAction = options.defaultAction ?? "execute";
+    this.registry = options.registry;
     this.logger = options.logger ?? defaultLogger;
   }
 
@@ -188,14 +217,35 @@ export class KeiProxyEvaluator {
     args: Record<string, unknown>,
     caller: CallerContext,
   ): Promise<Decision> {
+    // Model-controlled arguments never choose the action or the resource
+    // authorized: both come from trusted registration (or, without a
+    // registry, harness configuration). `resources` is audit lineage only.
     const resources = keiProxyResourcesTouched(toolName, args);
+    let action = this.defaultAction;
+    let resource = resources[0] ?? toolName;
+    if (this.registry) {
+      const registered = this.registry.registeredAction(toolName);
+      if (!registered) {
+        this.logger("warn", `kei-proxy deny for ${toolName}: tool_not_registered`);
+        return this.decision(
+          Action.DENY,
+          reason("deny", "tool is not in the trusted tool registry"),
+          undefined,
+          undefined,
+          undefined,
+          "tool_not_registered",
+        );
+      }
+      action = registered;
+      resource = toolName;
+    }
     const userId = caller.invoking_subject || caller.user_id || "";
     const meta = caller.metadata ?? {};
     const request: KeiProxyAuthorizeRequest = {
       userId,
       tool: toolName,
-      action: String(args.action || this.defaultAction),
-      resource: resources[0] ?? toolName,
+      action,
+      resource,
       spanId: meta.span_id ?? "",
       invokingSubject: userId,
       parentSpan: caller.parent_span ?? "",

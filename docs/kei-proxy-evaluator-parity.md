@@ -94,6 +94,38 @@ Invariants every port asserts on every case:
   even when the caller carries an agent id. Socket request serializers also
   omit `agent_id`; the authorize APIs do not accept caller-provided agent IDs.
 
+## Action and resource
+
+The tool-manifest contract authorizes by tool name: kei-proxy resolves the
+tool's scope from its registered metadata, and an `action` the caller sends
+must equal the registered one (`tool_action_mismatch` otherwise). So tool-call
+arguments must never choose the action.
+
+TypeScript takes trusted registrations through `KeiProxyEvaluator`'s
+`registry` option (`ToolRegistry` implements it). With a registry:
+
+- the action is the tool's registered `operation_class`, whatever
+  `args.action` says;
+- the resource is the tool name; path, repo and other arguments do not change
+  it;
+- a tool missing from the registry is denied without calling kei-proxy
+  (reason class `deny`, `reason_code` `tool_not_registered`).
+
+Without a registry (deprecated), the action is `defaultAction` (`execute`),
+never `args.action`, and the resource is still derived from the arguments.
+`--resources` (`keiProxyResourcesTouched`) stays argument-derived in both
+modes. It is audit lineage only, and the one-shot `kei-proxy authorize`
+ignores it.
+
+The TypeScript table test reads each tool's action from the seeded
+`policy.v1.json` `tools` registrations, ignores the cases' `args.action`, and
+expects the tool name after `--resource`. Python, Go and Rust still take
+`args.action` and an argument-derived resource. Porting them is a follow-up.
+
+Gap: no resource contract exists for path-aware policies. Kei resolves scope
+from the registration, not from per-call paths. Until a contract defines a
+per-call resource, the SDK does not send one derived from model arguments.
+
 ## Ports
 
 | Language | Evaluator | Subprocess client | Table test |
