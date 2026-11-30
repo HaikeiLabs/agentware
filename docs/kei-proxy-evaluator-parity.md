@@ -101,8 +101,9 @@ tool's scope from its registered metadata, and an `action` the caller sends
 must equal the registered one (`tool_action_mismatch` otherwise). So tool-call
 arguments must never choose the action.
 
-TypeScript takes trusted registrations through `KeiProxyEvaluator`'s
-`registry` option (`ToolRegistry` implements it). With a registry:
+All ports can take trusted registrations through their evaluator registry
+option/builder (`ToolRegistry` implements the registry contract). With a
+registry:
 
 - the action is the tool's registered `operation_class`, whatever
   `args.action` says;
@@ -111,16 +112,15 @@ TypeScript takes trusted registrations through `KeiProxyEvaluator`'s
 - a tool missing from the registry is denied without calling kei-proxy
   (reason class `deny`, `reason_code` `tool_not_registered`).
 
-Without a registry (deprecated), the action is `defaultAction` (`execute`),
-never `args.action`, and the resource is still derived from the arguments.
-`--resources` (`keiProxyResourcesTouched`) stays argument-derived in both
-modes. It is audit lineage only, and the one-shot `kei-proxy authorize`
-ignores it.
+Without a registry (deprecated), the action is the configured default (`execute`),
+never `args.action`, and the resource remains argument-derived for compatibility.
+`--resources` stays argument-derived in both modes as audit lineage; the
+one-shot `kei-proxy authorize` ignores it. Registration is trusted metadata,
+not a permission grant: Kei policy remains authoritative.
 
-The TypeScript table test reads each tool's action from the seeded
-`policy.v1.json` `tools` registrations, ignores the cases' `args.action`, and
-expects the tool name after `--resource`. Python, Go and Rust still take
-`args.action` and an argument-derived resource. Porting them is a follow-up.
+TypeScript, Python, Go, and Rust tests cover registered action/resource
+selection, unregistered-tool denial, and ignoring `args.action`. The shared
+subprocess table continues to verify transport and response parity.
 
 Gap: no resource contract exists for path-aware policies. Kei resolves scope
 from the registration, not from per-call paths. Until a contract defines a

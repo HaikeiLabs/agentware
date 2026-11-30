@@ -105,9 +105,14 @@ type Client interface {
 }
 
 // KeiProxyEvaluator is a middleware.PolicyEvaluator over kei-proxy.
+type ToolRegistrations interface {
+	RegisteredAction(toolName string) (string, bool)
+}
+
 type KeiProxyEvaluator struct {
 	client        Client
 	defaultAction string
+	registry      ToolRegistrations
 	logger        *slog.Logger
 }
 
@@ -116,10 +121,15 @@ var _ middleware.PolicyEvaluator = (*KeiProxyEvaluator)(nil)
 // Option configures a KeiProxyEvaluator.
 type Option func(*KeiProxyEvaluator)
 
-// WithDefaultAction sets the action verb sent when a tool call names none in
-// args["action"]. Default "execute".
+// WithDefaultAction sets the deprecated fallback action used when no trusted
+// tool registry is configured. Default "execute". args["action"] is ignored.
 func WithDefaultAction(action string) Option {
 	return func(e *KeiProxyEvaluator) { e.defaultAction = action }
+}
+
+// WithToolRegistry binds authorization inputs to trusted registered tool metadata.
+func WithToolRegistry(registry ToolRegistrations) Option {
+	return func(e *KeiProxyEvaluator) { e.registry = registry }
 }
 
 // WithLogger sets the logger for class-level diagnostics. Default slog.Default().
@@ -146,13 +156,17 @@ func (e *KeiProxyEvaluator) Evaluate(toolName string, args map[string]any, calle
 	if len(resources) > 0 {
 		resource = resources[0]
 	}
+	action := e.defaultAction
+	if e.registry != nil {
+		registeredAction, ok := e.registry.RegisteredAction(toolName)
+		if !ok || registeredAction == "" {
+			return decision(middleware.ActionDeny, reason(ReasonDeny, "tool is not in the trusted tool registry"), "", nil, nil, "tool_not_registered", "")
+		}
+		action, resource = registeredAction, toolName
+	}
 	userID := caller.InvokingSubject
 	if userID == "" {
 		userID = caller.UserID
-	}
-	action := e.defaultAction
-	if a, ok := args["action"]; ok && a != nil && fmt.Sprint(a) != "" {
-		action = fmt.Sprint(a)
 	}
 	framework := caller.Metadata["framework"]
 	if framework == "" {

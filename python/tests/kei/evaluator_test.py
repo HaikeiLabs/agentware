@@ -160,6 +160,47 @@ def test_resource_sent_to_the_proxy_is_derived_from_args():
     assert proxy.calls[0]["resource"] == "github:repo:acme/sales-pipeline"
 
 
+def test_registered_action_and_tool_resource_override_model_arguments():
+    proxy = FakeProxy({"decision": "permit"})
+
+    class Registry:
+        def registered_action(self, name):
+            return "write" if name == "github.create_issue" else None
+
+    KeiProxyEvaluator(proxy, registry=Registry()).evaluate(
+        "github.create_issue",
+        {"action": "read", "owner": "acme", "repo": "private"},
+        CallerContext(user_id="U123"),
+    )
+    call = proxy.calls[0]
+    assert call["action"] == "write"
+    assert call["resource"] == "github.create_issue"
+    assert call["resources"] == ["github:repo:acme/private"]
+
+
+def test_unregistered_tool_is_denied_without_authorize_call():
+    proxy = FakeProxy({"decision": "permit"})
+
+    class Registry:
+        def registered_action(self, name):
+            return None
+
+    decision = KeiProxyEvaluator(proxy, registry=Registry()).evaluate(
+        "not_registered", {}, CallerContext(user_id="U123")
+    )
+    assert decision.action == Action.DENY
+    assert decision.reason_code == "tool_not_registered"
+    assert proxy.calls == []
+
+
+def test_model_argument_cannot_select_action_without_registry():
+    proxy = FakeProxy({"decision": "permit"})
+    KeiProxyEvaluator(proxy).evaluate(
+        "github.read", {"action": "write"}, CallerContext(user_id="U123")
+    )
+    assert proxy.calls[0]["action"] == "execute"
+
+
 def test_full_audit_context_is_sent_to_the_proxy():
     proxy = FakeProxy({"decision": "permit"})
     caller = CallerContext(

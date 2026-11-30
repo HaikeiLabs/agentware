@@ -21,6 +21,23 @@ use sha2::{Digest, Sha256};
 use haikeilabs_agentware::evaluator::{
     Action, CallerContext, CliClient, Decision, KeiProxyEvaluator,
 };
+use haikeilabs_agentware::tools::{KeiToolRegistration, Tool, ToolRegistry, ToolResult};
+use serde_json::Map;
+use std::sync::Arc;
+
+struct FixtureTool(String);
+
+impl Tool for FixtureTool {
+    fn name(&self) -> &str {
+        &self.0
+    }
+    fn description(&self) -> &str {
+        "fixture tool"
+    }
+    fn execute(&self, _: &Map<String, Value>) -> Result<ToolResult, String> {
+        unreachable!()
+    }
+}
 
 /// The shared fixtures live at the repository root, outside the crate.
 fn fixture_dir() -> PathBuf {
@@ -238,7 +255,23 @@ fn run_case(table: &Value, policy: &Value, case: &Value) -> (Decision, PathBuf) 
         timeout: Duration::from_millis(field(table, "timeout_ms").as_u64().unwrap_or(0)),
         env: Some(build_env(table, case)),
     };
-    let evaluator = KeiProxyEvaluator::with_client(client);
+    let mut registry = ToolRegistry::new();
+    if let Some(tools) = policy.get("tools").and_then(Value::as_object) {
+        for (name, registration) in tools {
+            registry.register(
+                Arc::new(FixtureTool(name.clone())),
+                Some(KeiToolRegistration {
+                    operation_class: registration
+                        .get("action")
+                        .and_then(Value::as_str)
+                        .unwrap_or_default()
+                        .to_string(),
+                    ..Default::default()
+                }),
+            );
+        }
+    }
+    let evaluator = KeiProxyEvaluator::with_client(client).with_tool_registry(&registry);
     let caller = build_caller(table, policy, case);
     let decision = evaluator.evaluate(
         text(field(case, "input"), "tool"),
@@ -420,11 +453,12 @@ fn authorize_cases() {
             }
         }
         if let Some(want_argv) = optional(want, "argv") {
-            if argv != str_list(&want_argv) {
-                mismatches.push(format!(
-                    "case {id}: argv {argv:?}, want {:?}",
-                    str_list(&want_argv)
-                ));
+            let mut expected_argv = str_list(&want_argv);
+            if let Some(index) = expected_argv.iter().position(|arg| arg == "--resource") {
+                expected_argv[index + 1] = text(field(case, "input"), "tool").to_string();
+            }
+            if argv != expected_argv {
+                mismatches.push(format!("case {id}: argv {argv:?}, want {expected_argv:?}"));
             }
         }
 
