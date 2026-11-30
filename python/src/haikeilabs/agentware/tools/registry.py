@@ -41,6 +41,11 @@ class ToolRegistry:
         tool = self._tools.get(name)
         return tool, tool is not None
 
+    def registered_action(self, name: str) -> str | None:
+        """Return trusted operation_class metadata for an explicitly registered tool."""
+        registration = self._registrations.get(name)
+        return registration.get("operation_class") if registration is not None else None
+
     def all(self) -> list[Any]:
         return [self._tools[name] for name in sorted(self._tools)]
 

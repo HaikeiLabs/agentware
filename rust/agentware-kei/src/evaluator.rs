@@ -269,6 +269,7 @@ impl std::error::Error for InvalidSourceError {}
 pub struct KeiProxyEvaluator {
     client: RefCell<Box<dyn AuthorizationClient>>,
     default_action: String,
+    registered_actions: Option<HashMap<String, String>>,
 }
 
 impl KeiProxyEvaluator {
@@ -282,11 +283,18 @@ impl KeiProxyEvaluator {
         Self {
             client: RefCell::new(Box::new(client)),
             default_action: "execute".into(),
+            registered_actions: None,
         }
     }
 
     pub fn with_default_action(mut self, action: impl Into<String>) -> Self {
         self.default_action = action.into();
+        self
+    }
+
+    /// Bind authorization to a snapshot of trusted tool registrations.
+    pub fn with_tool_registry(mut self, registry: &crate::tools::ToolRegistry) -> Self {
+        self.registered_actions = Some(registry.registered_actions());
         self
     }
 
@@ -302,18 +310,24 @@ impl KeiProxyEvaluator {
             .filter(|s| !s.is_empty())
             .map(String::as_str)
             .unwrap_or(&caller.source);
-        let action = args
-            .get("action")
-            .filter(|v| !v.is_null())
-            .map(value_text)
-            .filter(|s| !s.is_empty())
-            .unwrap_or_else(|| self.default_action.clone());
         let resources = resources_touched(tool, args);
+        let mut action = self.default_action.clone();
+        let mut resource = resources.first().cloned().unwrap_or_else(|| tool.into());
+        if let Some(registry) = &self.registered_actions {
+            let Some(registered_action) = registry.get(tool).filter(|action| !action.is_empty())
+            else {
+                let mut denied = deny("deny", "tool is not in the trusted tool registry");
+                denied.reason_code = Some("tool_not_registered".into());
+                return denied;
+            };
+            action = registered_action.clone();
+            resource = tool.into();
+        }
         let req = AuthorizeRequest {
             user_id: user.clone(),
             tool: tool.into(),
             action,
-            resource: resources.first().cloned().unwrap_or_else(|| tool.into()),
+            resource,
             span_id: metadata.get("span_id").cloned().unwrap_or_default(),
             invoking_subject: user.clone(),
             parent_span: caller.parent_span.clone(),
@@ -635,7 +649,77 @@ fn canonical_json(value: &Value) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::tools::{KeiToolRegistration, Tool, ToolRegistry, ToolResult};
+    use serde_json::Map;
     use std::os::unix::fs::PermissionsExt;
+    use std::{rc::Rc, sync::Arc};
+
+    struct TestTool;
+
+    impl Tool for TestTool {
+        fn name(&self) -> &str {
+            "github.write_issue"
+        }
+        fn description(&self) -> &str {
+            "test"
+        }
+        fn execute(&self, _: &Map<String, Value>) -> Result<ToolResult, String> {
+            unreachable!()
+        }
+    }
+
+    struct CapturingClient(Rc<RefCell<Option<AuthorizeRequest>>>);
+
+    impl AuthorizationClient for CapturingClient {
+        fn authorize(&mut self, req: &AuthorizeRequest) -> Result<Value, ClientError> {
+            *self.0.borrow_mut() = Some(req.clone());
+            Ok(json!({"decision":"allow"}))
+        }
+    }
+
+    #[test]
+    fn trusted_registry_sets_action_and_tool_resource_not_model_arguments() {
+        let captured = Rc::new(RefCell::new(None));
+        let mut registry = ToolRegistry::new();
+        registry.register(
+            Arc::new(TestTool),
+            Some(KeiToolRegistration {
+                operation_class: "write".into(),
+                ..Default::default()
+            }),
+        );
+        let evaluator = KeiProxyEvaluator::with_client(CapturingClient(captured.clone()))
+            .with_tool_registry(&registry);
+        let decision = evaluator.evaluate(
+            "github.write_issue",
+            &json!({"action":"read", "owner":"acme", "repo":"private"}),
+            &select_caller(),
+        );
+        assert_eq!(decision.action, Action::Allow);
+        let req = captured.borrow().clone().expect("authorize called");
+        assert_eq!(req.action, "write");
+        assert_eq!(req.resource, "github.write_issue");
+        assert_eq!(req.resources, ["github:repo:acme/private"]);
+    }
+
+    #[test]
+    fn unregistered_tool_is_denied_without_authorize_call() {
+        let captured = Rc::new(RefCell::new(None));
+        let evaluator = KeiProxyEvaluator::with_client(CapturingClient(captured.clone()))
+            .with_tool_registry(&ToolRegistry::new());
+        let decision = evaluator.evaluate("missing", &json!({}), &select_caller());
+        assert_eq!(decision.action, Action::Deny);
+        assert_eq!(decision.reason_code.as_deref(), Some("tool_not_registered"));
+        assert!(captured.borrow().is_none());
+    }
+
+    #[test]
+    fn model_action_is_ignored_without_registry() {
+        let captured = Rc::new(RefCell::new(None));
+        let evaluator = KeiProxyEvaluator::with_client(CapturingClient(captured.clone()));
+        evaluator.evaluate("github.read", &json!({"action":"write"}), &select_caller());
+        assert_eq!(captured.borrow().as_ref().unwrap().action, "execute");
+    }
 
     #[test]
     fn response_decisions_follow_the_fail_closed_table() {

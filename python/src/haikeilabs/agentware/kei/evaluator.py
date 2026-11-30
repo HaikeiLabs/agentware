@@ -260,6 +260,7 @@ class KeiProxyEvaluator:
         self,
         client: AuthorizationClient,
         default_action: str = "execute",
+        registry: Any | None = None,
     ) -> None:
         """Build an evaluator over ``client``.
 
@@ -267,11 +268,13 @@ class KeiProxyEvaluator:
             client: Anything satisfying :class:`AuthorizationClient`. Injected
                 rather than constructed so the evaluator is exercisable with no
                 kei-proxy binary present.
-            default_action: Action verb sent to kei-proxy when a tool call does
-                not name one in its arguments.
+            default_action: Deprecated fallback action used without a registry.
+            registry: Optional trusted tool registry exposing ``registered_action``.
+                With a registry, only registered tools are authorized.
         """
         self._client = client
         self._default_action = default_action
+        self._registry = registry
 
     def evaluate(self, tool_name: str, args: dict[str, Any], caller: CallerContext) -> Decision:
         """Authorize ``tool_name`` via kei-proxy and translate the answer.
@@ -279,15 +282,24 @@ class KeiProxyEvaluator:
         The returned ``Decision`` is what ``AuditedToolClient`` both enforces
         and audits, so a denial is recorded rather than inferred.
 
-        The resource sent to kei-proxy is derived from ``args`` by
-        :func:`resources_touched`, so only resources named in the arguments are
-        knowable here. A tool's result may name further resources; attaching
-        those is post-call enrichment, which this pre-execution decision does
-        not claim to perform.
+        With a trusted registry, authorization uses its registered action and
+        the tool name as resource. Without one, the resource falls back to the
+        first value from :func:`resources_touched` for compatibility. The
+        ``resources`` field remains argument-derived audit lineage in both
+        modes; this pre-execution decision does not claim post-call enrichment.
         """
         resources = resources_touched(tool_name, args)
         resource = resources[0] if resources else tool_name
-        action = str(args.get("action") or self._default_action)
+        action = self._default_action
+        if self._registry is not None:
+            action = self._registry.registered_action(tool_name)
+            if not action:
+                return self._decision(
+                    Action.DENY,
+                    reason=_reason("deny", "tool is not in the trusted tool registry"),
+                    reason_code="tool_not_registered",
+                )
+            resource = tool_name
         user_id = caller.invoking_subject or caller.user_id
 
         try:

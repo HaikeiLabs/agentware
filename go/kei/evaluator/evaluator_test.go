@@ -97,6 +97,9 @@ type seededPolicy struct {
 	Workspace struct {
 		ID string `json:"id"`
 	} `json:"workspace"`
+	Tools map[string]struct {
+		Action string `json:"action"`
+	} `json:"tools"`
 	Agent struct {
 		ID        string `json:"id"`
 		Version   string `json:"version"`
@@ -254,7 +257,11 @@ func runCase(t *testing.T, table casesTable, policy seededPolicy, c authorizeCas
 		Env:            buildEnv(table, c),
 		ExtraEnv:       extraEnv,
 	}
-	eval := NewKeiProxyEvaluator(client, WithLogger(logger))
+	registrations := testRegistrations{}
+	for name, tool := range policy.Tools {
+		registrations[name] = tool.Action
+	}
+	eval := NewKeiProxyEvaluator(client, WithLogger(logger), WithToolRegistry(registrations))
 	decision := eval.Evaluate(c.Input.Tool, c.Input.Args, buildCaller(table, policy, c))
 	return run{decision: decision, dir: dir, logs: logs.String()}
 }
@@ -350,8 +357,16 @@ func TestAuthorizeCases(t *testing.T) {
 					}
 				}
 			}
-			if want.Argv != nil && !reflect.DeepEqual(argv, want.Argv) {
-				t.Errorf("argv =\n%q\nwant\n%q", argv, want.Argv)
+			if want.Argv != nil {
+				wantArgv := append([]string(nil), want.Argv...)
+				for i := 0; i+1 < len(wantArgv); i++ {
+					if wantArgv[i] == "--resource" {
+						wantArgv[i+1] = c.Input.Tool
+					}
+				}
+				if !reflect.DeepEqual(argv, wantArgv) {
+					t.Errorf("argv =\n%q\nwant\n%q", argv, wantArgv)
+				}
 			}
 			if want.GroupKilled {
 				data, err := os.ReadFile(filepath.Join(got.dir, "hang_pid"))
@@ -565,13 +580,47 @@ func TestTypedAuthorizeErrorKeepsItsClass(t *testing.T) {
 	}
 }
 
+type testRegistrations map[string]string
+
+func (r testRegistrations) RegisteredAction(name string) (string, bool) {
+	action, ok := r[name]
+	return action, ok
+}
+
+func TestRegisteredActionAndToolResourceOverrideModelArguments(t *testing.T) {
+	var seen AuthorizeRequest
+	eval := NewKeiProxyEvaluator(clientFunc(func(_ context.Context, req AuthorizeRequest) (map[string]any, error) {
+		seen = req
+		return map[string]any{"decision": "allow"}, nil
+	}), WithToolRegistry(testRegistrations{"github.write_issue": "write"}))
+	eval.Evaluate("github.write_issue", map[string]any{"action": "read", "owner": "acme", "repo": "private"}, middleware.CallerContext{UserID: "U123"})
+	if seen.Action != "write" || seen.Resource != "github.write_issue" {
+		t.Fatalf("authorization request = %+v, expected registered action and tool resource", seen)
+	}
+	if !reflect.DeepEqual(seen.Resources, []string{"github:repo:acme/private"}) {
+		t.Fatalf("audit resources = %v", seen.Resources)
+	}
+}
+
+func TestUnregisteredToolIsDeniedWithoutAuthorization(t *testing.T) {
+	called := false
+	eval := NewKeiProxyEvaluator(clientFunc(func(context.Context, AuthorizeRequest) (map[string]any, error) {
+		called = true
+		return map[string]any{"decision": "allow"}, nil
+	}), WithToolRegistry(testRegistrations{}))
+	got := eval.Evaluate("missing", map[string]any{"action": "read"}, middleware.CallerContext{UserID: "U123"})
+	if called || got.Action != middleware.ActionDeny || got.ReasonCode != "tool_not_registered" {
+		t.Fatalf("called=%v decision=%+v", called, got)
+	}
+}
+
 func TestRequestCarriesInvokingSubjectAndDerivedResource(t *testing.T) {
 	var seen AuthorizeRequest
 	eval := quietEvaluator(clientFunc(func(_ context.Context, req AuthorizeRequest) (map[string]any, error) {
 		seen = req
 		return map[string]any{"decision": "allow"}, nil
 	}))
-	eval.Evaluate("github.read", map[string]any{"owner": "acme", "repo": "pipe"},
+	eval.Evaluate("github.read", map[string]any{"action": "write", "owner": "acme", "repo": "pipe"},
 		middleware.CallerContext{UserID: "U123", InvokingSubject: "U_HUMAN"})
 	if seen.UserID != "U_HUMAN" || seen.Resource != "github:repo:acme/pipe" || seen.Action != "execute" {
 		t.Errorf("request = %+v", seen)

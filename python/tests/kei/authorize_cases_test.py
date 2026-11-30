@@ -31,6 +31,14 @@ POLICY: dict[str, Any] = json.loads((FIXTURES / TABLE["policy"]).read_text())
 CASES: list[dict[str, Any]] = TABLE["cases"]
 CANARIES: dict[str, str] = TABLE["canaries"]
 
+
+class PolicyRegistry:
+    """Trusted operation classes from the seeded policy fixture."""
+
+    def registered_action(self, name: str) -> str | None:
+        return POLICY["tools"].get(name, {}).get("action")
+
+
 pytestmark = pytest.mark.skipif(
     sys.platform == "win32", reason="fake kei-proxy is a POSIX sh script"
 )
@@ -124,7 +132,7 @@ def run_case(case: dict[str, Any], tmp_path: Path) -> Decision:
         env=build_env(case),
         expected_sha256=expected_sha256(case),
     )
-    return KeiProxyEvaluator(client).evaluate(
+    return KeiProxyEvaluator(client, registry=PolicyRegistry()).evaluate(
         case["input"]["tool"], case["input"]["args"], build_caller(case)
     )
 
@@ -171,7 +179,10 @@ def test_authorize_case(
         for flag in TABLE["argv_forbidden"]["flags"]:
             assert flag not in argv, f"{flag} must not be sent"
         if "argv" in expected:
-            assert argv == expected["argv"]
+            expected_argv = list(expected["argv"])
+            resource_flag = expected_argv.index("--resource")
+            expected_argv[resource_flag + 1] = case["input"]["tool"]
+            assert argv == expected_argv
     if expected.get("group_killed"):
         pid = int((tmp_path / "hang_pid").read_text().strip())
         assert wait_dead(pid, 2.0), "the grandchild outlived the timeout"

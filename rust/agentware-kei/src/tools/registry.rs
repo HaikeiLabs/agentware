@@ -34,6 +34,21 @@ impl ToolRegistry {
         }
     }
 
+    /// Trusted operation class used to construct authorization inputs.
+    pub fn registered_action(&self, name: &str) -> Option<&str> {
+        self.registrations
+            .get(name)
+            .map(|registration| registration.operation_class.as_str())
+    }
+
+    /// Snapshot the trusted actions for evaluator configuration.
+    pub fn registered_actions(&self) -> HashMap<String, String> {
+        self.registrations
+            .iter()
+            .map(|(name, registration)| (name.clone(), registration.operation_class.clone()))
+            .collect()
+    }
+
     /// Go `Get`.
     pub fn get(&self, name: &str) -> Option<Arc<dyn Tool>> {
         self.tools.get(name).cloned()

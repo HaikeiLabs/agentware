@@ -31,6 +31,16 @@ func (r *ToolRegistry) Get(name string) (Tool, bool) {
 	return t, ok
 }
 
+// RegisteredAction returns the trusted operation class for an explicitly
+// registered tool. Tool registration is metadata, not an authorization grant.
+func (r *ToolRegistry) RegisteredAction(name string) (string, bool) {
+	registration, ok := r.registrations[name]
+	if !ok {
+		return "", false
+	}
+	return registration.OperationClass, true
+}
+
 func (r *ToolRegistry) All() []Tool {
 	names := r.Names()
 	result := make([]Tool, 0, len(names))
