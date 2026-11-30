@@ -15,7 +15,12 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from haikeilabs.agentware.evals.kei_backend import KeiModelError, is_profile_id, resolve_kei_model
+from haikeilabs.agentware.evals.kei_backend import (
+    KeiModelCredential,
+    KeiModelError,
+    is_profile_id,
+    resolve_kei_model,
+)
 from haikeilabs.agentware.evals.models import ModelBackend
 
 KEI_BACKEND = "kei"
@@ -81,12 +86,30 @@ class ResolvedEndpoint:
     model: str
     source: str
     """How to name the endpoint in messages: ``$VAR`` or the Kei profile, never the URL."""
-    api_key: str = field(default="", repr=False)
+    credential: KeiModelCredential | None = field(default=None, repr=False)
+    """A Kei profile's model key holder; ``None`` for a native profile (no key)."""
+
+    @property
+    def api_key(self) -> str:
+        """The key to send now ('' if none). A Kei key past its ``expires_at`` is
+        released again; a refused re-release raises ``ProfileError``."""
+        if self.credential is None:
+            return ""
+        try:
+            return self.credential.current()
+        except KeiModelError as exc:
+            raise ProfileError(f"{self.source}: {exc}") from None
+
+    @property
+    def credential_source(self) -> str:
+        """``release``, ``model-config`` (the route-missing fallback), or '' (native)."""
+        return self.credential.source if self.credential else ""
 
     @property
     def secrets(self) -> tuple[str, ...]:
         """Values to scrub from every report, transcript and message."""
-        return tuple(v for v in (self.base_url, self.api_key) if v)
+        keys = sorted(self.credential.seen) if self.credential else []
+        return tuple(v for v in (self.base_url, *keys) if v)
 
 
 def resolve_endpoint(
@@ -114,7 +137,7 @@ def resolve_endpoint(
         base_url=config.endpoint,
         model=config.model,
         source=f"Kei model profile {profile.kei_model_profile!r}",
-        api_key=config.credential,
+        credential=config.credential,
     )
 
 

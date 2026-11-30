@@ -292,11 +292,26 @@ owner-only Unix socket. It needs two variables:
 
 1. If `kei_model_profile` is a display name, `GET /v1/model-profiles` (through
    the SDK socket client's `list_model_profiles`) maps it to a profile id.
-2. `GET /v1/model-config?profile_id=<id>` returns the endpoint, the model and,
-   for an `api_key` profile, the provider credential. kei-proxy reads that
-   credential from the tenant secret store. The SDK client's `model_config`
-   removes credentials on purpose, so the runner reads this route itself,
-   exactly as the Playground harness does.
+2. `GET /v1/model-config?profile_id=<id>` returns the endpoint and the model.
+3. The provider key comes from the audited, agent-scoped
+   `POST /v1/credentials:release` with a `model` target (Kei ADR-051, still
+   under review): `{"schema": "kei.credential-release-request/v1", "model":
+   {"profile_id": "<id>"}, "resource": "model:<id>", "caller": {...}}`. The
+   agent's model-profile assignment is the grant. The key is released again
+   once its advisory `expires_at` passes, and a refused re-release stops the
+   run (exit `2`) instead of reusing the old key.
+
+**Compatibility window.** Only a daemon with no release route (`404`) falls
+back to the deprecated `credential` in `GET /v1/model-config`. A deny never
+falls back. Neither does any other refusal, including the `400
+invalid_request` that kei-proxy answers when it has the route but not the
+model target (0.12.2 and earlier). So a Kei profile needs a kei-proxy with
+model release: ADR-051 step 1, expected 0.13.0, not released yet. The output
+names the path used (`model credential: released via POST
+/v1/credentials:release`, or `from GET /v1/model-config ... deprecated`),
+never the key. The release request and response are built and read in one
+place in `evals/kei_backend.py`, so a change to ADR-051's final shape stays
+local.
 
 The runner keeps the credential in memory and sends it only as
 `Authorization: Bearer` to the resolved endpoint. It is never printed or
@@ -309,6 +324,8 @@ Every failure blocks the run (exit `2`, no benchmark):
 - the socket variable or token is unset;
 - the daemon is unreachable or answers non-2xx (for example
   `invalid_runtime_token` or `credential_unavailable`);
+- the credential release is denied (for example `model_not_assigned`), or the
+  daemon does not know the model target;
 - the profile is unknown, shared by two assigned profiles, `no_profile` or
   `profile_revoked`;
 - the model differs from a pinned `model`;

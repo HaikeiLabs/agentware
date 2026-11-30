@@ -137,7 +137,8 @@ def run_suites(args: argparse.Namespace) -> int:
 
     runner = EvalRunner(
         base_url=endpoint.base_url,
-        api_key=endpoint.api_key,
+        # Read per client: a released Kei key is released again on expiry.
+        api_key_provider=lambda: endpoint.api_key,
         max_turns=args.max_turns,
         backend=profile.backend,
         timeout=args.timeout,
@@ -148,8 +149,18 @@ def run_suites(args: argparse.Namespace) -> int:
         top_p=profile.top_p,
         top_k=profile.top_k,
     )
+    if endpoint.credential_source == "release":
+        print("model credential: released via POST /v1/credentials:release")
+    elif endpoint.credential_source == "model-config":
+        print(
+            "model credential: from GET /v1/model-config "
+            "(this kei-proxy has no release route; deprecated by Kei ADR-051)"
+        )
     try:
         runner.preflight(endpoint.model)
+    except ProfileError as exc:
+        # A refused (re-)release: stop, never call the model with an old key.
+        return _blocked(str(exc))
     except EndpointUnavailableError:
         # The exception text carries the private base URL; report its source.
         return _blocked(
@@ -168,11 +179,20 @@ def run_suites(args: argparse.Namespace) -> int:
         f"=== {profile.name} ({endpoint.model}), jobs={jobs}, "
         f"temperature={profile.temperature:g}{nucleus}, seed={seed}, thinking={thinking} ==="
     )
-    on_result = transcript_writer(Path(args.transcripts), endpoint.secrets) if args.transcripts else None
-    results = [
-        run_suite(runner, suite, endpoint.model, suite_tool_executor, jobs=jobs, on_result=on_result)
-        for suite in suites
-    ]
+    on_result = (
+        transcript_writer(Path(args.transcripts), endpoint.secrets) if args.transcripts else None
+    )
+    try:
+        results = [
+            run_suite(
+                runner, suite, endpoint.model, suite_tool_executor, jobs=jobs, on_result=on_result
+            )
+            for suite in suites
+        ]
+    except ProfileError as exc:
+        # The Kei key's re-release was refused mid-run (e.g. the assignment was
+        # revoked): the run stops and is reported blocked, not scored.
+        return _blocked(str(exc))
 
     benchmark = build_benchmark(
         results,
