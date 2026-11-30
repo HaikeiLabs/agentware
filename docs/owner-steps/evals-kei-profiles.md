@@ -11,25 +11,6 @@ account, cluster access, or a token that can push workflow files. Workers
 cannot do them. Run them in order. No step prints a secret. The runtime
 credential goes from `kei` straight into Secrets Manager.
 
-**Before you start: kei-proxy with model release.** Under Kei ADR-051
-(HaikeiLabs/kei#1205, under review), the eval runners take the model key only
-from the audited `POST /v1/credentials:release` (target `model`). They fall
-back to the deprecated key in `GET /v1/model-config` only when the daemon has
-no release route at all. kei-proxy **0.12.2**, the version in the
-`agent-evals-1.1.0` runner image, has the route but not the model target. It
-answers `400 invalid_request`, so **every `backend: kei` eval is blocked until
-both of these are done**:
-
-1. a kei-proxy with model release is released (ADR-051 step 1, expected
-   **0.13.0**);
-2. the runner image pins it: bump `KEI_PROXY_VERSION` and `KEI_PROXY_SHA256`
-   and `VERSION` in kei `infra/images/agent-evals-runner/`, and the image tag
-   in `agent-evals-kei-runner-values.yaml`.
-
-If ADR-051 lands as "No-key", or as "Bot-release" without the setting turned
-on for this installation, no release is allowed and the runners cannot get
-Gemini or Bedrock keys. Decide that before step 6.
-
 What the steps depend on:
 
 | Piece | Where |
@@ -163,23 +144,12 @@ kei bot credential --installation 1551ec0f-e4c0-451c-bf6d-a7d4ec3c5da7 --rotate 
 If the bootstrap in step 8 reports no `workspace_id`, rotate again with
 `--workspace "$SANDBOX_E2E_WORKSPACE"` (kei-credential-rotation).
 
-## 7. The kei PR (merged)
+## 7. Merge the kei PR
 
-HaikeiLabs/kei#1204 merged at `ca9adc8`, and every deploy job succeeded. They
-deployed the IRSA role `kei-dev-agent-evals-kei-runner-role` (Terraform),
-port 443 on the `pedrogpt` egress Service, and the `agent-evals-1.1.0` runner
-image.
-
-**The merge does not install the `kei-agent-evals-kei` scale set, and no
-workflow does.** "Deploy kei-agent-evals runner"
-(`.github/workflows/deploy-agent-evals-runner.yaml`) renders and upgrades only
-`kei-agent-evals` and `kei-agent-evals-qwen`; run 46340247944 on `ca9adc8`
-shows exactly those two. This is by design, like `kei-connector-sandbox`: the
-new set is installed by hand in step 8, after step 6 has put the Sandbox E2E
-credential in Secrets Manager. Until then there is no
-`AutoscalingRunnerSet` or listener for it, and rerunning the deploy workflow
-changes nothing. Without the credential the pods would start with no daemon,
-and every Kei job would report blocked.
+Merging deploys three things: the IRSA role `kei-dev-agent-evals-kei-runner-role`
+(Terraform), port 443 on the `pedrogpt` egress Service, and the
+`agent-evals-1.1.0` runner image. The existing `kei-agent-evals` and
+`kei-agent-evals-qwen` releases render the same as before.
 
 ## 8. Install the kei-agent-evals-kei scale set
 
@@ -222,24 +192,21 @@ The log must show `kei-proxy: serving on ...` and a non-null `workspace_id`.
 Workers cannot push `.github/workflows`. Push the prepared commits with your
 own credentials after the PRs above have merged.
 
-**agentware.** The worker rebuilds this commit on a fresh branch from main,
-`ci/evals-kei-matrix-workflow`, after the Kei model-credential release change
-has merged, so that `EVAL_RUNNER_REF` pins the commit with release. It asks on
-the pull request when the branch is ready. The commit is in the worker
+**agentware.** The commit is on this pull request's branch in the worker
 checkout. It contains `.github/workflows/agent-evals.yaml` with:
 - `EVAL_PROFILES`: the four `kei-*` profiles;
 - kei profiles routed to `kei-agent-evals-kei`;
 - a probe that checks the in-container daemon (`KEI_RUNTIME_SOCKET_PATH`
   `/readyz`) instead of `base_url_env` for a `backend: kei` profile;
 - the module path fix (`-m haikeilabs.agentware.evals.main`);
-- `EVAL_RUNNER_REF` set to the merge commit of the credential-release change.
+- `EVAL_RUNNER_REF` set to `1023f37bb662d18734136f374a57bce05a626034`.
 
 ```sh
 cd /Users/soypete/code/haikei/Agentware-wt/ev-kei-profiles
-git log --oneline -2 ci/evals-kei-matrix-workflow     # top: ci(evals): run the gate on the four Kei profiles ...
-git diff origin/main ci/evals-kei-matrix-workflow --stat   # only .github/workflows/agent-evals.yaml
-git push https://github.com/HaikeiLabs/agentware.git ci/evals-kei-matrix-workflow
-gh pr create -R HaikeiLabs/agentware --base main --head ci/evals-kei-matrix-workflow --fill
+git fetch https://github.com/HaikeiLabs/agentware.git feat/evals-kei-ci-matrix
+git log --oneline -2 feat/evals-kei-ci-matrix     # top: ci(evals): run the gate on the four Kei profiles ...
+git diff FETCH_HEAD feat/evals-kei-ci-matrix --stat   # only .github/workflows/agent-evals.yaml
+git push https://github.com/HaikeiLabs/agentware.git feat/evals-kei-ci-matrix
 ```
 
 **skills.** The worker prepares this commit once the skills runner PR has
