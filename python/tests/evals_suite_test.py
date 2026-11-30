@@ -37,6 +37,12 @@ from haikeilabs.agentware.evals.table import combine_repeats, exit_code, run_sui
 REPO_ROOT = Path(__file__).resolve().parents[2]
 REFERENCE_SUITE = REPO_ROOT / "evals" / "suites" / "agentware.beta-tools.json"
 CANONICAL_PROFILES = REPO_ROOT / "evals" / "model-profiles.yaml"
+KEI_CI_PROFILES = (
+    "kei-gemini-flash",
+    "kei-bedrock-qwen3-coder",
+    "kei-sparks-glm-5.3",
+    "kei-pedrogpt-qwen3.8-27b",
+)
 
 _TOOLS = [
     {
@@ -862,7 +868,7 @@ def _profiles(tmp_path: Path, body: str) -> Path:
 class TestProfiles:
     def test_canonical_profiles(self) -> None:
         profiles = load_profiles(CANONICAL_PROFILES)
-        assert set(profiles) == {"glm-5.3-flash", "qwen3.8-27b"}
+        assert set(profiles) == {"glm-5.3-flash", "qwen3.8-27b", *KEI_CI_PROFILES}
         glm = profiles["glm-5.3-flash"]
         assert glm.backend is ModelBackend.VLLM
         assert glm.model == "nvidia/GLM-5.3-Flash-FP4-Local"
@@ -873,6 +879,35 @@ class TestProfiles:
         assert qwen.backend is ModelBackend.LLAMACPP
         assert qwen.base_url_env == "EVAL_QWEN_BASE_URL"
         assert qwen.concurrency == 1
+
+    def test_ci_matrix_profiles_resolve_through_kei(self) -> None:
+        # Owner decision 2026-11-29: CI evals run on Kei model profiles, as the
+        # Kei agent the runner's kei-proxy belongs to (Sandbox E2E).
+        profiles = load_profiles(CANONICAL_PROFILES)
+        got = {
+            name: (
+                profiles[name].kei_model_profile,
+                profiles[name].backend,
+                profiles[name].concurrency,
+                profiles[name].thinking,
+            )
+            for name in KEI_CI_PROFILES
+        }
+        assert got == {
+            "kei-gemini-flash": ("gemini-flash", ModelBackend.OPENAI, 2, None),
+            "kei-bedrock-qwen3-coder": ("qwen3-coder-480b", ModelBackend.OPENAI, 2, None),
+            "kei-sparks-glm-5.3": ("sparks", ModelBackend.VLLM, 2, True),
+            "kei-pedrogpt-qwen3.8-27b": ("pedrogpt-qwen", ModelBackend.LLAMACPP, 1, True),
+        }
+        assert all(profiles[n].is_kei and profiles[n].base_url_env == "" for n in KEI_CI_PROFILES)
+        # Qwen keeps its thinking-mode sampling; the others sample greedily.
+        qwen = profiles["kei-pedrogpt-qwen3.8-27b"]
+        assert (qwen.temperature, qwen.top_p, qwen.top_k, qwen.seed) == (0.6, 0.95, 20, 42)
+        assert all(
+            (profiles[n].temperature, profiles[n].seed) == (0.0, 42)
+            for n in KEI_CI_PROFILES
+            if n != "kei-pedrogpt-qwen3.8-27b"
+        )
 
     def test_canonical_profiles_carry_no_endpoints(self) -> None:
         text = CANONICAL_PROFILES.read_text()
@@ -916,6 +951,7 @@ class TestProfiles:
         sampling = {
             name: (p.temperature, p.top_p, p.top_k, p.seed, p.thinking)
             for name, p in profiles.items()
+            if not p.is_kei
         }
         # GLM samples greedily; Qwen loops greedily with thinking on, so
         # it uses its recommended thinking-mode sampling.
