@@ -44,7 +44,7 @@ This prints the assigned model ID, then sends the prompt directly to that provid
 
 ## Connect to a local Kei runtime
 
-`connectLocalKeiRuntime()` reads `~/.config/kei.yaml` only if it is a regular, owner-only file, retains the runtime token in memory, and calls the local daemon over its Unix socket. On macOS it uses `$TMPDIR/kei-proxy/runtime.sock`; `KEI_RUNTIME_SOCKET_PATH` can override that. The connection exposes Agentware policy evaluation, legacy model discovery, and `getAssignedModelConfig()`. The model resolver reads the assigned default from `/v1/model-config`; Pi then calls the provider directly. The credential-bearing config is held in memory, not persisted. See [MODEL-ADAPTER-DECISIONS.md](MODEL-ADAPTER-DECISIONS.md) for the prototype identity and audit limitations.
+`connectLocalKeiRuntime()` reads `~/.config/kei.yaml` only if it is a regular, owner-only file, retains the runtime token in memory, and calls the local daemon over its Unix socket. On macOS it uses `$TMPDIR/kei-proxy/runtime.sock`; `KEI_RUNTIME_SOCKET_PATH` can override that. The connection exposes a factory for Agentware evaluators bound to trusted tool registrations, legacy model discovery, and `getAssignedModelConfig()`. The model resolver reads the assigned default from `/v1/model-config`; Pi then calls the provider directly. The credential-bearing config is held in memory, not persisted. See [MODEL-ADAPTER-DECISIONS.md](MODEL-ADAPTER-DECISIONS.md) for the prototype identity and audit limitations.
 
 ```ts
 const runtime = await connectLocalKeiRuntime({
@@ -52,11 +52,12 @@ const runtime = await connectLocalKeiRuntime({
 });
 const modelProfiles = createLocalModelProfileResolver(runtime);
 const registry = createFilesystemToolRegistry(hostWorkingDirectory);
+const policy = runtime.createPolicyEvaluator(registry);
 
 const handle = await createPiAgentSession({
   definition: filesystemAgent,
   registry,
-  policy: runtime.policy,
+  policy,
   caller: authenticatedCallerContext, // from a trusted invocation adapter
   modelProfiles,
   cwd: hostWorkingDirectory,
@@ -66,10 +67,10 @@ const handle = await createPiAgentSession({
 await handle.session.prompt("Read the project README and summarize it.");
 ```
 
-The model-profile resolver and caller context are injected by trusted host code. Never construct caller identity from agent instructions or user-provided tool arguments. `identitySource` must match the registered harness identity namespace. `createDemoRegistry()` includes one harmless `demo.echo` implementation; its Agentware manifest registration is metadata, not a permission grant. `createFilesystemToolRegistry(cwd)` exposes `filesystem.read` and `filesystem.write` by wrapping Pi's own file-tool implementations. The example `filesystemAgent` selects those registered tools. Each call still passes through Agentware authorization and auditing; the local connection does not register tools or change policies, and the tools remain denied without an explicit allow policy.
+The model-profile resolver and caller context are injected by trusted host code. Never construct caller identity from agent instructions or user-provided tool arguments. `identitySource` must match the registered harness identity namespace. Bind the evaluator with `runtime.createPolicyEvaluator(registry)` so its authorization action and tool resource come from the same trusted registry used for dispatch; model arguments cannot choose them, and unregistered tools fail closed before the socket call. `createDemoRegistry()` includes one harmless `demo.echo` implementation; its Agentware manifest registration is metadata, not a permission grant. `createFilesystemToolRegistry(cwd)` exposes `filesystem.read` and `filesystem.write` by wrapping Pi's own file-tool implementations. The example `filesystemAgent` selects those registered tools. Each call still passes through Agentware authorization and auditing; the local connection does not register tools or change policies, and the tools remain denied without an explicit allow policy.
 
 The host makes the requested file path absolute before policy evaluation and passes that same path to the Pi implementation. A policy `FILTER` decision cannot retarget a file operation. This is lexical path normalization, not a filesystem sandbox or symlink-safe path authorization. Kei already has typed `path:<glob>` policy targets and shared matching support, but this Pi prototype does not yet connect a trusted canonical file resource to that policy scope. The authorization-input change intentionally does not infer a path resource from model arguments, so the allow here remains tool-level; the process can access any path permitted by its OS identity. Limit filesystem access at the deployment boundary if that is not acceptable. The test suite exercises reads and writes only in disposable temporary directories with a fake evaluator; it does not use live policy grants or contact the runtime for authorization. The resolver accepts only `runtime-assigned-default`; it does not let an agent definition override the provider, endpoint, or model.
 
-**Authorization boundary:** Agentware's `KeiProxyEvaluator` authorizes by registered tool name, so Kei uses trusted registration metadata to determine the operation. It does not take the action or permission resource from model arguments. This fixes the authorization-input mismatch for tool-level checks, but does not add path-scoped enforcement. The prototype does not bind a canonical file target to `path:<glob>`, so filesystem authorization remains tool-level and the process can access any path allowed by its OS identity. Any future resource-aware path must follow the same-target requirement in [`harness-contract.md`](../../../docs/harness-contract.md). Tests use fake policy, socket, and provider components; no live Kei tool authorization was exercised. A separate no-tools live prompt returned `READY` during prototype validation and did not exercise tools.
+**Authorization boundary:** Agentware's `KeiProxyEvaluator` authorizes by registered tool name, so Kei uses trusted registration metadata to determine the operation. It does not take the action or permission resource from model arguments. This fixes the authorization-input mismatch for tool-level checks, but does not add path-scoped enforcement. The prototype does not bind a canonical file target to `path:<glob>`, so filesystem authorization remains tool-level and the process can access any path allowed by its OS identity. Any future resource-aware path must follow the same-target requirement in [`harness-contract.md`](../../../docs/harness-contract.md#future-resource-aware-authorization). Tests use fake policy, socket, and provider components; no live Kei tool authorization was exercised. A separate no-tools live prompt returned `READY` during prototype validation and did not exercise tools.
 
 This slice does not implement a CLI/API/chat adapter, durable workflow state, scheduling, retries, checkpoint/resume, or deployment packaging. Those are separate ports/layers to define after validating this harness boundary.

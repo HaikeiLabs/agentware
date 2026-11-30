@@ -357,6 +357,63 @@ test("Pi streams model requests directly to the assigned provider", async () => 
   }
 });
 
+test("local runtime evaluator authorizes registered action and tool resource", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "kei-pi-runtime-test-"));
+  const configPath = join(directory, "kei.yaml");
+  const socketPath = join(directory, "runtime.sock");
+  const authorizeRequests = new Map<string, Record<string, unknown>>();
+  const server = createServer((request, response) => {
+    const chunks: Buffer[] = [];
+    request.on("data", (chunk: Buffer | string) => chunks.push(Buffer.from(chunk)));
+    request.on("end", () => {
+      const body = JSON.parse(Buffer.concat(chunks).toString("utf8")) as Record<string, unknown>;
+      if (request.method === "PUT" && request.url === "/v1/session") {
+        response.writeHead(200, { "content-type": "application/json" });
+        response.end(JSON.stringify({ schema: "kei.session/v2", session_id: "session-test" }));
+        return;
+      }
+      if (request.method === "POST" && request.url === "/v1/authorize") {
+        authorizeRequests.set("authorize", body);
+        response.writeHead(200, { "content-type": "application/json" });
+        response.end(JSON.stringify({ schema: "kei.authorize-response/v1", decision: "allow" }));
+        return;
+      }
+      response.writeHead(404);
+      response.end();
+    });
+  });
+  try {
+    await writeFile(configPath, `runtime_token: runtime-test-secret
+`, { mode: 0o600 });
+    const listening = once(server, "listening");
+    server.listen(socketPath);
+    await listening;
+
+    const runtime = await connectLocalKeiRuntime({ identitySource: "custom", configPath, socketPath });
+    const registry = createFilesystemToolRegistry(directory);
+    const policy = runtime.createPolicyEvaluator(registry);
+    const unregistered = await policy.evaluate("filesystem.unregistered", {}, caller);
+    assert.equal(unregistered.action, Action.DENY);
+    assert.equal(unregistered.reason_code, "tool_not_registered");
+    assert.equal(authorizeRequests.size, 0);
+
+    const allowed = await policy.evaluate(
+      FILESYSTEM_WRITE_TOOL_ID,
+      { action: "read", path: resolve(directory, "target.txt") },
+      caller,
+    );
+    assert.equal(allowed.action, Action.ALLOW);
+    const authorizeRequest = authorizeRequests.get("authorize");
+    assert.ok(authorizeRequest);
+    assert.equal(authorizeRequest.tool, FILESYSTEM_WRITE_TOOL_ID);
+    assert.equal(authorizeRequest.action, "write");
+    assert.equal(authorizeRequest.resource, FILESYSTEM_WRITE_TOOL_ID);
+  } finally {
+    await new Promise<void>((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
 test("local runtime adapter reads owner-only config without calling authorize", async () => {
   const directory = await mkdtemp(join(tmpdir(), "kei-pi-runtime-test-"));
   const configPath = join(directory, "kei.yaml");
@@ -368,7 +425,7 @@ test("local runtime adapter reads owner-only config without calling authorize", 
       configPath,
       socketPath: join(directory, "runtime.sock"),
     });
-    assert.equal(typeof runtime.policy.evaluate, "function");
+    assert.equal(typeof runtime.createPolicyEvaluator, "function");
     assert.equal(typeof runtime.listModels, "function");
   } finally {
     await rm(directory, { recursive: true, force: true });

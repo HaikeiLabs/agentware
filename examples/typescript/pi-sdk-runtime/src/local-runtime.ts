@@ -8,7 +8,7 @@ import {
   KeiProxySocketAuthorizationClient,
   KeiProxySocketAuthorizeClient,
 } from "@haikeilabs/agentware";
-import type { LocalPolicyEvaluator } from "@haikeilabs/agentware";
+import type { KeiProxyToolRegistrations, LocalPolicyEvaluator } from "@haikeilabs/agentware";
 import { parse } from "yaml";
 
 export interface LocalKeiRuntimeOptions {
@@ -28,7 +28,8 @@ export interface AssignedModelConfig {
 }
 
 export interface LocalKeiRuntimeConnection {
-  policy: LocalPolicyEvaluator;
+  /** Create a fail-closed evaluator bound to this host's trusted registrations. */
+  createPolicyEvaluator(registry: KeiProxyToolRegistrations): LocalPolicyEvaluator;
   /** Legacy read-only discovery; not an inference route. */
   listModels(): Promise<Array<{ id: string; name?: string }>>;
   /** Credential-bearing local config; never log or persist the returned value. */
@@ -55,7 +56,9 @@ export async function connectLocalKeiRuntime(
     socketClient,
   );
   return {
-    policy: new KeiProxyEvaluator(authorizationClient),
+    createPolicyEvaluator(registry) {
+      return new KeiProxyEvaluator(authorizationClient, { registry });
+    },
     async listModels() {
       return safeModelList(socketClient);
     },

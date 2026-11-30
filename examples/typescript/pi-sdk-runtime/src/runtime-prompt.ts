@@ -34,6 +34,7 @@ async function main(): Promise<void> {
       },
     });
 
+    const registry = new ToolRegistry();
     const definition: AgentDefinition = {
       id: "pi-runtime-smoke",
       version: "1",
@@ -44,8 +45,8 @@ async function main(): Promise<void> {
     stage = "creating Pi session";
     const handle = await createPiAgentSession({
       definition,
-      registry: new ToolRegistry(),
-      policy: runtime.policy,
+      registry,
+      policy: runtime.createPolicyEvaluator(registry),
       caller: {
         trusted: false,
         user_id: "local-model-smoke",
