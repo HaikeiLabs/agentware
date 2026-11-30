@@ -218,6 +218,19 @@ URL, so endpoints, tailnet IPs and hostnames stay out of public repos.
 | `glm-5.3-flash` | vllm | `nvidia/GLM-5.3-Flash-FP4-Local` | `EVAL_DEEPSEEK_BASE_URL` | 2 |
 | `qwen3.8-27b` | llamacpp | `qwen3.8-27b` | `EVAL_QWEN_BASE_URL` | 1 |
 
+The CI gate runs the four Kei profiles instead (owner decision 2026-11-29:
+every eval uses Kei model profiles; CI jobs run as the Kei agent Sandbox E2E,
+on the `kei-agent-evals-kei` runners whose in-container kei-proxy holds that
+agent's runtime credential). See [Kei model profiles](#kei-model-profiles-backend-kei)
+and the owner steps in [`docs/owner-steps/evals-kei-profiles.md`](../owner-steps/evals-kei-profiles.md).
+
+| Profile | Kei model profile | `kei_wire` | Concurrency |
+|---|---|---|---|
+| `kei-gemini-flash` | `gemini-flash` (Gemini) | openai | 2 |
+| `kei-bedrock-qwen3-coder` | `qwen3-coder-480b` (Bedrock; the Playground's) | openai | 2 |
+| `kei-sparks-glm-5.3` | `sparks` (GLM-5.3-Flash, tailnet) | vllm | 2 |
+| `kei-pedrogpt-qwen3.8-27b` | `pedrogpt-qwen` (qwen3.8-27b, tailnet) | llamacpp | 1 |
+
 `EVAL_DEEPSEEK_BASE_URL` is a historical name: the shared host that served
 DeepSeek V4 Flash now serves GLM-5.3-Flash at the same URL, and the runner
 environment keeps the variable.
