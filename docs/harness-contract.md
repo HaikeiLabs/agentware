@@ -44,6 +44,18 @@ tool only for an explicit allow/permit decision. Deny on an unknown or missing
 decision, an unreachable proxy, a missing credential, or an expired token.
 Never fall back to running the call without a Kei check when authorization cannot complete.
 
+### Future resource-aware authorization
+
+This is a normative requirement for any future resource-aware route, not a
+capability added here. The trusted operation adapter, using registered tool
+metadata, must derive the canonical target; the model must not supply an
+independent authorization resource. The authorization decision must be bound
+to that exact target identity, and execution must use the same target. If that
+binding cannot be guaranteed, the route must remain unsupported or fail closed.
+This does not add filepath-policy support. Canonicalization and symlink,
+hardlink, mount, and TOCTOU semantics remain unresolved for a separate
+decision.
+
 A denial includes a machine-readable `reason_code` and a user-facing `hint`.
 Preserve and surface those values so the user can understand the next step.
 The reason and hint wording contract lives in
