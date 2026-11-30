@@ -17,6 +17,16 @@
 # recommend for thinking mode, because greedy sampling makes it loop.
 # opencode_model is read by the skills runner only; the qwen entry's opencode
 # provider is a local name, so it lives in each developer's opencode config.
+#
+# backend: kei profiles name a Kei model profile (kei_model_profile: display
+# name or id) instead of an endpoint: the runner resolves the model, endpoint
+# and provider key from kei-proxy serve over KEI_RUNTIME_SOCKET_PATH, and runs
+# as that runtime's Kei agent (docs/evals/README.md, "Kei model profiles").
+# Owner decision 2026-11-29: CI evals use the four kei-* profiles, on runners
+# whose kei-proxy runs as the Kei agent Sandbox E2E; a display name is looked
+# up among the profiles assigned to that agent, so it must be unique there
+# (Sandbox E2E has the Playground's qwen3-coder-480b only). The native
+# glm-5.3-flash and qwen3.8-27b profiles stay for local runs.
 profiles:
   glm-5.3-flash:
     backend: vllm
@@ -36,6 +46,40 @@ profiles:
     base_url_env: EVAL_QWEN_BASE_URL
     # One GPU serves Qwen to up to 4 CI runners and the workers' local runs,
     # so each job sends one request at a time (owner decision 2026-10-12).
+    concurrency: 1
+    temperature: 0.6
+    top_p: 0.95
+    top_k: 20
+    seed: 42
+    thinking: true
+  kei-gemini-flash:
+    backend: kei
+    kei_model_profile: gemini-flash
+    concurrency: 2
+    temperature: 0
+    seed: 42
+  kei-bedrock-qwen3-coder:
+    # Bedrock (Mantle, OpenAI-compatible). Two Kei profiles share this
+    # display name; Sandbox E2E is assigned only the Playground's.
+    backend: kei
+    kei_model_profile: qwen3-coder-480b
+    concurrency: 2
+    temperature: 0
+    seed: 42
+  kei-sparks-glm-5.3:
+    # GLM-5.3-Flash on the Sparks (vLLM, tailnet), as glm-5.3-flash above.
+    backend: kei
+    kei_model_profile: sparks
+    kei_wire: vllm
+    concurrency: 2
+    temperature: 0
+    seed: 42
+    thinking: true
+  kei-pedrogpt-qwen3.8-27b:
+    # qwen3.8-27b on pedrogpt (llama.cpp, tailnet HTTPS), as qwen3.8-27b above.
+    backend: kei
+    kei_model_profile: pedrogpt-qwen
+    kei_wire: llamacpp
     concurrency: 1
     temperature: 0.6
     top_p: 0.95

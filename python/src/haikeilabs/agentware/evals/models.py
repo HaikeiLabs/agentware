@@ -438,8 +438,9 @@ class LlamaCPPClient(VLLMClient):
         model: str,
         base_url: str = "http://localhost:8000",
         timeout: int = 60,
+        api_key: str = "",
     ):
-        super().__init__(model, base_url, api_key="", timeout=timeout)
+        super().__init__(model, base_url, api_key=api_key, timeout=timeout)
 
     def complete(
         self,
@@ -474,6 +475,8 @@ class LlamaCPPClient(VLLMClient):
         payload["cache_prompt"] = True
 
         headers = {"Content-Type": "application/json"}
+        if self.api_key:
+            headers["Authorization"] = f"Bearer {self.api_key}"
 
         req = urllib.request.Request(
             f"{self.base_url}/chat/completions",
@@ -533,7 +536,7 @@ def create_model_client(
     elif backend == ModelBackend.LMSTUDIO:
         return LMStudioClient(model, base_url or "http://localhost:1234/v1", timeout)
     elif backend == ModelBackend.LLAMACPP:
-        return LlamaCPPClient(model, base_url or "http://localhost:8000", timeout)
+        return LlamaCPPClient(model, base_url or "http://localhost:8000", timeout, api_key or "")
     else:
         return OpenAIClient(model, base_url or "http://localhost:8080/v1", api_key, timeout)
 

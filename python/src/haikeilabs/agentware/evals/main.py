@@ -40,7 +40,7 @@ from haikeilabs.agentware.evals.executors import (
     suite_tool_executor,
 )
 from haikeilabs.agentware.evals.models import ModelBackend
-from haikeilabs.agentware.evals.profiles import ProfileError, resolve_profile
+from haikeilabs.agentware.evals.profiles import ProfileError, resolve_endpoint, resolve_profile
 from haikeilabs.agentware.evals.runner import (
     EndpointUnavailableError,
     EvalCase,
@@ -124,7 +124,7 @@ def run_suites(args: argparse.Namespace) -> int:
                 raise ValueError("--repeats must be a positive integer")
             suites = [replace(suite, repeats=args.repeats) for suite in suites]
         profile = resolve_profile(args.profiles or default_profiles_path(), args.model_profile)
-        base_url = profile.base_url()
+        endpoint = resolve_endpoint(profile)
     except (SuiteValidationError, ProfileError, ValueError) as exc:
         return _blocked(str(exc))
 
@@ -136,7 +136,8 @@ def run_suites(args: argparse.Namespace) -> int:
         print(f"--jobs {args.jobs} capped to profile concurrency {profile.concurrency}")
 
     runner = EvalRunner(
-        base_url=base_url,
+        base_url=endpoint.base_url,
+        api_key=endpoint.api_key,
         max_turns=args.max_turns,
         backend=profile.backend,
         timeout=args.timeout,
@@ -148,12 +149,12 @@ def run_suites(args: argparse.Namespace) -> int:
         top_k=profile.top_k,
     )
     try:
-        runner.preflight(profile.model)
+        runner.preflight(endpoint.model)
     except EndpointUnavailableError:
-        # The exception text carries the private base URL; report the env name.
+        # The exception text carries the private base URL; report its source.
         return _blocked(
-            f"profile {profile.name!r} ({profile.model}) is not reachable at "
-            f"${profile.base_url_env} via the {profile.backend.value} backend"
+            f"profile {profile.name!r} ({endpoint.model}) is not reachable at "
+            f"{endpoint.source} via the {profile.backend.value} backend"
         )
 
     seed = "none" if profile.seed is None else profile.seed
@@ -164,21 +165,21 @@ def run_suites(args: argparse.Namespace) -> int:
         if value is not None
     )
     print(
-        f"=== {profile.name} ({profile.model}), jobs={jobs}, "
+        f"=== {profile.name} ({endpoint.model}), jobs={jobs}, "
         f"temperature={profile.temperature:g}{nucleus}, seed={seed}, thinking={thinking} ==="
     )
-    on_result = transcript_writer(Path(args.transcripts), (base_url,)) if args.transcripts else None
+    on_result = transcript_writer(Path(args.transcripts), endpoint.secrets) if args.transcripts else None
     results = [
-        run_suite(runner, suite, profile.model, suite_tool_executor, jobs=jobs, on_result=on_result)
+        run_suite(runner, suite, endpoint.model, suite_tool_executor, jobs=jobs, on_result=on_result)
         for suite in suites
     ]
 
     benchmark = build_benchmark(
         results,
         model_profile=profile.name,
-        model=profile.model,
+        model=endpoint.model,
         sha=sha,
-        secrets=(base_url,),
+        secrets=endpoint.secrets,
     )
     out_dir = Path(args.out)
     write_benchmark(out_dir, benchmark, args.threshold)
