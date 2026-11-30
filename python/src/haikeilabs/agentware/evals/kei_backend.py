@@ -8,16 +8,16 @@ owner-only Unix socket, authenticated with ``KEI_RUNTIME_TOKEN``.
    secrets. A profile id (UUID) skips this step.
 2. ``GET /v1/model-config?profile_id=`` returns the endpoint and the model.
 3. The provider key comes from the audited, agent-scoped
-   ``POST /v1/credentials:release`` with a ``model`` target (Kei ADR-051): the
+   ``POST /v1/credentials:release`` with a ``model`` target: the
    agent's model-profile assignment is the grant. It is released again once
    its advisory ``expires_at`` passes.
 
 Only a daemon without the release route (404) falls back to the deprecated
-``credential`` of ``GET /v1/model-config`` (ADR-051's compatibility window). A
+``credential`` of ``GET /v1/model-config`` (the compatibility window). A
 deny, and every other refusal, fails closed. The key stays in memory only: it
 is never logged, printed or put in a repr.
 
-ADR-051 is still under review, so the release request and response are built
+The contract is still under review, so the release request and response are built
 and read in one place (``_release_request`` / ``_read_release``).
 """
 
@@ -114,7 +114,7 @@ def resolve_kei_model(
     """Resolve ``selector`` (a profile id or display name) to its model config.
 
     ``agent_id`` scopes the profile lookup; empty means the runtime's own
-    agent. The release is always for the runtime's own agent (ADR-051).
+    agent. The release is always for the runtime's own agent.
     """
     socket_path, token = _connection(env)
     profile_id = (
@@ -206,7 +206,7 @@ def _release(profile_id: str, conn: tuple[str, str]) -> tuple[str, datetime | No
     if not 200 <= status_code < 300:
         raise KeiModelError(
             f"kei-proxy credential release answered {status_code} ({_error_code(body)}); "
-            "model credential release needs a kei-proxy with the model target (ADR-051)"
+            "model credential release needs a kei-proxy with the model target"
         )
     return _read_release(profile_id, body)
 

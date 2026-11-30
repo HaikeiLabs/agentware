@@ -34,7 +34,7 @@ from haikeilabs.agentware.evals.profiles import (
 
 TOKEN = "kei-runtime-token-do-not-print"
 CREDENTIAL = "provider-key-do-not-print"
-# What a daemon still returns in GET /v1/model-config: deprecated by Kei ADR-051.
+# What a daemon still returns in GET /v1/model-config: deprecated.
 LISTING_KEY = "listing-key-do-not-print"
 ENDPOINT = "https://models.internal.example/v1"
 GEMINI_ID = "11111111-1111-4111-8111-111111111111"

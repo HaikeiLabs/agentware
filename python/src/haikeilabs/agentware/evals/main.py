@@ -154,7 +154,7 @@ def run_suites(args: argparse.Namespace) -> int:
     elif endpoint.credential_source == "model-config":
         print(
             "model credential: from GET /v1/model-config "
-            "(this kei-proxy has no release route; deprecated by Kei ADR-051)"
+            "(this kei-proxy has no release route; deprecated)"
         )
     try:
         runner.preflight(endpoint.model)
