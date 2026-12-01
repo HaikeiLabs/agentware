@@ -5,6 +5,10 @@ one shared version across npm, PyPI, Go and crates.io.
 
 ## Unreleased
 
+### Added
+
+- Go: the operation runner executes Snowflake queries. For a SQL operation (`database.query.run`) over the database connector's `snowflake_key_pair` connection (kind `key_pair_jwt`, engine `snowflake`), the runner authorizes and releases as usual. The released credential is the `key_pair` document (`account`, `user`, `role`, `warehouse`, `database`, `private_key`); the runner parses it, mints the key-pair JWT harness-side, and hands the call closure a `connection.SQL` built with kei-connector-contracts `connection.NewSnowflakeSQL` (SQL API v2). When the platform sends no base URL, it comes from the account (`https://<account>.snowflakecomputing.com`). A malformed key pair fails before any provider call with a fixed error that never echoes the credential. SQL over a DSN is still `unsupported_connection`. New in `connectors/snowflake`: `ParseKeyPair`, `KeyPair.AccountURL`, `KeyPair.JWT` and `KeyPair.TokenSource` (reuses the JWT until five minutes before expiry); a `KeyPair` never formats its key. Python and TypeScript follow. The connector contracts Go pin moves to the commit that adds `NewSnowflakeSQL` (to be replaced by its release tag).
+
 ### Security
 
 - TypeScript `KeiProxyEvaluator` no longer lets tool-call arguments choose the authorization action: `args.action` is ignored. The new `registry` option (`ToolRegistry` implements it through its new `registeredAction(name)`) authorizes by tool name: the action is the registered `operation_class`, the resource is the tool name rather than a path or repo from the arguments, and a tool that is not registered is denied with `reason_code` `tool_not_registered` without calling kei-proxy. Without a registry the action is `defaultAction` (default `execute`). `defaultAction` and the argument-derived resource are deprecated: pass a `registry`. See `docs/kei-proxy-evaluator-parity.md` "Action and resource". Python, Go and Rust are unchanged for now.
