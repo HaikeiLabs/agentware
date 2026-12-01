@@ -41,7 +41,7 @@ describe("KeiProxySocketAuthorizeClient", () => {
   beforeEach(async () => {
     dir = mkdtempSync(join(tmpdir(), "kei-socket-test-"));
     socketPath = join(dir, "runtime.sock");
-    sessions = 0; authorizations = 0; failStatus = 0; malformed = false; unauthorized = false; decision = "permit"; credentialReleaseDecision = undefined; credentialReleaseResponse = undefined; credentialReleaseBody = null; authorizeBody = null; sessionMissingOnce = false; stall = false; onAuthorize = undefined; registrations = []; modelRequests = [];
+    sessions = 0; sessionBodies.length = 0; authorizations = 0; failStatus = 0; malformed = false; unauthorized = false; decision = "permit"; credentialReleaseDecision = undefined; credentialReleaseResponse = undefined; credentialReleaseBody = null; authorizeBody = null; sessionMissingOnce = false; stall = false; onAuthorize = undefined; registrations = []; modelRequests = [];
     server = createServer((req, res) => {
       if (unauthorized || req.headers.authorization !== `Bearer ${token}`) { res.writeHead(401).end(); return; }
       const chunks: Buffer[] = [];
