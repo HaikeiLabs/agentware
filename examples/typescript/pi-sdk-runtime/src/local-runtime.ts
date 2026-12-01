@@ -14,6 +14,10 @@ import { parse } from "yaml";
 export interface LocalKeiRuntimeOptions {
   /** Identity namespace registered for this harness, e.g. a Kei harness kind. */
   identitySource: string;
+  /** Optional host-controlled agent selector; defaults to KEI_AGENT_ID. */
+  agentId?: string;
+  /** Optional host-controlled profile selector; defaults to KEI_MODEL_PROFILE_ID. */
+  modelProfileId?: string;
   /** Defaults to ~/.config/kei.yaml; contents are never logged or returned. */
   configPath?: string;
   /** Defaults to KEI_RUNTIME_SOCKET_PATH or the platform's local runtime path. */
@@ -21,6 +25,9 @@ export interface LocalKeiRuntimeOptions {
 }
 
 export interface AssignedModelConfig {
+  agentId: string;
+  profileId: string;
+  isDefault: boolean;
   model: string;
   endpoint: string;
   /** Provider secret. Keep in memory and pass only to the provider client. */
@@ -36,7 +43,10 @@ export interface LocalKeiRuntimeConnection {
   getAssignedModelConfig(): Promise<AssignedModelConfig>;
 }
 
-export type LocalKeiModelOptions = Pick<LocalKeiRuntimeOptions, "configPath" | "socketPath">;
+export type LocalKeiModelOptions = Pick<
+  LocalKeiRuntimeOptions,
+  "configPath" | "socketPath" | "agentId" | "modelProfileId"
+>;
 
 /**
  * Connect to the installed local kei-proxy daemon. The runtime token is read
@@ -60,7 +70,7 @@ export async function connectLocalKeiRuntime(
       return new KeiProxyEvaluator(authorizationClient, { registry });
     },
     async listModels() {
-      return safeModelList(socketClient);
+      return safeModelList(socketClient, access.agentId, access.modelProfileId);
     },
     getAssignedModelConfig() {
       return requestAssignedModelConfig(access);
@@ -73,12 +83,14 @@ export async function listLocalKeiModels(
   options: LocalKeiModelOptions = {},
 ): Promise<Array<{ id: string; name?: string }>> {
   const access = await readRuntimeAccess(options);
-  return safeModelList(createSocketClient(access));
+  return safeModelList(createSocketClient(access), access.agentId, access.modelProfileId);
 }
 
 interface RuntimeAccess {
   socketPath: string;
   runtimeToken: string;
+  agentId?: string;
+  modelProfileId?: string;
 }
 
 async function readRuntimeAccess(options: LocalKeiModelOptions): Promise<RuntimeAccess> {
@@ -86,6 +98,11 @@ async function readRuntimeAccess(options: LocalKeiModelOptions): Promise<Runtime
   return {
     socketPath: resolveSocketPath(options.socketPath),
     runtimeToken: await readRuntimeToken(configPath),
+    agentId: optionalConfiguredUUID(options.agentId ?? process.env.KEI_AGENT_ID, "KEI_AGENT_ID"),
+    modelProfileId: optionalConfiguredUUID(
+      options.modelProfileId ?? process.env.KEI_MODEL_PROFILE_ID,
+      "KEI_MODEL_PROFILE_ID",
+    ),
   };
 }
 
@@ -97,11 +114,17 @@ function createSocketClient(access: RuntimeAccess): KeiProxySocketAuthorizeClien
 }
 
 function requestAssignedModelConfig(access: RuntimeAccess): Promise<AssignedModelConfig> {
+  const query = new URLSearchParams();
+  if (access.agentId) query.set("agent_id", access.agentId);
+  if (access.modelProfileId) query.set("profile_id", access.modelProfileId);
+  const queryString = query.toString();
+  const path = `/v1/model-config${queryString ? `?${queryString}` : ""}`;
+
   return new Promise((resolve, reject) => {
     let timedOut = false;
     const req = httpRequest({
       socketPath: access.socketPath,
-      path: "/v1/model-config",
+      path,
       method: "GET",
       headers: {
         accept: "application/json",
@@ -133,7 +156,7 @@ function requestAssignedModelConfig(access: RuntimeAccess): Promise<AssignedMode
           return;
         }
         try {
-          resolve(parseAssignedModelConfig(body));
+          resolve(parseAssignedModelConfig(body, access));
         } catch (error) {
           reject(error instanceof Error ? error : new Error("invalid local model config response"));
         }
@@ -150,7 +173,7 @@ function requestAssignedModelConfig(access: RuntimeAccess): Promise<AssignedMode
   });
 }
 
-function parseAssignedModelConfig(body: unknown): AssignedModelConfig {
+function parseAssignedModelConfig(body: unknown, access: RuntimeAccess): AssignedModelConfig {
   if (typeof body !== "object" || body === null || Array.isArray(body)) {
     throw new Error("invalid local model config response");
   }
@@ -160,13 +183,45 @@ function parseAssignedModelConfig(body: unknown): AssignedModelConfig {
   }
   if (
     typeof config.model !== "string" || !config.model.trim() ||
-    typeof config.endpoint !== "string" || typeof config.credential !== "string"
+    typeof config.endpoint !== "string" || typeof config.credential !== "string" ||
+    typeof config.is_default !== "boolean"
   ) {
     throw new Error("local runtime returned an incomplete model config");
   }
+  const agentId = requiredUUID(config.agent_id, "agent_id");
+  const profileId = requiredUUID(config.profile_id, "profile_id");
+  if (access.agentId && agentId !== access.agentId) {
+    throw new Error("local runtime returned a different agent than requested");
+  }
+  if (access.modelProfileId && profileId !== access.modelProfileId) {
+    throw new Error("local runtime returned a different profile than requested");
+  }
   const endpoint = validateProviderEndpoint(config.endpoint);
   if (!config.credential) throw new Error("assigned provider credential is unavailable");
-  return { model: config.model, endpoint, credential: config.credential };
+  return {
+    agentId,
+    profileId,
+    isDefault: config.is_default,
+    model: config.model,
+    endpoint,
+    credential: config.credential,
+  };
+}
+
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+function optionalConfiguredUUID(value: string | undefined, name: string): string | undefined {
+  const normalized = value?.trim();
+  if (!normalized) return undefined;
+  if (!UUID_RE.test(normalized)) throw new Error(`${name} must be a UUID`);
+  return normalized.toLowerCase();
+}
+
+function requiredUUID(value: unknown, name: string): string {
+  if (typeof value !== "string" || !UUID_RE.test(value)) {
+    throw new Error(`local runtime returned an invalid ${name}`);
+  }
+  return value.toLowerCase();
 }
 
 function validateProviderEndpoint(value: string): string {
@@ -189,8 +244,10 @@ function validateProviderEndpoint(value: string): string {
 
 async function safeModelList(
   client: KeiProxySocketAuthorizeClient,
+  agentId?: string,
+  profileId?: string,
 ): Promise<Array<{ id: string; name?: string }>> {
-  const models = await client.listModels();
+  const models = await client.listModels(agentId, profileId);
   return models.map((model) => ({
     id: model.id as string,
     ...(typeof model.name === "string" ? { name: model.name } : {}),

@@ -27,7 +27,7 @@ async function main(): Promise<void> {
 
     stage = "resolving assigned model config";
     const assigned = await runtime.getAssignedModelConfig();
-    process.stderr.write(`Assigned model: ${assigned.model}\n`);
+    process.stderr.write(`Assigned model: ${assigned.model} (agent ${assigned.agentId}, profile ${assigned.profileId})\n`);
     const modelProfiles = createLocalModelProfileResolver({
       async getAssignedModelConfig() {
         return assigned;

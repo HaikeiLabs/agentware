@@ -214,6 +214,9 @@ test("local runtime model config reads the credential only from the authenticate
     requests.push({ path: request.url ?? "", authorization: request.headers.authorization });
     response.writeHead(200, { "content-type": "application/json" });
     response.end(JSON.stringify({
+      agent_id: "00000000-0000-0000-0000-000000000041",
+      profile_id: "00000000-0000-0000-0000-000000000042",
+      is_default: true,
       model: "model-test",
       endpoint: "https://provider.example/v1",
       credential: "provider-test-secret",
@@ -231,6 +234,9 @@ test("local runtime model config reads the credential only from the authenticate
       socketPath,
     });
     assert.deepEqual(await runtime.getAssignedModelConfig(), {
+      agentId: "00000000-0000-0000-0000-000000000041",
+      profileId: "00000000-0000-0000-0000-000000000042",
+      isDefault: true,
       model: "model-test",
       endpoint: "https://provider.example/v1",
       credential: "provider-test-secret",
@@ -245,11 +251,99 @@ test("local runtime model config reads the credential only from the authenticate
   }
 });
 
+test("host model selectors from environment choose an assigned agent and non-default profile", async () => {
+  const previousAgentId = process.env.KEI_AGENT_ID;
+  const previousProfileId = process.env.KEI_MODEL_PROFILE_ID;
+  const agentId = "00000000-0000-0000-0000-000000000051";
+  const profileId = "00000000-0000-0000-0000-000000000052";
+  const directory = await mkdtemp(join(tmpdir(), "kei-pi-runtime-test-"));
+  const configPath = join(directory, "kei.yaml");
+  const socketPath = join(directory, "runtime.sock");
+  let requestPath = "";
+  const server = createServer((request, response) => {
+    requestPath = request.url ?? "";
+    response.writeHead(200, { "content-type": "application/json" });
+    response.end(JSON.stringify({
+      agent_id: agentId,
+      profile_id: profileId,
+      is_default: false,
+      model: "selected-model",
+      endpoint: "https://provider.example/v1",
+      credential: "provider-test-secret",
+    }));
+  });
+  try {
+    process.env.KEI_AGENT_ID = agentId;
+    process.env.KEI_MODEL_PROFILE_ID = profileId;
+    await writeFile(configPath, "runtime_token: runtime-test-secret\n", { mode: 0o600 });
+    const listening = once(server, "listening");
+    server.listen(socketPath);
+    await listening;
+
+    const runtime = await connectLocalKeiRuntime({ identitySource: "custom", configPath, socketPath });
+    const selected = await runtime.getAssignedModelConfig();
+    assert.equal(selected.agentId, agentId);
+    assert.equal(selected.profileId, profileId);
+    assert.equal(selected.isDefault, false);
+    const parsed = new URL(requestPath, "http://local-runtime");
+    assert.equal(parsed.pathname, "/v1/model-config");
+    assert.equal(parsed.searchParams.get("agent_id"), agentId);
+    assert.equal(parsed.searchParams.get("profile_id"), profileId);
+  } finally {
+    if (previousAgentId === undefined) delete process.env.KEI_AGENT_ID;
+    else process.env.KEI_AGENT_ID = previousAgentId;
+    if (previousProfileId === undefined) delete process.env.KEI_MODEL_PROFILE_ID;
+    else process.env.KEI_MODEL_PROFILE_ID = previousProfileId;
+    await new Promise<void>((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
+test("profile-only selector chooses a profile assigned to the runtime default agent", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "kei-pi-runtime-test-"));
+  const configPath = join(directory, "kei.yaml");
+  const socketPath = join(directory, "runtime.sock");
+  const profileId = "00000000-0000-0000-0000-000000000057";
+  let requestPath = "";
+  const server = createServer((request, response) => {
+    requestPath = request.url ?? "";
+    response.writeHead(200, { "content-type": "application/json" });
+    response.end(JSON.stringify({
+      agent_id: "00000000-0000-0000-0000-000000000056",
+      profile_id: profileId,
+      is_default: false,
+      model: "selected-model",
+      endpoint: "https://provider.example/v1",
+      credential: "provider-test-secret",
+    }));
+  });
+  try {
+    await writeFile(configPath, "runtime_token: runtime-test-secret\n", { mode: 0o600 });
+    const listening = once(server, "listening");
+    server.listen(socketPath);
+    await listening;
+    const runtime = await connectLocalKeiRuntime({
+      identitySource: "custom",
+      configPath,
+      socketPath,
+      modelProfileId: profileId,
+    });
+    const selected = await runtime.getAssignedModelConfig();
+    assert.equal(selected.profileId, profileId);
+    const parsed = new URL(requestPath, "http://local-runtime");
+    assert.equal(parsed.searchParams.get("agent_id"), null);
+    assert.equal(parsed.searchParams.get("profile_id"), profileId);
+  } finally {
+    await new Promise<void>((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
 test("local model config fails closed for missing profiles and insecure remote endpoints", async () => {
   const directory = await mkdtemp(join(tmpdir(), "kei-pi-runtime-test-"));
   const configPath = join(directory, "kei.yaml");
   const socketPath = join(directory, "runtime.sock");
-  let responseBody: Record<string, string> = { status: "no_profile" };
+  let responseBody: Record<string, unknown> = { status: "no_profile" };
   const server = createServer((_request, response) => {
     response.writeHead(200, { "content-type": "application/json" });
     response.end(JSON.stringify(responseBody));
@@ -263,11 +357,89 @@ test("local model config fails closed for missing profiles and insecure remote e
 
     await assert.rejects(runtime.getAssignedModelConfig(), /no_profile/);
     responseBody = {
+      agent_id: "00000000-0000-0000-0000-000000000041",
+      profile_id: "00000000-0000-0000-0000-000000000042",
+      is_default: false,
       model: "model-test",
       endpoint: "http://model.example/v1",
       credential: "provider-test-secret",
     };
     await assert.rejects(runtime.getAssignedModelConfig(), /HTTPS/);
+  } finally {
+    await new Promise<void>((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
+test("local model config fails closed when the runtime returns a different selected agent", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "kei-pi-runtime-test-"));
+  const configPath = join(directory, "kei.yaml");
+  const socketPath = join(directory, "runtime.sock");
+  let requests = 0;
+  const server = createServer((_request, response) => {
+    requests++;
+    response.writeHead(200, { "content-type": "application/json" });
+    response.end(JSON.stringify({
+      agent_id: "00000000-0000-0000-0000-000000000061",
+      profile_id: "00000000-0000-0000-0000-000000000062",
+      is_default: true,
+      model: "default-model",
+      endpoint: "https://provider.example/v1",
+      credential: "provider-test-secret",
+    }));
+  });
+  try {
+    await writeFile(configPath, "runtime_token: runtime-test-secret\n", { mode: 0o600 });
+    const listening = once(server, "listening");
+    server.listen(socketPath);
+    await listening;
+    const runtime = await connectLocalKeiRuntime({
+      identitySource: "custom",
+      configPath,
+      socketPath,
+      agentId: "00000000-0000-0000-0000-000000000071",
+    });
+
+    await assert.rejects(runtime.getAssignedModelConfig(), /different agent than requested/);
+    assert.equal(requests, 1, "mismatch must not retry using the default agent");
+  } finally {
+    await new Promise<void>((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
+test("local model config fails closed when the runtime returns a different selected profile", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "kei-pi-runtime-test-"));
+  const configPath = join(directory, "kei.yaml");
+  const socketPath = join(directory, "runtime.sock");
+  let requests = 0;
+  const server = createServer((_request, response) => {
+    requests++;
+    response.writeHead(200, { "content-type": "application/json" });
+    response.end(JSON.stringify({
+      agent_id: "00000000-0000-0000-0000-000000000081",
+      profile_id: "00000000-0000-0000-0000-000000000082",
+      is_default: true,
+      model: "default-model",
+      endpoint: "https://provider.example/v1",
+      credential: "provider-test-secret",
+    }));
+  });
+  try {
+    await writeFile(configPath, "runtime_token: runtime-test-secret\n", { mode: 0o600 });
+    const listening = once(server, "listening");
+    server.listen(socketPath);
+    await listening;
+    const runtime = await connectLocalKeiRuntime({
+      identitySource: "custom",
+      configPath,
+      socketPath,
+      agentId: "00000000-0000-0000-0000-000000000081",
+      modelProfileId: "00000000-0000-0000-0000-000000000083",
+    });
+
+    await assert.rejects(runtime.getAssignedModelConfig(), /different profile than requested/);
+    assert.equal(requests, 1, "mismatch must not retry using another profile");
   } finally {
     await new Promise<void>((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
     await rm(directory, { recursive: true, force: true });
@@ -280,6 +452,9 @@ test("local model profile resolver accepts only the runtime-assigned default and
     async getAssignedModelConfig() {
       reads++;
       return {
+        agentId: "00000000-0000-0000-0000-000000000081",
+        profileId: "00000000-0000-0000-0000-000000000082",
+        isDefault: true,
         model: "model-test",
         endpoint: "https://provider.example/v1",
         credential: "provider-test-secret",
@@ -336,6 +511,9 @@ test("Pi streams model requests directly to the assigned provider", async () => 
     const resolver = createLocalModelProfileResolver({
       async getAssignedModelConfig() {
         return {
+          agentId: "00000000-0000-0000-0000-000000000091",
+          profileId: "00000000-0000-0000-0000-000000000092",
+          isDefault: true,
           model: "model-test",
           endpoint: `http://127.0.0.1:${address.port}/v1`,
           credential: "provider-test-secret",
