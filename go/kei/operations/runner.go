@@ -22,9 +22,11 @@ import (
 	"net/http"
 	"regexp"
 	"strings"
+	"time"
 
 	connection "github.com/HaikeiLabs/kei-connector-contracts/gen/go/kei/connection"
 	contracts "github.com/HaikeiLabs/kei-connector-contracts/gen/go/kei/contracts/v1"
+	"github.com/haikeilabs/agentware/go/connectors/snowflake"
 	"github.com/haikeilabs/agentware/go/kei/evaluator"
 	"github.com/haikeilabs/agentware/go/kei/runtimesocket"
 	"github.com/haikeilabs/agentware/go/middleware"
@@ -198,7 +200,8 @@ func contractViolation(opID string, err error) *OperationContractViolationError 
 }
 
 // ErrUnsupportedConnection is returned for connection kinds the runner
-// cannot execute (SQL today; SQL support is a follow-up).
+// cannot execute (SQL over a DSN: the runner opens no database pool; SQL
+// over a Snowflake key-pair connection is supported).
 var ErrUnsupportedConnection = errors.New("connection kind is not supported by the operation runner")
 
 var safeReasonPattern = regexp.MustCompile(`^[a-z][a-z0-9_]{0,99}$`)
@@ -284,7 +287,7 @@ func Run[Req, Resp proto.Message](ctx context.Context, r *Runner, caller middlew
 	if !opConnects(op, r.cfg.ConnectionName) {
 		return zero, denied("invalid_connection")
 	}
-	if op.Transport != connection.TransportHTTP && op.Transport != connection.TransportGraphQL {
+	if !transportSupported(op, r.cfg.Conn) {
 		return zero, &OperationDeniedError{ReasonCode: "unsupported_connection",
 			Decision: middleware.Decision{Action: middleware.ActionDeny}}
 	}
@@ -349,8 +352,9 @@ func Run[Req, Resp proto.Message](ctx context.Context, r *Runner, caller middlew
 		return zero, denied("credential_release_failed")
 	}
 
-	conn, err := connection.NewHTTP(r.cfg.BaseURL, r.cfg.Conn, rel.Credential.AccessToken, r.http)
+	conn, err := r.buildConnection(rel.Credential.AccessToken)
 	if err != nil {
+		r.logger.WarnContext(ctx, "operation connection build failed", "operation", op.ID)
 		return zero, fmt.Errorf("operation connection build failed: %w", err)
 	}
 
@@ -366,6 +370,59 @@ func Run[Req, Resp proto.Message](ctx context.Context, r *Runner, caller middlew
 	}
 	outcome = "success"
 	return resp, nil
+}
+
+// isSnowflakeKeyPair reports a key-pair JWT connection to Snowflake (the
+// database connector's snowflake_key_pair): its operations run over the
+// Snowflake SQL API v2.
+func isSnowflakeKeyPair(conn *contracts.Connection) bool {
+	return conn.GetKind() == contracts.ConnectionKind_CONNECTION_KIND_KEY_PAIR_JWT && conn.GetEngine() == "snowflake"
+}
+
+// transportSupported reports whether the runner can execute op over conn:
+// HTTP and GraphQL operations over an HTTP connection, and SQL operations
+// over a Snowflake key-pair connection. SQL over a DSN is not supported:
+// the runner opens no database pool.
+func transportSupported(op connection.Op, conn *contracts.Connection) bool {
+	switch op.Transport {
+	case connection.TransportHTTP, connection.TransportGraphQL:
+		return !isSnowflakeKeyPair(conn)
+	case connection.TransportSQL:
+		return isSnowflakeKeyPair(conn)
+	default:
+		return false
+	}
+}
+
+// snowflakeJWTTTL is the lifetime of the key-pair JWTs the runner mints. A
+// connection lives for one call, so the token is minted once per call.
+const snowflakeJWTTTL = 10 * time.Minute
+
+// buildConnection builds the released connection the call closure gets:
+// a connection.SQL for a Snowflake key-pair connection (the released
+// credential is the key_pair document; the JWT is minted here, harness side,
+// and the base URL defaults to the account's), a connection.HTTP otherwise.
+// Errors never carry the credential.
+func (r *Runner) buildConnection(credential string) (any, error) {
+	if !isSnowflakeKeyPair(r.cfg.Conn) {
+		return connection.NewHTTP(r.cfg.BaseURL, r.cfg.Conn, credential, r.http)
+	}
+	kp, err := snowflake.ParseKeyPair([]byte(credential))
+	if err != nil {
+		return nil, err
+	}
+	base := r.cfg.BaseURL
+	if base == "" {
+		base = kp.AccountURL()
+	}
+	return connection.NewSnowflakeSQL(connection.SnowflakeConfig{
+		BaseURL:   base,
+		Token:     kp.TokenSource(snowflakeJWTTTL, nil),
+		Role:      kp.Role,
+		Warehouse: kp.Warehouse,
+		Database:  kp.Database,
+		Client:    r.http,
+	})
 }
 
 // opConnects reports whether the config's connection is listed on the
