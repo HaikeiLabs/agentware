@@ -539,15 +539,18 @@ test("local runtime evaluator authorizes registered action and tool resource", a
   const directory = await mkdtemp(join(tmpdir(), "kei-pi-runtime-test-"));
   const configPath = join(directory, "kei.yaml");
   const socketPath = join(directory, "runtime.sock");
+  const agentId = "00000000-0000-0000-0000-000000000061";
   const authorizeRequests = new Map<string, Record<string, unknown>>();
+  let sessionRequest: Record<string, unknown> | undefined;
   const server = createServer((request, response) => {
     const chunks: Buffer[] = [];
     request.on("data", (chunk: Buffer | string) => chunks.push(Buffer.from(chunk)));
     request.on("end", () => {
       const body = JSON.parse(Buffer.concat(chunks).toString("utf8")) as Record<string, unknown>;
       if (request.method === "PUT" && request.url === "/v1/session") {
-        response.writeHead(200, { "content-type": "application/json" });
-        response.end(JSON.stringify({ schema: "kei.session/v2", session_id: "session-test" }));
+        sessionRequest = body;
+        response.writeHead(201, { "content-type": "application/json" });
+        response.end(JSON.stringify({ schema: "kei.session/v2", session_id: "session-test", agent_id: agentId }));
         return;
       }
       if (request.method === "POST" && request.url === "/v1/authorize") {
@@ -567,7 +570,7 @@ test("local runtime evaluator authorizes registered action and tool resource", a
     server.listen(socketPath);
     await listening;
 
-    const runtime = await connectLocalKeiRuntime({ identitySource: "custom", configPath, socketPath });
+    const runtime = await connectLocalKeiRuntime({ identitySource: "custom", agentId, configPath, socketPath });
     const registry = createFilesystemToolRegistry(directory);
     const policy = runtime.createPolicyEvaluator(registry);
     const unregistered = await policy.evaluate("filesystem.unregistered", {}, caller);
@@ -581,11 +584,56 @@ test("local runtime evaluator authorizes registered action and tool resource", a
       caller,
     );
     assert.equal(allowed.action, Action.ALLOW);
+    assert.equal(sessionRequest?.agent_id, agentId);
     const authorizeRequest = authorizeRequests.get("authorize");
     assert.ok(authorizeRequest);
     assert.equal(authorizeRequest.tool, FILESYSTEM_WRITE_TOOL_ID);
     assert.equal(authorizeRequest.action, "write");
     assert.equal(authorizeRequest.resource, FILESYSTEM_WRITE_TOOL_ID);
+  } finally {
+    await new Promise<void>((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
+test("local policy evaluation fails closed when the runtime selects a different session agent", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "kei-pi-runtime-test-"));
+  const configPath = join(directory, "kei.yaml");
+  const socketPath = join(directory, "runtime.sock");
+  let authorizeCalls = 0;
+  const server = createServer((request, response) => {
+    const chunks: Buffer[] = [];
+    request.on("data", (chunk: Buffer | string) => chunks.push(Buffer.from(chunk)));
+    request.on("end", () => {
+      if (request.method === "PUT" && request.url === "/v1/session") {
+        response.writeHead(201, { "content-type": "application/json" });
+        response.end(JSON.stringify({
+          schema: "kei.session/v2",
+          session_id: "wrong-agent-session",
+          agent_id: "00000000-0000-0000-0000-000000000062",
+        }));
+        return;
+      }
+      if (request.method === "POST" && request.url === "/v1/authorize") authorizeCalls++;
+      response.writeHead(200, { "content-type": "application/json" });
+      response.end(JSON.stringify({ schema: "kei.authorize-response/v1", decision: "allow" }));
+    });
+  });
+  try {
+    const agentId = "00000000-0000-0000-0000-000000000061";
+    await writeFile(configPath, "runtime_token: runtime-test-secret\n", { mode: 0o600 });
+    const listening = once(server, "listening");
+    server.listen(socketPath);
+    await listening;
+    const runtime = await connectLocalKeiRuntime({ identitySource: "custom", agentId, configPath, socketPath });
+    const policy = runtime.createPolicyEvaluator(createFilesystemToolRegistry(directory));
+    const denied = await policy.evaluate(
+      FILESYSTEM_WRITE_TOOL_ID,
+      { action: "read", path: resolve(directory, "target.txt") },
+      caller,
+    );
+    assert.equal(denied.action, Action.DENY);
+    assert.equal(authorizeCalls, 0);
   } finally {
     await new Promise<void>((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
     await rm(directory, { recursive: true, force: true });

@@ -14,7 +14,7 @@ import { parse } from "yaml";
 export interface LocalKeiRuntimeOptions {
   /** Identity namespace registered for this harness, e.g. a Kei harness kind. */
   identitySource: string;
-  /** Optional host-controlled agent selector; defaults to KEI_AGENT_ID. */
+  /** Host-selected agent for both model lookup and tool authorization; defaults to KEI_AGENT_ID. */
   agentId?: string;
   /** Optional host-controlled profile selector; defaults to KEI_MODEL_PROFILE_ID. */
   modelProfileId?: string;
@@ -64,6 +64,7 @@ export async function connectLocalKeiRuntime(
   const authorizationClient = new KeiProxySocketAuthorizationClient(
     options.identitySource,
     socketClient,
+    access.agentId,
   );
   return {
     createPolicyEvaluator(registry) {
