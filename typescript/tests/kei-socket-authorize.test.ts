@@ -22,6 +22,7 @@ describe("KeiProxySocketAuthorizeClient", () => {
   let socketPath: string;
   let client: KeiProxySocketAuthorizeClient;
   let sessions = 0;
+  const sessionBodies: Record<string, unknown>[] = [];
   let authorizations = 0;
   let failStatus = 0;
   let malformed = false;
@@ -40,7 +41,7 @@ describe("KeiProxySocketAuthorizeClient", () => {
   beforeEach(async () => {
     dir = mkdtempSync(join(tmpdir(), "kei-socket-test-"));
     socketPath = join(dir, "runtime.sock");
-    sessions = 0; authorizations = 0; failStatus = 0; malformed = false; unauthorized = false; decision = "permit"; credentialReleaseDecision = undefined; credentialReleaseResponse = undefined; credentialReleaseBody = null; authorizeBody = null; sessionMissingOnce = false; stall = false; onAuthorize = undefined; registrations = []; modelRequests = [];
+    sessions = 0; sessionBodies.length = 0; authorizations = 0; failStatus = 0; malformed = false; unauthorized = false; decision = "permit"; credentialReleaseDecision = undefined; credentialReleaseResponse = undefined; credentialReleaseBody = null; authorizeBody = null; sessionMissingOnce = false; stall = false; onAuthorize = undefined; registrations = []; modelRequests = [];
     server = createServer((req, res) => {
       if (unauthorized || req.headers.authorization !== `Bearer ${token}`) { res.writeHead(401).end(); return; }
       const chunks: Buffer[] = [];
@@ -60,9 +61,10 @@ describe("KeiProxySocketAuthorizeClient", () => {
         }
         if (req.url === "/v1/session") {
           sessions++;
+          sessionBodies.push(body);
           expect(req.method).toBe("PUT");
           expect(body).toMatchObject({ schema: "kei.session/v2", source: "teams", external_id: expect.any(String) });
-          res.writeHead(201, { "Content-Type": "application/json" }).end(JSON.stringify({ schema: "kei.session/v2", session_id: `s${sessions}` }));
+          res.writeHead(201, { "Content-Type": "application/json" }).end(JSON.stringify({ schema: "kei.session/v2", session_id: `s${sessions}`, agent_id: body.agent_id ?? "agent-default" }));
           return;
         }
         if (req.url === "/v1/tools:register") {
@@ -119,6 +121,15 @@ describe("KeiProxySocketAuthorizeClient", () => {
     onAuthorize = (req) => expect(req.headers["x-kei-session"]).toBe(session.sessionId);
     expect((await client.authorize(session, request)).decision).toBe("permit");
     expect(sessions).toBe(1);
+  });
+
+  test("pins a host-selected agent to a separate named authorization session", async () => {
+    const agentId = "agent-selected";
+    const session = await client.openSession({ source: "teams", externalId: "aad-id", agentId });
+    expect(session.agentId).toBe(agentId);
+    expect(sessionBodies[0]).toMatchObject({ source: "teams", external_id: "aad-id", agent_id: agentId });
+    expect((await client.openSession({ source: "teams", externalId: "aad-id", agentId: "agent-other" })).sessionId).not.toBe(session.sessionId);
+    expect(sessions).toBe(2);
   });
 
   test("serializes the optional binding version", async () => {

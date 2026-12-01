@@ -27,12 +27,18 @@ send the caller context that belongs to the invocation:
 - `framework` identifies the harness/framework making the call.
 - The runtime token establishes the workspace and installation scope. Do not
   treat caller-supplied workspace or installation values as authority.
-- Do not send `agent_id` to `authorize`. Agent identity is discovered from the
-  runtime identity event when the harness needs it; it is not an authorization
-  request field.
+- Do not send `agent_id` to `authorize`. Agent identity is not an
+  authorization request field. For a named socket session, a host/operator may
+  optionally select an agent assigned to the runtime installation at session
+  creation; the runtime validates the assignment and pins that identity to the
+  session. If omitted, the runtime default agent is used. The caller cannot
+  change it per tool call. The one-shot CLI path continues to use its
+  runtime-discovered default agent.
 
 A missing caller identity or authenticated runtime context must fail closed.
-Do not infer identity from prompt text or an agent-supplied environment value.
+Do not infer identity from prompt text, model arguments, or an untrusted
+agent-supplied environment value; any explicit selector must come from host
+configuration and be checked by the runtime.
 
 ## Authorize every protected tool call
 

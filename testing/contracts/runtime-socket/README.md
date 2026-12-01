@@ -29,6 +29,12 @@ down is a refusal, never a silent fall back to the subprocess.
 
 ## Running `client-cases.json`
 
+These shared fixtures cover the default-agent session contract. The TypeScript
+socket client additionally exposes a host-controlled `agentId` selector for a
+named session; the daemon validates the assignment and pins that session. This
+TS extension is exercised by its package and Pi-runtime tests, not yet by the
+cross-language shared fixtures.
+
 For each case:
 
 1. Unless `"daemon": "absent"`, start a fake daemon on a fresh Unix socket
