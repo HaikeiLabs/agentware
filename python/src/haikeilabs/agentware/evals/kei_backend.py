@@ -9,7 +9,7 @@ owner-only Unix socket, authenticated with ``KEI_RUNTIME_TOKEN``.
 2. ``GET /v1/model-config?profile_id=`` returns the endpoint, the model and,
    for an ``api_key`` profile, the provider ``credential``. The SDK client's
    ``model_config`` strips that credential on purpose, so this module reads the
-   route itself, exactly as the Playground harness does, and keeps the
+   route itself, the same route a deployed harness reads its model from, and keeps the
    credential in memory only: it is never logged, printed or put in a repr.
 """
 

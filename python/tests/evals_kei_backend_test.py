@@ -179,7 +179,7 @@ class TestKeiProfileSchema:
 
     def test_wire_and_agent_id(self, tmp_path: Path) -> None:
         profile = resolve_profile(
-            _kei(tmp_path, f"kei_model_profile: sparks, kei_wire: vllm, kei_agent_id: {AGENT_ID}"),
+            _kei(tmp_path, f"kei_model_profile: glm-5.3-flash, kei_wire: vllm, kei_agent_id: {AGENT_ID}"),
             "p",
         )
         assert profile.backend is ModelBackend.VLLM
@@ -269,7 +269,7 @@ class TestResolveEndpoint:
     def test_unknown_display_name_lists_the_assigned_ones(
         self, tmp_path: Path, kei_env: dict[str, str]
     ) -> None:
-        profile = resolve_profile(_kei(tmp_path, "kei_model_profile: sparks"), "p")
+        profile = resolve_profile(_kei(tmp_path, "kei_model_profile: glm-5.3-flash"), "p")
         with pytest.raises(ProfileError, match="not assigned") as exc:
             resolve_endpoint(profile, kei_env)
         assert "gemini-flash" in str(exc.value)
