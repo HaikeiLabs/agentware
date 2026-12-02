@@ -89,6 +89,12 @@ from .mcproute import (
     ToolResult,
     UpstreamError,
 )
+from .model_credential import (
+    ModelCredentialError,
+    ModelSecretRef,
+    parse_model_secret_ref,
+    resolve_model_credential,
+)
 from .policy_bundle import (
     RUNTIME_CONTROL_PLANE_URL_ENV,
     RUNTIME_TOKEN_ENV,
@@ -174,6 +180,10 @@ from .tool_sync import (
 )
 
 __all__ = [
+    "ModelCredentialError",
+    "ModelSecretRef",
+    "parse_model_secret_ref",
+    "resolve_model_credential",
     "AFFIRMATIVE_DECISIONS",
     "AuthorizationClient",
     "AuthorizationResponse",
