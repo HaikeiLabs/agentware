@@ -11,7 +11,7 @@ Agentware has one helper for that read, in each language:
 | Language | Call | SDK (default credential chain) |
 |---|---|---|
 | Python | `resolve_model_credential(secret_ref, *, timeout=10.0) -> str` (`haikeilabs.agentware.kei`) | `boto3`; `azure-identity` + `azure-keyvault-secrets`; `google-cloud-secret-manager`. Install the extra you need: `haikeilabs-agentware[aws]`, `[azure]` or `[gcp]`. |
-| Go | `modelcredential.ResolveModelCredential(ctx, secretRef) (string, error)` (`github.com/haikeilabs/agentware/go/kei/modelcredential`) | `aws-sdk-go-v2`; `azsecrets` + `azidentity`; `cloud.google.com/go/secretmanager` |
+| Go | `modelcredential.ResolveModelCredential(ctx, secretRef) (string, error)`. It is its own module, `go get github.com/haikeilabs/agentware/go/kei/modelcredential`, so the core module carries no cloud SDK. | `aws-sdk-go-v2`; `azsecrets` + `azidentity`; `cloud.google.com/go/secretmanager` |
 | TypeScript | `resolveModelCredential(secretRef, { timeoutMs? }): Promise<string>` | `@aws-sdk/client-secrets-manager`; `@azure/keyvault-secrets` + `@azure/identity`; `@google-cloud/secret-manager`. Each is an optional peer dependency: install the one you need. |
 
 ```python

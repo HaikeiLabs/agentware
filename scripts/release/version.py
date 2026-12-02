@@ -79,11 +79,17 @@ def to_pep440(value: str) -> str:
 
 
 def release_tags(value: str) -> dict[str, str]:
-    """The tags one release creates: the trigger, the Go module, and PyPI's."""
+    """The tags one release creates: the trigger, the Go modules, and PyPI's.
+
+    go/kei/modelcredential is a nested Go module (it carries the cloud SDKs, so
+    the core module does not); Go resolves a nested module's versions from tags
+    prefixed with its directory.
+    """
     parse(value)
     return {
         "release": f"{RELEASE_TAG_PREFIX}{value}",
         "go": f"go/v{value}",
+        "go_modelcredential": f"go/kei/modelcredential/v{value}",
         "python": f"agentware-py-v{to_pep440(value)}",
     }
 
