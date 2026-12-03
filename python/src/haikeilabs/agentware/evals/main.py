@@ -137,7 +137,8 @@ def run_suites(args: argparse.Namespace) -> int:
 
     runner = EvalRunner(
         base_url=endpoint.base_url,
-        api_key=endpoint.api_key,
+        # Read per client: a key read by reference is read again when due.
+        api_key_provider=lambda: endpoint.api_key,
         max_turns=args.max_turns,
         backend=profile.backend,
         timeout=args.timeout,
@@ -148,8 +149,18 @@ def run_suites(args: argparse.Namespace) -> int:
         top_p=profile.top_p,
         top_k=profile.top_k,
     )
+    if endpoint.credential_source == "reference" and endpoint.credential:
+        print(f"model credential: read by reference ({endpoint.credential.backend})")
+    elif endpoint.credential_source == "listing":
+        print(
+            "model credential: from the GET /v1/model-config listing "
+            "(this kei-proxy does not return secret_ref yet; deprecated)"
+        )
     try:
         runner.preflight(endpoint.model)
+    except ProfileError as exc:
+        # The key could not be read again: stop, never reuse an old key.
+        return _blocked(str(exc))
     except EndpointUnavailableError:
         # The exception text carries the private base URL; report its source.
         return _blocked(
@@ -169,10 +180,17 @@ def run_suites(args: argparse.Namespace) -> int:
         f"temperature={profile.temperature:g}{nucleus}, seed={seed}, thinking={thinking} ==="
     )
     on_result = transcript_writer(Path(args.transcripts), endpoint.secrets) if args.transcripts else None
-    results = [
-        run_suite(runner, suite, endpoint.model, suite_tool_executor, jobs=jobs, on_result=on_result)
-        for suite in suites
-    ]
+    try:
+        results = [
+            run_suite(
+                runner, suite, endpoint.model, suite_tool_executor, jobs=jobs, on_result=on_result
+            )
+            for suite in suites
+        ]
+    except ProfileError as exc:
+        # The key could not be read again mid-run: the run stops and is
+        # reported blocked, not scored.
+        return _blocked(str(exc))
 
     benchmark = build_benchmark(
         results,

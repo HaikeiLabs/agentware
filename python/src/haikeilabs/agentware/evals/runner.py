@@ -333,9 +333,12 @@ class EvalRunner:
         top_k: int | None = None,
         client_factory: Callable[[str], BaseModelClient] | None = None,
         api_key: str | None = None,
+        api_key_provider: Callable[[], str] | None = None,
     ):
         self.base_url = base_url
         self._api_key = api_key
+        # Read for every new client, so a Kei key is read again when due.
+        self._api_key_provider = api_key_provider
         self.max_turns = max_turns
         self.backend = backend
         self.timeout = timeout
@@ -351,8 +354,9 @@ class EvalRunner:
     def _client(self, model: str) -> BaseModelClient:
         if self.client_factory is not None:
             return self.client_factory(model)
+        key = self._api_key_provider() if self._api_key_provider else self._api_key
         return create_model_client(
-            self.backend, model, self.base_url, api_key=self._api_key or None, timeout=self.timeout
+            self.backend, model, self.base_url, api_key=key or None, timeout=self.timeout
         )
 
     def run_case(
