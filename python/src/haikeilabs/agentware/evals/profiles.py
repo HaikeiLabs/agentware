@@ -13,9 +13,13 @@ import os
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from haikeilabs.agentware.evals.models import ModelBackend
+
+if TYPE_CHECKING:
+    # Imported lazily at run time so native profiles load without httpx.
+    from haikeilabs.agentware.evals.kei_backend import KeiModelCredential
 
 KEI_BACKEND = "kei"
 KEI_WIRES = (ModelBackend.OPENAI, ModelBackend.VLLM, ModelBackend.LLAMACPP)
@@ -80,12 +84,34 @@ class ResolvedEndpoint:
     model: str
     source: str
     """How to name the endpoint in messages: ``$VAR`` or the Kei profile, never the URL."""
-    api_key: str = field(default="", repr=False)
+    credential: "KeiModelCredential | None" = field(default=None, repr=False)
+    """A Kei profile's model key; ``None`` for a native profile (no key)."""
+
+    @property
+    def api_key(self) -> str:
+        """The key to send now ('' if none). A key read by reference is read
+        again after 15 minutes; a failed read raises ``ProfileError``."""
+        if self.credential is None:
+            return ""
+        from haikeilabs.agentware.evals.kei_backend import KeiModelError
+
+        try:
+            return self.credential.current()
+        except KeiModelError as exc:
+            raise ProfileError(f"{self.source}: {exc}") from None
+
+    @property
+    def credential_source(self) -> str:
+        """``reference``, ``listing`` (deprecated), or '' (no key)."""
+        return self.credential.source if self.credential else ""
 
     @property
     def secrets(self) -> tuple[str, ...]:
         """Values to scrub from every report, transcript and message."""
-        return tuple(v for v in (self.base_url, self.api_key) if v)
+        extra: list[str] = []
+        if self.credential:
+            extra = [*sorted(self.credential.seen), self.credential.secret_ref]
+        return tuple(v for v in (self.base_url, *extra) if v)
 
 
 def resolve_endpoint(
@@ -115,7 +141,7 @@ def resolve_endpoint(
         base_url=config.endpoint,
         model=config.model,
         source=f"Kei model profile {profile.kei_model_profile!r}",
-        api_key=config.credential,
+        credential=config.credential,
     )
 
 
