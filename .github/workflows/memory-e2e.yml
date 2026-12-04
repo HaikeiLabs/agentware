@@ -43,6 +43,9 @@ jobs:
       - name: Go core tests (memory, ontology, page, mcp)
         run: |
           cd go
+          # The full graph: internal/modulecheck lists the consumer's modules
+          # with GOPROXY=off, so every go.mod in the graph must be cached.
+          go mod download
           go vet ./...
           go test ./...
 
