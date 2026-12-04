@@ -151,7 +151,9 @@ func TestServerBackend_Complete_WireFormat(t *testing.T) {
 		t.Fatalf("request body is not JSON: %v\nbody: %s", err, captured)
 	}
 
-	assertExactKeys(t, "top-level payload", payload, []string{"model", "messages", "temperature", "max_tokens", "stop"})
+	// The request sets no MaxTokens, so max_tokens must be absent (vLLM
+	// rejects max_tokens: 0).
+	assertExactKeys(t, "top-level payload", payload, []string{"model", "messages", "temperature", "stop"})
 
 	rawMessages, ok := payload["messages"].([]any)
 	if !ok {
@@ -237,6 +239,72 @@ func TestServerBackend_Complete_WireFormat(t *testing.T) {
 	}
 	if fn1["arguments"] != "{}" {
 		t.Errorf("tool call 1: expected arguments '{}' for nil Args, got %v", fn1["arguments"])
+	}
+}
+
+// TestServerBackend_Complete_MaxTokensOmittedWhenUnset pins the max_tokens
+// wire behavior: when no limit is configured the request body must not carry
+// a max_tokens key at all (vLLM rejects max_tokens: 0 with HTTP 400), while
+// an explicit limit is sent as-is.
+func TestServerBackend_Complete_MaxTokensOmittedWhenUnset(t *testing.T) {
+	cases := []struct {
+		name          string
+		maxTokens     int
+		wantKey       bool
+		wantMaxTokens float64
+	}{
+		{name: "unset", maxTokens: 0, wantKey: false},
+		{name: "set", maxTokens: 256, wantKey: true, wantMaxTokens: 256},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var captured []byte
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				body, err := io.ReadAll(r.Body)
+				if err != nil {
+					t.Errorf("failed to read request body: %v", err)
+					return
+				}
+				captured = body
+				w.Header().Set("Content-Type", "application/json")
+				// #nosec G104
+				_, _ = w.Write([]byte(`{"choices":[{"message":{"role":"assistant","content":"ok"},"finish_reason":"stop"}]}`))
+			}))
+			t.Cleanup(srv.Close)
+
+			backend := NewServerBackend(ServerConfig{
+				BaseURL: srv.URL,
+				Model:   "test-model",
+				Timeout: 5 * time.Second,
+			})
+
+			_, err := backend.Complete(context.Background(), &Request{
+				Messages:  []Message{{Role: RoleUser, Content: "hello"}},
+				MaxTokens: tc.maxTokens,
+			})
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+
+			var payload map[string]any
+			if err := json.Unmarshal(captured, &payload); err != nil {
+				t.Fatalf("request body is not JSON: %v\nbody: %s", err, captured)
+			}
+
+			raw, ok := payload["max_tokens"]
+			if tc.wantKey {
+				if !ok {
+					t.Fatalf("expected max_tokens in payload, got keys %v", payload)
+				}
+				got, isNum := raw.(float64)
+				if !isNum || got != tc.wantMaxTokens {
+					t.Errorf("expected max_tokens %v, got %v (%T)", tc.wantMaxTokens, raw, raw)
+				}
+			} else if ok {
+				t.Errorf("expected no max_tokens key in payload, got max_tokens=%v", raw)
+			}
+		})
 	}
 }
 
