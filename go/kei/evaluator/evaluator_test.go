@@ -26,6 +26,16 @@ import (
 // module zip.
 const fixtureDir = "../../../fixtures/kei"
 
+// caseTimeout is the per-case client budget. The parity fixture's timeout_ms
+// (2s) is the product-shaped budget Python and TypeScript bind their cases
+// to; binding this test's process spawns to it made the suite load-sensitive:
+// on a busy machine (parallel test packages, CPU stress) one /bin/sh spawn
+// can take longer than 2s, which denied answering cases with proxy_timeout.
+// Every case here either answers quickly or hangs far past any budget (the
+// hang case's fake sleeps 30s), so one generous deadline — the client's own
+// DefaultTimeout — keeps both paths deterministic.
+const caseTimeout = 10 * time.Second
+
 type authorizeCase struct {
 	ID          string `json:"id"`
 	DerivedFrom string `json:"derived_from"`
@@ -253,7 +263,7 @@ func runCase(t *testing.T, table casesTable, policy seededPolicy, c authorizeCas
 	client := &CLIClient{
 		Executable:     installFake(t, c, dir),
 		ExpectedSHA256: expectedSHA256(t, c),
-		Timeout:        time.Duration(table.TimeoutMS) * time.Millisecond,
+		Timeout:        caseTimeout,
 		Env:            buildEnv(table, c),
 		ExtraEnv:       extraEnv,
 	}
@@ -456,7 +466,7 @@ func TestBareNameIsResolvedAgainstParentPath(t *testing.T) {
 	installFake(t, c, dir)
 	client := &CLIClient{
 		Executable: "kei-proxy",
-		Timeout:    time.Duration(table.TimeoutMS) * time.Millisecond,
+		Timeout:    caseTimeout,
 		Env:        map[string]string{"PATH": "/nonexistent:" + dir, "KEI_RUNTIME_TOKEN": table.Canaries["runtime_token"]},
 	}
 	got := quietEvaluator(client).Evaluate(c.Input.Tool, c.Input.Args, buildCaller(table, policy, c))
@@ -477,7 +487,7 @@ func TestPinThatStopsMatchingDeniesTheNextCall(t *testing.T) {
 	client := &CLIClient{
 		Executable:     fake,
 		ExpectedSHA256: expectedSHA256(t, c),
-		Timeout:        time.Duration(table.TimeoutMS) * time.Millisecond,
+		Timeout:        caseTimeout,
 		Env:            buildEnv(table, c),
 	}
 	eval := quietEvaluator(client)
