@@ -90,6 +90,41 @@ func TestRunWithoutToolCallSendsNoToolArguments(t *testing.T) {
 	}
 }
 
+// Without tool arguments the daemon decides a harness-executed tool from the
+// connector target, so authorize names exactly what the release names. With
+// tool arguments it derives the connector from the registered plan and refuses
+// a connector on authorize.
+func TestAuthorizeNamesTheReleasedConnector(t *testing.T) {
+	for _, tc := range []struct {
+		name          string
+		installed     string
+		opts          []RunOption
+		wantConnector string
+		wantCap       string
+	}{
+		{"tool without arguments", "conn-github-0001", []RunOption{WithToolCall("github.get_issue", nil, nil)}, "conn-github-0001", "github.issues.get"},
+		{"no tool call", "", nil, "github", "github.issues.get"},
+		{"tool with arguments", "conn-github-0001", []RunOption{WithToolCall("github.get_issue", shapeToolArgs, nil)}, "", ""},
+		{"tool with empty arguments", "conn-github-0001", []RunOption{WithToolCall("github.get_issue", map[string]any{}, nil)}, "", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fc, _, cfg := allowFlow(t)
+			cfg.InstalledConnectorID = tc.installed
+			if err := getIssue(context.Background(), NewRunner(fc, "user-1", cfg), tc.opts...); err != nil {
+				t.Fatalf("Run: %v", err)
+			}
+			ar, rr := fc.authorizeReqs[0], fc.releaseReqs[0]
+			if ar.ConnectorID != tc.wantConnector || ar.Capability != tc.wantCap {
+				t.Errorf("authorize connector/capability = %q/%q, want %q/%q", ar.ConnectorID, ar.Capability, tc.wantConnector, tc.wantCap)
+			}
+			if tc.wantConnector != "" && (ar.ConnectorID != rr.ConnectorID || ar.Capability != rr.Capability || ar.Resource != rr.Resource) {
+				t.Errorf("authorize target %q/%q/%q differs from release %q/%q/%q",
+					ar.ConnectorID, ar.Capability, ar.Resource, rr.ConnectorID, rr.Capability, rr.Resource)
+			}
+		})
+	}
+}
+
 // wireDaemon is a Unix-socket daemon behind the real runtimesocket.Client: it
 // records the JSON body of every authorize and release.
 type wireDaemon struct {
@@ -169,5 +204,26 @@ func TestWireBodiesCarryBareOperationIDAndToolArguments(t *testing.T) {
 	raw, _ := json.Marshal(d.bodies)
 	if strings.Contains(string(raw), "connector:") {
 		t.Errorf("a request body carries a connector: prefix: %s", raw)
+	}
+}
+
+func TestWireAuthorizeCarriesTheConnectorWithoutToolArguments(t *testing.T) {
+	d, path := startWireDaemon(t)
+	client := &runtimesocket.AuthorizationClient{Source: "test", Socket: &runtimesocket.Client{
+		SocketPath: path, Env: map[string]string{"KEI_RUNTIME_TOKEN": "kh_test"},
+	}}
+	cfg := testConfig("http://github.test")
+	cfg.InstalledConnectorID = "conn-github-0001"
+	if err := getIssue(context.Background(), NewRunner(client, "user-1", cfg), WithToolCall("github.get_issue", nil, nil)); err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	authorize, release := d.bodies["/v1/authorize"], d.bodies["/v1/credentials:release"]
+	want := map[string]any{"connector_id": "conn-github-0001", "capability": "github.issues.get"}
+	for name, body := range map[string]map[string]any{"authorize": authorize, "release": release} {
+		if !reflect.DeepEqual(body["connector"], want) || body["resource"] != "repos/octo/repo" || body["tool"] != "github.get_issue" {
+			t.Errorf("%s body = %v", name, body)
+		}
 	}
 }

@@ -300,6 +300,20 @@ func Run[Req, Resp proto.Message](ctx context.Context, r *Runner, caller middlew
 	// The release capability is the bare operation id: the runtime's
 	// capability pattern (^[a-z0-9_]+(\.[a-z0-9_]+)*$) rejects ':'.
 	capability := op.ID
+	connectorID := r.cfg.InstalledConnectorID
+	if connectorID == "" {
+		connectorID = r.cfg.ConnectorID
+	}
+	if r.cfg.DeriveConnector {
+		connectorID, capability = "", ""
+	}
+	// Authorize names the connector the release asks for, so a permit for that
+	// connector can match. Not with tool arguments: kei-proxy then derives the
+	// connector from the registered plan and refuses one in the request.
+	authzConnector, authzCapability := connectorID, capability
+	if rc.toolArgs != nil {
+		authzConnector, authzCapability = "", ""
+	}
 	authz, err := r.client.Authorize(ctx, evaluator.AuthorizeRequest{
 		UserID:          r.userID,
 		InvokingSubject: r.userID,
@@ -308,6 +322,8 @@ func Run[Req, Resp proto.Message](ctx context.Context, r *Runner, caller middlew
 		ParentSpan:      caller.ParentSpan,
 		DelegationDepth: caller.DelegationDepth,
 		BindingVersion:  r.cfg.BindingVersion,
+		ConnectorID:     authzConnector,
+		Capability:      authzCapability,
 		ToolArgs:        rc.toolArgs,
 		ToolContext:     rc.toolContext,
 	})
@@ -321,13 +337,6 @@ func Run[Req, Resp proto.Message](ctx context.Context, r *Runner, caller middlew
 		return zero, err
 	}
 
-	connectorID := r.cfg.InstalledConnectorID
-	if connectorID == "" {
-		connectorID = r.cfg.ConnectorID
-	}
-	if r.cfg.DeriveConnector {
-		connectorID, capability = "", ""
-	}
 	rel, err := r.client.ReleaseCredential(ctx, r.userID, runtimesocket.ReleaseRequest{
 		Tool:            rc.tool,
 		ConnectorID:     connectorID,

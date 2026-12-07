@@ -187,6 +187,25 @@ describe("KeiProxySocketAuthorizeClient", () => {
     expect(authorizeBody.tool_context).toEqual({});
   });
 
+  test("authorize sends an exact connector target", async () => {
+    const session = await client.openSession({ source: "teams", externalId: "aad-id" });
+    await client.authorize(session, {
+      tool: "github.get_issue", resource: "repos/o/r", connectorId: "conn-1", capability: "github.issues.get",
+    });
+    expect(authorizeBody.connector).toEqual({ connector_id: "conn-1", capability: "github.issues.get" });
+    expect(authorizeBody.resource).toBe("repos/o/r");
+  });
+
+  test.each([
+    { connectorId: "conn-1", resource: "repos/o/r" },
+    { capability: "github.issues.get", resource: "repos/o/r" },
+    { connectorId: "conn-1", capability: "github.issues.get" },
+  ])("authorize refuses an incomplete connector target %j", async (target) => {
+    const session = await client.openSession({ source: "teams", externalId: "aad-id" });
+    await expect(client.authorize(session, { tool: "github.get_issue", ...target })).rejects.toBeInstanceOf(TypeError);
+    expect(authorizations).toBe(0);
+  });
+
   test("releaseCredential sends correct request body", async () => {
     const session = await client.openSession({ source: "teams", externalId: "aad-id" });
     await client.releaseCredential(session, {

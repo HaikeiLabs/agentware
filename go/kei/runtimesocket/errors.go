@@ -19,6 +19,10 @@ var (
 	// ErrInvalidSession is a Session with an empty source, external id or
 	// session id. It is a caller error, returned before any request.
 	ErrInvalidSession = errors.New("socket calls need an explicit named session")
+	// ErrInvalidAuthorize is an authorize request that names only one of
+	// ConnectorID and Capability, or names both without a Resource. It is a
+	// caller error, returned before any request.
+	ErrInvalidAuthorize = errors.New("an authorize connector target needs connector_id, capability and resource")
 	// ErrInvalidRelease is a credential release that names only one of
 	// ConnectorID and Capability, or names neither without the bound Tool
 	// and its ToolArgs. It is a caller error, returned before any request.

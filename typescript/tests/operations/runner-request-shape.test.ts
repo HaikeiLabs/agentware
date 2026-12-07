@@ -115,6 +115,38 @@ describe("OperationRunner request shape", () => {
     expect(client.releaseCredential.mock.calls[0][1]).toHaveProperty("capability", "github.issues.get");
   });
 
+  it.each([undefined, "github.get_issue"])(
+    "names the released connector on authorize without tool arguments (tool %s)",
+    async (tool) => {
+      // Without tool arguments the daemon decides a harness-executed tool from
+      // the connector target, so authorize names exactly what the release names.
+      const p = await provider({ number: 2, title: "issue" });
+      const client = fakeClient();
+      const session = { source: "test", externalId: "user", sessionId: "s" };
+      await new OperationRunner(client, session, connectorsFor(p.url)).run(caller, OP_GET_ISSUE, issueRequest, { tool });
+      const target = {
+        connectorId: "installed-github",
+        capability: "github.issues.get",
+        resource: "repos/acme/repo",
+      };
+      expect(client.authorize.mock.calls[0][1]).toMatchObject(target);
+      expect(client.releaseCredential.mock.calls[0][1]).toMatchObject(target);
+    },
+  );
+
+  it.each([{}, toolArgs])("names no connector on authorize with tool arguments %j", async (args) => {
+    // Any tool_args, even empty, select the plan path, which refuses a connector.
+    const p = await provider({ number: 2, title: "issue" });
+    const client = fakeClient();
+    const session = { source: "test", externalId: "user", sessionId: "s" };
+    await new OperationRunner(client, session, connectorsFor(p.url)).run(caller, OP_GET_ISSUE, issueRequest, {
+      tool: "github.get_issue",
+      toolArgs: args,
+    });
+    expect(client.authorize.mock.calls[0][1]).not.toHaveProperty("connectorId");
+    expect(client.authorize.mock.calls[0][1]).not.toHaveProperty("capability");
+  });
+
   it("puts the bare operation id and tool arguments on the wire", async () => {
     // A Unix-socket daemon behind the real socket client records the bodies.
     const dir = mkdtempSync("/tmp/aw-op-");
