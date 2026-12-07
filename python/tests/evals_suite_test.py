@@ -927,9 +927,12 @@ class TestProfiles:
         assert (qwen.temperature, qwen.top_p, qwen.top_k, qwen.seed) == (0.6, 0.95, 20, 42)
         assert all(
             (profiles[n].temperature, profiles[n].seed) == (0.0, 42)
-            for n in KEI_CI_PROFILES
-            if n != "kei-qwen3.8-27b"
+            for n in ("kei-bedrock-qwen3-coder", "kei-glm-5.3-flash")
         )
+        # Gemini's OpenAI-compatible endpoint rejects a `seed` field (HTTP 400
+        # INVALID_ARGUMENT, "Unknown name \"seed\""), so its profile has none.
+        gemini = profiles["kei-gemini-flash"]
+        assert (gemini.temperature, gemini.seed) == (0.0, None)
 
     def test_canonical_profiles_carry_no_endpoints(self) -> None:
         text = CANONICAL_PROFILES.read_text()
