@@ -121,6 +121,7 @@ async def connector_config(
             kind=cast(Any, kind),
             base_url=base_url,
             header_name=spec.header_name,
+            engine=spec.engine,
             operations={
                 op_id: dataclasses.replace(
                     binding, binding_version=version or binding.binding_version

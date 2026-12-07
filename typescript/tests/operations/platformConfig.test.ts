@@ -27,9 +27,15 @@ const toolArgs = { owner: "acme", repository: "repo", issue_number: 2 };
 const session = { source: "test", externalId: "user", sessionId: "s" };
 const caller = { trusted: false, parent_span: "p", delegation_depth: 1 };
 const secret = "credential-DO-NOT-LEAK";
-const request = create(GetIssueRequestSchema, { owner: "acme", repository: "repo", issueNumber: 2n });
+const request = create(GetIssueRequestSchema, {
+  owner: "acme",
+  repository: "repo",
+  issueNumber: 2n,
+});
 
-function agentConfig(edit?: (c: KeiProxyAgentConnector) => void): KeiProxyAgentConfig {
+function agentConfig(
+  edit?: (c: KeiProxyAgentConnector) => void,
+): KeiProxyAgentConfig {
   const connector: KeiProxyAgentConnector = {
     connector_id: "c-1",
     name: "acme-github",
@@ -42,7 +48,9 @@ function agentConfig(edit?: (c: KeiProxyAgentConnector) => void): KeiProxyAgentC
   return { schema: "kei.agent-config/v1", connectors: [connector] };
 }
 
-function source(result: KeiProxyAgentConfig | Error = agentConfig()): AgentConfigSource {
+function source(
+  result: KeiProxyAgentConfig | Error = agentConfig(),
+): AgentConfigSource {
   return {
     agentConfig: async () => {
       if (result instanceof Error) throw result;
@@ -54,7 +62,10 @@ function source(result: KeiProxyAgentConfig | Error = agentConfig()): AgentConfi
 function bindings(): ToolBindings {
   return {
     [TOOL]: {
-      [OP_GET_ISSUE.id]: { requestSchema: GetIssueRequestSchema, queries: (c) => new GithubQueries(c) },
+      [OP_GET_ISSUE.id]: {
+        requestSchema: GetIssueRequestSchema,
+        queries: (c) => new GithubQueries(c),
+      },
     },
   };
 }
@@ -75,12 +86,17 @@ describe("connectorConfig", () => {
     expect(entry.kind).toBe("http_bearer");
     expect(entry.headerName).toBeUndefined();
     expect(entry.baseURL).toBe("https://ghe.example");
-    expect(entry.operations[OP_GET_ISSUE.id].requestSchema).toBe(GetIssueRequestSchema);
+    expect(entry.operations[OP_GET_ISSUE.id].requestSchema).toBe(
+      GetIssueRequestSchema,
+    );
     expect(entry.operations[OP_GET_ISSUE.id].bindingVersion).toBe("v3");
   });
 
   it("falls back to the contract connector's base URL", async () => {
-    const config = await connectorConfig(source(agentConfig((c) => delete c.base_url)), bindings());
+    const config = await connectorConfig(
+      source(agentConfig((c) => delete c.base_url)),
+      bindings(),
+    );
     expect(config[TOOL].baseURL).toBe("https://api.github.com");
   });
 
@@ -90,13 +106,20 @@ describe("connectorConfig", () => {
     ["the tool is not bound", (c) => (c.tools = [])],
     ["another tool is bound", (c) => (c.tools[0].tool = "other.tool")],
   ])("leaves out a tool when %s", async (_name, edit) => {
-    expect(await connectorConfig(source(agentConfig(edit)), bindings())).toEqual({});
+    expect(
+      await connectorConfig(source(agentConfig(edit)), bindings()),
+    ).toEqual({});
   });
 
   it("rejects bindings that span contract connectors", async () => {
     const mixed = bindings();
-    mixed[TOOL]["slack.chat.post"] = { requestSchema: ListPullsRequestSchema, queries: (c) => new GithubQueries(c) };
-    await expect(connectorConfig(source(), mixed)).rejects.toBeInstanceOf(TypeError);
+    mixed[TOOL]["slack.chat.post"] = {
+      requestSchema: ListPullsRequestSchema,
+      queries: (c) => new GithubQueries(c),
+    };
+    await expect(connectorConfig(source(), mixed)).rejects.toBeInstanceOf(
+      TypeError,
+    );
   });
 
   it.each([
@@ -104,26 +127,44 @@ describe("connectorConfig", () => {
     new KeiProxySocketError("proxy_error", "404"),
     new KeiProxySocketError("proxy_unavailable", "down"),
     new KeiProxySocketError("malformed_response", "bad"),
-  ])("fails closed when the agent config is unavailable (%s)", async (error) => {
-    const rejected = await connectorConfig(source(error), bindings()).catch((e) => e);
-    expect(rejected).toBeInstanceOf(ConnectorsUnavailable);
-    expect((rejected as ConnectorsUnavailable).reasonCode).toBe("connectors_unavailable");
-    expect((rejected as ConnectorsUnavailable).reasonClass).toBe(error.reasonClass);
-    expect((rejected as ConnectorsUnavailable).code).toBe(error.code);
-  });
+  ])(
+    "fails closed when the agent config is unavailable (%s)",
+    async (error) => {
+      const rejected = await connectorConfig(source(error), bindings()).catch(
+        (e) => e,
+      );
+      expect(rejected).toBeInstanceOf(ConnectorsUnavailable);
+      expect((rejected as ConnectorsUnavailable).reasonCode).toBe(
+        "connectors_unavailable",
+      );
+      expect((rejected as ConnectorsUnavailable).reasonClass).toBe(
+        error.reasonClass,
+      );
+      expect((rejected as ConnectorsUnavailable).code).toBe(error.code);
+    },
+  );
 
   it("fails closed on a malformed agent config", async () => {
-    const malformed = { schema: "kei.agent-config/v1" } as unknown as KeiProxyAgentConfig;
-    await expect(connectorConfig(source(malformed), bindings())).rejects.toBeInstanceOf(ConnectorsUnavailable);
+    const malformed = {
+      schema: "kei.agent-config/v1",
+    } as unknown as KeiProxyAgentConfig;
+    await expect(
+      connectorConfig(source(malformed), bindings()),
+    ).rejects.toBeInstanceOf(ConnectorsUnavailable);
   });
 });
 
 function socket() {
   return {
-    authorize: jest.fn<OperationSocketClient["authorize"]>().mockResolvedValue({ decision: "permit" }),
+    authorize: jest
+      .fn<OperationSocketClient["authorize"]>()
+      .mockResolvedValue({ decision: "permit" }),
     releaseCredential: jest
       .fn<OperationSocketClient["releaseCredential"]>()
-      .mockResolvedValue({ decision: "permit", credential: { access_token: secret } }),
+      .mockResolvedValue({
+        decision: "permit",
+        credential: { access_token: secret },
+      }),
   };
 }
 
@@ -143,27 +184,64 @@ describe("OperationRunner with a platform config", () => {
     const client = socket();
     const runner = new OperationRunner(client, session, config);
 
-    const result = await runner.run<typeof request, { title: string }>(caller, OP_GET_ISSUE, request, {
-      tool: TOOL,
-      toolArgs,
-    });
+    const result = await runner.run<typeof request, { title: string }>(
+      caller,
+      OP_GET_ISSUE,
+      request,
+      {
+        tool: TOOL,
+        toolArgs,
+      },
+    );
 
     expect(result.title).toBe("issue");
-    expect(client.authorize.mock.calls[0][1]).toHaveProperty("bindingVersion", "v3");
+    expect(client.authorize.mock.calls[0][1]).toHaveProperty(
+      "bindingVersion",
+      "v3",
+    );
     const release = client.releaseCredential.mock.calls[0][1];
     expect(release).not.toHaveProperty("connectorId");
     expect(release).not.toHaveProperty("capability");
-    expect(release).toMatchObject({ tool: TOOL, toolArgs, resource: "repos/acme/repo" });
+    expect(release).toMatchObject({
+      tool: TOOL,
+      toolArgs,
+      resource: "repos/acme/repo",
+    });
   });
 
   it("denies a tool without a connector when its arguments are missing", async () => {
     const config = await connectorConfig(source(), bindings());
     const client = socket();
     const runner = new OperationRunner(client, session, config);
-    const error = await runner.run(caller, OP_GET_ISSUE, request, { tool: TOOL }).catch((e) => e);
+    const error = await runner
+      .run(caller, OP_GET_ISSUE, request, { tool: TOOL })
+      .catch((e) => e);
     expect(error).toBeInstanceOf(OperationDenied);
     expect((error as OperationDenied).reasonCode).toBe("connector_not_named");
     expect(client.authorize).not.toHaveBeenCalled();
     expect(client.releaseCredential).not.toHaveBeenCalled();
   });
+});
+
+it("retains the Snowflake engine from the contract", async () => {
+  const { OP_RUN_QUERY, DatabaseQueries } =
+    await import("@haikeilabs/connector-contracts/kei/connectors/database/v1/ops");
+  const { RunQueryRequestSchema } =
+    await import("@haikeilabs/connector-contracts/kei/connectors/database/v1/query_pb");
+  const tool = "snowflake.query";
+  const config = agentConfig((c) => {
+    c.connection = "snowflake_key_pair";
+    c.tools = [{ tool, operations: [OP_RUN_QUERY.id] }];
+    delete c.base_url;
+  });
+  const entries = await connectorConfig(source(config), {
+    [tool]: {
+      [OP_RUN_QUERY.id]: {
+        requestSchema: RunQueryRequestSchema,
+        queries: (conn) => new DatabaseQueries(conn),
+      },
+    },
+  });
+  expect(entries[tool].kind).toBe("key_pair_jwt");
+  expect(entries[tool].engine).toBe("snowflake");
 });

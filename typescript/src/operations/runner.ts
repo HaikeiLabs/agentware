@@ -3,6 +3,7 @@ import { operation } from "@haikeilabs/connector-contracts/kei/contracts/v1/opti
 import {
   ConnectionError,
   type HTTP,
+  type SQL,
   type Op,
 } from "@haikeilabs/connector-contracts/kei/connection/index";
 import type {
@@ -32,7 +33,7 @@ export interface OperationSocketClient {
 /** Binds a generated request descriptor to its generated queries constructor. */
 export interface OperationBinding {
   requestSchema: DescMessage;
-  queries: (connection: HTTP) => object;
+  queries: (connection: HTTP & SQL) => object;
   /** Version of the installed tool binding used for authorization. */
   bindingVersion?: string;
 }
@@ -53,6 +54,7 @@ export type ConnectorConfig = Record<
     kind: ConnectionKind;
     baseURL: string;
     headerName?: string;
+    engine?: string;
     operations: Record<string, OperationBinding>;
   }
 >;
@@ -249,7 +251,7 @@ export class OperationRunner {
         !meta.connections.includes(config.connectionName)
       )
         throw new OperationDenied("invalid_connection");
-      assertSupportedConnection(config.kind);
+      assertSupportedConnection(config.kind, config.engine, op.transport);
       const resource = renderResource(
         opts.resourceTemplateOverride ?? meta.resourceTemplate,
         binding.requestSchema,
@@ -266,14 +268,18 @@ export class OperationRunner {
       // not a registered connector_binding.
       const planInputs = {
         ...(opts.toolArgs === undefined ? {} : { toolArgs: opts.toolArgs }),
-        ...(opts.toolContext === undefined ? {} : { toolContext: opts.toolContext }),
+        ...(opts.toolContext === undefined
+          ? {}
+          : { toolContext: opts.toolContext }),
       };
       let result: Record<string, unknown>;
       try {
         result = await this.client.authorize(this.session, {
           tool: opts.tool ?? "",
           resource,
-          ...(binding.bindingVersion === undefined ? {} : { bindingVersion: binding.bindingVersion }),
+          ...(binding.bindingVersion === undefined
+            ? {}
+            : { bindingVersion: binding.bindingVersion }),
           ...context,
           ...planInputs,
         });
@@ -299,15 +305,16 @@ export class OperationRunner {
       const token = (credential as Record<string, unknown>).access_token;
       if (typeof token !== "string" || !token)
         throw new OperationDenied("credential_release_failed");
-      decision = "allow";
-      outcome = "error";
       const conn = buildConnection(
         config.kind,
         config.baseURL,
         token,
         config.headerName,
+        config.engine,
       );
-      const queries = binding.queries(conn) as Record<string, unknown>;
+      decision = "allow";
+      outcome = "error";
+      const queries = binding.queries(conn as HTTP & SQL) as Record<string, unknown>;
       const name = meta.methodName[0].toLowerCase() + meta.methodName.slice(1);
       const method = queries[name];
       if (typeof method !== "function")
@@ -316,7 +323,10 @@ export class OperationRunner {
       try {
         response = (await method.call(queries, request)) as Resp;
       } catch (error) {
-        if (error instanceof ConnectionError && error.kind === "contract_violation")
+        if (
+          error instanceof ConnectionError &&
+          error.kind === "contract_violation"
+        )
           throw new OperationContractViolation(op.id, error.status);
         throw error;
       }

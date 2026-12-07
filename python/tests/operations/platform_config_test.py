@@ -202,3 +202,23 @@ async def test_runner_without_a_connector_needs_the_tool_arguments() -> None:
 
     assert excinfo.value.reason_code == "connector_not_named"
     assert socket.release_calls == []
+
+
+async def test_snowflake_connection_includes_engine() -> None:
+    from kei.connectors.database.v1 import ops as db_ops
+    from kei.connectors.database.v1 import query_pb2
+
+    tool = "snowflake.query"
+    config = agent_config(connection="snowflake_key_pair", base_url="", tools=[{"tool": tool}])
+    result = await connector_config(
+        FakeAgentConfigSource(config),
+        {
+            tool: {
+                db_ops.OP_RUN_QUERY.id: OperationBinding(
+                    query_pb2.RunQueryRequest, db_ops.DatabaseQueries
+                )
+            }
+        },
+    )
+    assert result[tool].kind == "key_pair_jwt"
+    assert result[tool].engine == "snowflake"

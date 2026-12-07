@@ -43,7 +43,9 @@ async function setup(status = 200, bindingVersion?: string) {
   await new Promise<void>((r) => server!.listen(0, "127.0.0.1", r));
   const port = (server.address() as { port: number }).port;
   const client = {
-    authorize: jest.fn<OperationSocketClient["authorize"]>().mockResolvedValue({ decision: "allow" }),
+    authorize: jest
+      .fn<OperationSocketClient["authorize"]>()
+      .mockResolvedValue({ decision: "allow" }),
     releaseCredential: jest
       .fn<OperationSocketClient["releaseCredential"]>()
       .mockResolvedValue({
@@ -72,17 +74,26 @@ async function setup(status = 200, bindingVersion?: string) {
   return { runner, client, audit, build, requests: () => requests, connectors };
 }
 describe("OperationRunner", () => {
-  it.each([undefined, "v2"])("sends the configured binding version %s", async (version) => {
-    const x = await setup(200, version);
-    await x.runner.run(caller, OP_GET_ISSUE, request);
-    const input = x.client.authorize.mock.calls[0][1];
-    if (version === undefined) expect(input).not.toHaveProperty("bindingVersion");
-    else expect(input).toHaveProperty("bindingVersion", version);
-  });
+  it.each([undefined, "v2"])(
+    "sends the configured binding version %s",
+    async (version) => {
+      const x = await setup(200, version);
+      await x.runner.run(caller, OP_GET_ISSUE, request);
+      const input = x.client.authorize.mock.calls[0][1];
+      if (version === undefined)
+        expect(input).not.toHaveProperty("bindingVersion");
+      else expect(input).toHaveProperty("bindingVersion", version);
+    },
+  );
   it("denies a stale binding before releasing credentials or calling the provider", async () => {
     const x = await setup(200, "v2");
-    x.client.authorize.mockResolvedValue({ decision: "deny", reason_code: "binding_stale" });
-    const error = await x.runner.run(caller, OP_GET_ISSUE, request).catch((e) => e);
+    x.client.authorize.mockResolvedValue({
+      decision: "deny",
+      reason_code: "binding_stale",
+    });
+    const error = await x.runner
+      .run(caller, OP_GET_ISSUE, request)
+      .catch((e) => e);
     expect(error).toBeInstanceOf(OperationDenied);
     expect((error as OperationDenied).reasonCode).toBe("binding_stale");
     expect(x.client.releaseCredential).not.toHaveBeenCalled();
@@ -128,7 +139,10 @@ describe("OperationRunner", () => {
     // from the descriptor's ("repos/{owner}/{repository}"), so a runner that
     // still read the descriptor would authorize "repos/acme/widgets" instead
     // of the Op constant's "github:repo/acme/widgets".
-    const op = { ...OP_GET_ISSUE, resourceTemplate: "github:repo/{owner}/{repository}" };
+    const op = {
+      ...OP_GET_ISSUE,
+      resourceTemplate: "github:repo/{owner}/{repository}",
+    };
     const req = create(GetIssueRequestSchema, {
       owner: "acme",
       repository: "widgets",
@@ -166,10 +180,13 @@ describe("OperationRunner", () => {
             : ConnectRequired,
       );
       if (decision === "deny")
-        expect((error as OperationDenied).reasonCode).toBe("connector_not_named");
+        expect((error as OperationDenied).reasonCode).toBe(
+          "connector_not_named",
+        );
       if (decision === "enrollment_required")
         expect((error as EnrollmentRequired).enrollment).toBe(enrollment);
-      if (decision === "connect_required") expect((error as ConnectRequired).connect).toBe(connect);
+      if (decision === "connect_required")
+        expect((error as ConnectRequired).connect).toBe(connect);
       expect(x.client.releaseCredential).not.toHaveBeenCalled();
       expect(x.build).not.toHaveBeenCalled();
       expect(x.requests()).toBe(0);
@@ -249,5 +266,132 @@ describe("OperationRunner", () => {
     ).rejects.toBeInstanceOf(UnsupportedConnection);
     expect(x.build).not.toHaveBeenCalled();
     expect(x.requests()).toBe(0);
+  });
+});
+
+it("runs a Snowflake query after releasing its key pair", async () => {
+  const { readFileSync } = await import("node:fs");
+  const { OP_RUN_QUERY, DatabaseQueries } =
+    await import("@haikeilabs/connector-contracts/kei/connectors/database/v1/ops");
+  const { RunQueryRequestSchema } =
+    await import("@haikeilabs/connector-contracts/kei/connectors/database/v1/query_pb");
+  const key = readFileSync(
+    new URL(
+      "../../../fixtures/snowflake/test-rsa-2048.p8.pem",
+      import.meta.url,
+    ),
+    "utf8",
+  );
+  const credential = JSON.stringify({
+    account: "myorg-myaccount",
+    user: "svc_reader",
+    private_key: key,
+    role: "READER",
+    warehouse: "WH",
+    database: "DB",
+  });
+  let calls = 0;
+  server = createServer((req, res) => {
+    calls++;
+    expect(req.headers["x-snowflake-authorization-token-type"]).toBe(
+      "KEYPAIR_JWT",
+    );
+    res.writeHead(200, { "content-type": "application/json" });
+    res.end(
+      JSON.stringify({
+        statementHandle: "h",
+        resultSetMetaData: { rowType: [{ name: "N", type: "FIXED" }] },
+        data: [["123"]],
+      }),
+    );
+  });
+  await new Promise<void>((r) => server!.listen(0, "127.0.0.1", r));
+  const port = (server.address() as { port: number }).port;
+  const client = {
+    authorize: jest
+      .fn<OperationSocketClient["authorize"]>()
+      .mockResolvedValue({ decision: "allow" }),
+    releaseCredential: jest
+      .fn<OperationSocketClient["releaseCredential"]>()
+      .mockResolvedValue({
+        decision: "permit",
+        credential: { access_token: credential },
+      }),
+  };
+  const entry = {
+    connectorId: "database",
+    connectionName: "snowflake_key_pair",
+    kind: "key_pair_jwt" as const,
+    engine: "snowflake",
+    baseURL: `http://127.0.0.1:${port}`,
+    operations: {
+      [OP_RUN_QUERY.id]: {
+        requestSchema: RunQueryRequestSchema,
+        queries: (
+          conn: import("@haikeilabs/connector-contracts/kei/connection/index").SQL,
+        ) => new DatabaseQueries(conn),
+      },
+    },
+  };
+  const runner = new OperationRunner(client, session, { database: entry });
+  const response = await runner.run(
+    caller,
+    OP_RUN_QUERY,
+    create(RunQueryRequestSchema, { sql: "select 123" }),
+  );
+  expect(response).toBeDefined();
+  expect(calls).toBe(1);
+});
+
+it("denies a malformed Snowflake key pair without exposing it", async () => {
+  const { OP_RUN_QUERY, DatabaseQueries } =
+    await import("@haikeilabs/connector-contracts/kei/connectors/database/v1/ops");
+  const { RunQueryRequestSchema } =
+    await import("@haikeilabs/connector-contracts/kei/connectors/database/v1/query_pb");
+  const secret = "bad-private-secret";
+  const client = {
+    authorize: jest
+      .fn<OperationSocketClient["authorize"]>()
+      .mockResolvedValue({ decision: "allow" }),
+    releaseCredential: jest
+      .fn<OperationSocketClient["releaseCredential"]>()
+      .mockResolvedValue({
+        decision: "permit",
+        credential: { access_token: secret },
+      }),
+  };
+  const audit = jest.fn();
+  const runner = new OperationRunner(
+    client,
+    session,
+    {
+      database: {
+        connectorId: "database",
+        connectionName: "snowflake_key_pair",
+        kind: "key_pair_jwt",
+        engine: "snowflake",
+        baseURL: "https://snowflake.test",
+        operations: {
+          [OP_RUN_QUERY.id]: {
+            requestSchema: RunQueryRequestSchema,
+            queries: (conn) => new DatabaseQueries(conn),
+          },
+        },
+      },
+    },
+    audit,
+  );
+  const error = await runner
+    .run(
+      caller,
+      OP_RUN_QUERY,
+      create(RunQueryRequestSchema, { sql: "select 1" }),
+    )
+    .catch((e) => e);
+  expect(String(error)).not.toContain(secret);
+  expect(audit).toHaveBeenCalledWith({
+    operationId: OP_RUN_QUERY.id,
+    decision: "deny",
+    outcome: "denied",
   });
 });
