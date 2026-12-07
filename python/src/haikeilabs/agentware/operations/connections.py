@@ -8,6 +8,7 @@ and the remaining kinds need a future runtime integration.
 
 import json
 import re
+from collections.abc import Mapping
 from datetime import datetime, timedelta, timezone
 from typing import Any, Literal
 
@@ -58,6 +59,7 @@ def build_connection(
     client: Any,
     header_name: str = "",
     engine: str = "",
+    fixed_headers: Mapping[str, str] | None = None,
 ) -> Any:
     """Build an HTTP connection only after authorization and credential release.
 
@@ -108,9 +110,11 @@ def build_connection(
             **options,
         )
     if kind in ("http_bearer", "graphql_bearer"):
-        return http_connection(base_url, "bearer", credential, client)
+        return http_connection(base_url, "bearer", credential, client, fixed_headers=fixed_headers)
     if kind == "http_header":
-        return http_connection(base_url, "header", credential, client, header_name)
+        return http_connection(
+            base_url, "header", credential, client, header_name, fixed_headers=fixed_headers
+        )
     if kind == "http_basic":
-        return http_connection(base_url, "basic", credential, client)
+        return http_connection(base_url, "basic", credential, client, fixed_headers=fixed_headers)
     raise UnsupportedConnectionError()

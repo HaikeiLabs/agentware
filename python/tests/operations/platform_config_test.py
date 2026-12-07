@@ -222,3 +222,71 @@ async def test_snowflake_connection_includes_engine() -> None:
     )
     assert result[tool].kind == "key_pair_jwt"
     assert result[tool].engine == "snowflake"
+
+
+async def test_notion_runner_sends_contract_version_header() -> None:
+    from kei.connectors.notion.v1 import ops as notion_ops
+    from kei.connectors.notion.v1 import search_pb2
+
+    tool = "notion.search"
+    config = agent_config(
+        connection="integration_token", base_url="https://notion.test", tools=[{"tool": tool}]
+    )
+    entries = await connector_config(
+        FakeAgentConfigSource(config),
+        {
+            tool: {
+                notion_ops.OP_SEARCH.id: OperationBinding(
+                    search_pb2.SearchRequest, notion_ops.NotionQueries
+                )
+            }
+        },
+    )
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        assert request.headers["notion-version"] == "2022-06-28"
+        assert request.headers["authorization"] == f"Bearer {SECRET}"
+        return httpx.Response(200, json={"object": "list", "results": [], "has_more": False})
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as http:
+        runner = OperationRunner(RecordingSocket(), SESSION, entries, http_client=http)
+        await runner.run(
+            CALLER, notion_ops.OP_SEARCH, search_pb2.SearchRequest(), tool=tool, tool_args={}
+        )
+
+
+async def test_notion_sandbox_search_when_token_available() -> None:
+    """CI supplies kei/ci/connector-sandbox/notion-read-token via the environment."""
+    import os
+
+    from kei.connectors.notion.v1 import ops as notion_ops
+    from kei.connectors.notion.v1 import search_pb2
+
+    token = os.environ.get("KEI_SANDBOX_NOTION_READ_TOKEN")
+    if not token:
+        pytest.skip("KEI_SANDBOX_NOTION_READ_TOKEN is not configured")
+
+    class SandboxSocket(RecordingSocket):
+        async def release_credential(
+            self, session: KeiProxySocketSession, **kwargs: Any
+        ) -> dict[str, Any]:
+            return {"decision": "permit", "credential": {"access_token": token}}
+
+    tool = "notion.search"
+    config = agent_config(connection="integration_token", base_url="", tools=[{"tool": tool}])
+    entries = await connector_config(
+        FakeAgentConfigSource(config),
+        {
+            tool: {
+                notion_ops.OP_SEARCH.id: OperationBinding(
+                    search_pb2.SearchRequest, notion_ops.NotionQueries
+                )
+            }
+        },
+    )
+    async with httpx.AsyncClient(timeout=20) as http:
+        runner = OperationRunner(SandboxSocket(), SESSION, entries, http_client=http)
+        result = await runner.run(
+            CALLER, notion_ops.OP_SEARCH, search_pb2.SearchRequest(), tool=tool, tool_args={}
+        )
+    assert isinstance(result, search_pb2.SearchResponse)

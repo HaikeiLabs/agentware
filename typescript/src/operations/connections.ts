@@ -31,6 +31,7 @@ export function buildConnection(
   credential: string,
   headerName?: string,
   engine?: string,
+  fixedHeaders?: Record<string, string>,
 ): HTTP | SQL {
   if (kind === "key_pair_jwt" && engine === "snowflake") {
     try {
@@ -75,11 +76,11 @@ export function buildConnection(
   switch (kind) {
     case "http_bearer":
     case "graphql_bearer":
-      return newHTTP(baseURL, "bearer", credential);
+      return newHTTP(baseURL, "bearer", credential, undefined, fixedHeaders);
     case "http_header":
-      return newHTTP(baseURL, "header", credential, headerName);
+      return newHTTP(baseURL, "header", credential, headerName, fixedHeaders);
     case "http_basic":
-      return newHTTP(baseURL, "basic", credential);
+      return newHTTP(baseURL, "basic", credential, undefined, fixedHeaders);
     default:
       throw new UnsupportedConnection();
   }

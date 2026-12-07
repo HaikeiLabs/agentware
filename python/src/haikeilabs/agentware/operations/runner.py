@@ -143,6 +143,7 @@ class ConnectorEntry:
     header_name: str = ""
     operations: dict[str, OperationBinding] = field(default_factory=dict)
     engine: str = ""
+    fixed_headers: Mapping[str, str] = field(default_factory=dict)
 
 
 ConnectorConfig = Mapping[str, ConnectorEntry]
@@ -441,7 +442,13 @@ class OperationRunner:
             client = self._http_client if own_client is None else own_client
             try:
                 conn = build_connection(
-                    config.kind, config.base_url, token, client, config.header_name, config.engine
+                    config.kind,
+                    config.base_url,
+                    token,
+                    client,
+                    config.header_name,
+                    config.engine,
+                    config.fixed_headers,
                 )
                 decision = "allow"
                 outcome = "error"
