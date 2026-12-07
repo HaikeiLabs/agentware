@@ -245,3 +245,40 @@ it("retains the Snowflake engine from the contract", async () => {
   expect(entries[tool].kind).toBe("key_pair_jwt");
   expect(entries[tool].engine).toBe("snowflake");
 });
+
+it("sends the contract Notion-Version header through the runner", async () => {
+  const { OP_SEARCH, NotionQueries } =
+    await import("@haikeilabs/connector-contracts/kei/connectors/notion/v1/ops");
+  const { SearchRequestSchema } =
+    await import("@haikeilabs/connector-contracts/kei/connectors/notion/v1/search_pb");
+  let headers: import("node:http").IncomingHttpHeaders = {};
+  server = createServer((req, res) => {
+    headers = req.headers;
+    res.writeHead(200, { "content-type": "application/json" });
+    res.end(JSON.stringify({ object: "list", results: [], has_more: false }));
+  });
+  await new Promise<void>((r) => server!.listen(0, "127.0.0.1", r));
+  const port = (server.address() as { port: number }).port;
+  const tool = "notion.search";
+  const config = agentConfig((c) => {
+    c.connection = "integration_token";
+    c.base_url = `http://127.0.0.1:${port}`;
+    c.tools = [{ tool, operations: [OP_SEARCH.id] }];
+  });
+  const entries = await connectorConfig(source(config), {
+    [tool]: {
+      [OP_SEARCH.id]: {
+        requestSchema: SearchRequestSchema,
+        queries: (conn) => new NotionQueries(conn),
+      },
+    },
+  });
+  await new OperationRunner(socket(), session, entries).run(
+    caller,
+    OP_SEARCH,
+    create(SearchRequestSchema),
+    { tool, toolArgs: {} },
+  );
+  expect(headers["notion-version"]).toBe("2022-06-28");
+  expect(headers.authorization).toBe(`Bearer ${secret}`);
+});

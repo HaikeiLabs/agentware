@@ -115,6 +115,7 @@ export async function connectorConfig(
       baseURL: connector.base_url || spec.baseUrl || contract.baseUrl,
       ...(spec.headerName ? { headerName: spec.headerName } : {}),
       ...(spec.engine ? { engine: spec.engine } : {}),
+      fixedHeaders: Object.fromEntries(spec.fixedHeaders.map((header) => [header.name, header.value])),
       operations: Object.fromEntries(
         Object.entries(operations).map(([id, binding]) => [
           id,

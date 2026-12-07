@@ -55,6 +55,7 @@ export type ConnectorConfig = Record<
     baseURL: string;
     headerName?: string;
     engine?: string;
+    fixedHeaders?: Record<string, string>;
     operations: Record<string, OperationBinding>;
   }
 >;
@@ -311,10 +312,14 @@ export class OperationRunner {
         token,
         config.headerName,
         config.engine,
+        config.fixedHeaders,
       );
       decision = "allow";
       outcome = "error";
-      const queries = binding.queries(conn as HTTP & SQL) as Record<string, unknown>;
+      const queries = binding.queries(conn as HTTP & SQL) as Record<
+        string,
+        unknown
+      >;
       const name = meta.methodName[0].toLowerCase() + meta.methodName.slice(1);
       const method = queries[name];
       if (typeof method !== "function")
