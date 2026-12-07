@@ -32,7 +32,7 @@ from urllib.parse import quote
 
 import httpx
 from google.protobuf.message import Message
-from kei.connection import HttpConnection, Op
+from kei.connection import Op
 from kei.connection.errors import CONTRACT_VIOLATION, OperationError
 from kei.contracts.v1 import options_pb2
 
@@ -116,7 +116,7 @@ class OperationBinding:
     """
 
     request_type: type[Message]
-    queries: Callable[[HttpConnection], Any]
+    queries: Callable[[Any], Any]
     binding_version: str = ""
 
 
@@ -142,6 +142,7 @@ class ConnectorEntry:
     base_url: str
     header_name: str = ""
     operations: dict[str, OperationBinding] = field(default_factory=dict)
+    engine: str = ""
 
 
 ConnectorConfig = Mapping[str, ConnectorEntry]
@@ -386,7 +387,7 @@ class OperationRunner:
                 raise OperationDeniedError("invalid_request")
             if meta.connector != prefix or config.connection_name not in meta.connections:
                 raise OperationDeniedError("invalid_connection")
-            assert_supported_connection(config.kind)
+            assert_supported_connection(config.kind, config.engine, op.transport.value)
             template = (
                 meta.resource_template
                 if resource_template_override is None
@@ -436,14 +437,14 @@ class OperationRunner:
             token = credential.get("access_token") if isinstance(credential, Mapping) else None
             if not isinstance(token, str) or not token:
                 raise OperationDeniedError("credential_release_failed")
-            decision = "allow"
-            outcome = "error"
             own_client = httpx.AsyncClient() if self._http_client is None else None
             client = self._http_client if own_client is None else own_client
             try:
                 conn = build_connection(
-                    config.kind, config.base_url, token, client, config.header_name
+                    config.kind, config.base_url, token, client, config.header_name, config.engine
                 )
+                decision = "allow"
+                outcome = "error"
                 queries = binding.queries(conn)
                 method = getattr(queries, _snake(meta.method_name), None)
                 if not callable(method):

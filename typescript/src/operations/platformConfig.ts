@@ -87,7 +87,8 @@ export async function connectorConfig(
   for (const connector of config.connectors) {
     if (!connector || !Array.isArray(connector.tools)) continue;
     for (const tool of connector.tools)
-      if (tool && typeof tool.tool === "string") bound.set(tool.tool, [connector, tool]);
+      if (tool && typeof tool.tool === "string")
+        bound.set(tool.tool, [connector, tool]);
   }
 
   const entries: ConnectorConfig = {};
@@ -101,15 +102,19 @@ export async function connectorConfig(
     const contract = await contractConnector(prefix, operations);
     const spec = contract?.connections.find((c) => c.name === connectionName);
     if (!contract || !spec) continue;
-    const kind = ContractConnectionKind[spec.kind]?.toLowerCase() as ConnectionKind | undefined;
+    const kind = ContractConnectionKind[spec.kind]?.toLowerCase() as
+      | ConnectionKind
+      | undefined;
     if (!kind || kind === ("unspecified" as string)) continue;
-    const version = typeof tool.binding_version === "string" ? tool.binding_version : "";
+    const version =
+      typeof tool.binding_version === "string" ? tool.binding_version : "";
     entries[toolName] = {
       connectorId: "",
       connectionName,
       kind,
       baseURL: connector.base_url || spec.baseUrl || contract.baseUrl,
       ...(spec.headerName ? { headerName: spec.headerName } : {}),
+      ...(spec.engine ? { engine: spec.engine } : {}),
       operations: Object.fromEntries(
         Object.entries(operations).map(([id, binding]) => [
           id,
@@ -126,9 +131,13 @@ function contractPrefix(
   tool: string,
   operations: Record<string, OperationBinding>,
 ): string | undefined {
-  const prefixes = new Set(Object.keys(operations).map((id) => id.split(".")[0]));
+  const prefixes = new Set(
+    Object.keys(operations).map((id) => id.split(".")[0]),
+  );
   if (prefixes.size > 1)
-    throw new TypeError(`tool ${tool} binds operations of more than one contract connector`);
+    throw new TypeError(
+      `tool ${tool} binds operations of more than one contract connector`,
+    );
   return [...prefixes][0];
 }
 

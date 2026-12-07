@@ -658,3 +658,100 @@ async def test_write_missing_its_proof_field_is_a_contract_violation(
     assert requests == [1]
     # The provider was called after an allow, but the write is unconfirmed.
     assert audit == [OperationAudit("linear.issues.create", "allow", "error")]
+
+
+async def test_snowflake_query_releases_key_pair_and_executes() -> None:
+    from pathlib import Path
+
+    from kei.connectors.database.v1 import ops as database_ops
+    from kei.connectors.database.v1 import query_pb2
+
+    key = (
+        Path(__file__).resolve().parents[3] / "fixtures/snowflake/test-rsa-2048.p8.pem"
+    ).read_text()
+    credential = json.dumps(
+        {
+            "account": "myorg-myaccount",
+            "user": "svc_reader",
+            "role": "READER",
+            "warehouse": "WH",
+            "database": "DB",
+            "private_key": key,
+        }
+    )
+    client = FakeSocketClient(
+        release_result={"decision": "permit", "credential": {"access_token": credential}}
+    )
+    calls = []
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        calls.append(request)
+        return httpx.Response(
+            200,
+            json={
+                "statementHandle": "h",
+                "resultSetMetaData": {"rowType": [{"name": "N", "type": "FIXED"}]},
+                "data": [["123"]],
+            },
+        )
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handle)) as http:
+        entry = ConnectorEntry(
+            connector_id="database",
+            connection_name="snowflake_key_pair",
+            kind="key_pair_jwt",
+            engine="snowflake",
+            base_url="https://snowflake.test",
+            operations={
+                database_ops.OP_RUN_QUERY.id: OperationBinding(
+                    query_pb2.RunQueryRequest, database_ops.DatabaseQueries
+                )
+            },
+        )
+        runner = OperationRunner(client, SESSION, {"database": entry}, http_client=http)
+        response = await runner.run(
+            CALLER, database_ops.OP_RUN_QUERY, query_pb2.RunQueryRequest(sql="select 123")
+        )
+    assert response.rows[0].values[0].number_value == 123
+    assert len(calls) == 1
+    assert calls[0].headers["x-snowflake-authorization-token-type"] == "KEYPAIR_JWT"
+
+
+async def test_snowflake_bad_key_pair_denies_without_leaking() -> None:
+    from kei.connectors.database.v1 import ops as db_ops
+    from kei.connectors.database.v1 import query_pb2
+
+    secret = "bad-private-secret"
+    client = FakeSocketClient(
+        release_result={"decision": "permit", "credential": {"access_token": secret}}
+    )
+    audit = []
+    entry = ConnectorEntry(
+        connector_id="database",
+        connection_name="snowflake_key_pair",
+        kind="key_pair_jwt",
+        engine="snowflake",
+        base_url="https://snowflake.test",
+        operations={
+            db_ops.OP_RUN_QUERY.id: OperationBinding(
+                query_pb2.RunQueryRequest, db_ops.DatabaseQueries
+            )
+        },
+    )
+    async with httpx.AsyncClient(
+        transport=httpx.MockTransport(lambda _: pytest.fail("provider called"))
+    ) as http:
+        runner = OperationRunner(
+            client, SESSION, {"database": entry}, http_client=http, audit=audit.append
+        )
+        with pytest.raises(RuntimeError) as exc:
+            await runner.run(CALLER, db_ops.OP_RUN_QUERY, query_pb2.RunQueryRequest(sql="select 1"))
+    assert secret not in str(exc.value)
+    assert audit[0].decision == "deny"
+    assert audit[0].outcome == "denied"
+
+
+def test_connector_entry_preserves_positional_operations_argument() -> None:
+    operations = {"example": OperationBinding(issues_pb2.GetIssueRequest, lambda conn: conn)}
+    entry = ConnectorEntry("id", "pat", "http_bearer", BASE_URL, "", operations)
+    assert entry.operations == operations
