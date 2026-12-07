@@ -56,7 +56,8 @@ profiles:
     kei_model_profile: gemini-flash
     concurrency: 2
     temperature: 0
-    seed: 42
+    # No seed: Gemini's OpenAI-compatible endpoint rejects the field (HTTP 400
+    # INVALID_ARGUMENT, "Unknown name \"seed\""), which blocks the preflight.
   kei-bedrock-qwen3-coder:
     # Bedrock (Mantle, OpenAI-compatible).
     backend: kei
