@@ -6,8 +6,9 @@
  * `testing/contracts/runtime-socket` (see `docs/kei-runtime-socket-parity.md`).
  *
  * - `PUT` / `DELETE /v1/session`: open and close a named `kei.session/v2`
- *   session for an explicit `source` / `externalId` identity. Requests in the
- *   session carry `X-Kei-Session` and never name the user themselves.
+ *   session for an explicit `source` / `externalId` identity, optionally pinned
+ *   to a host-selected assigned agent. Requests in the session carry
+ *   `X-Kei-Session` and never name the user themselves.
  * - `POST /v1/authorize`: one `kei.authorize-request/v1` decision.
  * - `GET /v1/models`, `POST /v1/chat/completions`: the model routes.
  * - `GET /v1/policy-bundle/status`: which bundle the daemon holds.
@@ -111,6 +112,8 @@ export class KeiProxySocketError extends KeiProxyAuthorizeError {
 export interface KeiProxySocketIdentity {
   source: string;
   externalId: string;
+  /** Host-selected agent; the runtime validates it against installation assignments. */
+  agentId?: string;
 }
 
 export interface KeiProxySocketSession extends KeiProxySocketIdentity {
@@ -193,7 +196,7 @@ interface Buffered {
 
 /**
  * Client for the kei-proxy daemon's Unix socket. One session is cached per
- * `(source, externalId)`. Every method rejects with `KeiProxySocketError`
+ * `(source, externalId, agentId)`. Every method rejects with `KeiProxySocketError`
  * rather than resolving to a partial answer.
  */
 export class KeiProxySocketAuthorizeClient {
@@ -219,25 +222,34 @@ export class KeiProxySocketAuthorizeClient {
   async openSession(
     identity: KeiProxySocketIdentity,
   ): Promise<KeiProxySocketSession> {
-    const { source, externalId } = identity;
+    const { source, externalId, agentId } = identity;
     if (typeof source !== "string" || !source.trim()) {
       throw new TypeError("a socket session needs a non-empty source");
     }
     if (typeof externalId !== "string" || !externalId.trim()) {
       throw new TypeError("a socket session needs a non-empty externalId");
     }
+    if (agentId !== undefined && (typeof agentId !== "string" || !agentId.trim())) {
+      throw new TypeError("a socket session agentId must be non-empty when provided");
+    }
     const key = sessionKey(identity);
     const cached = this.sessions.get(key);
     if (cached) return cached;
     const body = jsonObject(
       await this.send("PUT", "/v1/session", {
-        body: { schema: SESSION_SCHEMA, source, external_id: externalId },
+        body: {
+          schema: SESSION_SCHEMA,
+          source,
+          external_id: externalId,
+          ...(agentId ? { agent_id: agentId } : {}),
+        },
       }),
     );
     if (
       body.schema !== SESSION_SCHEMA ||
       typeof body.session_id !== "string" ||
-      !body.session_id
+      !body.session_id ||
+      (agentId !== undefined && (typeof body.agent_id !== "string" || body.agent_id !== agentId))
     ) {
       throw new KeiProxySocketError(
         "malformed_response",
@@ -247,6 +259,7 @@ export class KeiProxySocketAuthorizeClient {
     const session: KeiProxySocketSession = Object.freeze({
       source,
       externalId,
+      agentId,
       sessionId: body.session_id,
     });
     this.sessions.set(key, session);
@@ -650,6 +663,7 @@ export class KeiProxySocketAuthorizeClient {
     return this.openSession({
       source: stale.source,
       externalId: stale.externalId,
+      agentId: stale.agentId,
     });
   }
 
@@ -664,21 +678,25 @@ export class KeiProxySocketAuthorizeClient {
 /**
  * The socket client as a `KeiProxyAuthorizationClient` for
  * `KeiProxyEvaluator`. It opens, or reuses, the daemon session for
- * `(source, request.userId)` and authorizes in it.
+ * `(source, request.userId, host-selected agentId)` and authorizes in it.
  */
 export class KeiProxySocketAuthorizationClient implements KeiProxyAuthorizationClient {
   readonly source: string;
   readonly client: KeiProxySocketAuthorizeClient;
+  readonly agentId?: string;
 
   /**
    * @param source The session source for every subject, e.g. `teams` or
    *   `openwebui`: the identity namespace the daemon resolves `userId` in.
    * @param client The socket client. Default: one configured from the environment.
+   * @param agentId Optional host-selected agent, validated against runtime assignments.
    */
-  constructor(source: string, client?: KeiProxySocketAuthorizeClient) {
+  constructor(source: string, client?: KeiProxySocketAuthorizeClient, agentId?: string) {
     if (!source.trim()) throw new TypeError("source must be non-empty");
+    if (agentId !== undefined && !agentId.trim()) throw new TypeError("agentId must be non-empty");
     this.source = source;
     this.client = client ?? new KeiProxySocketAuthorizeClient();
+    this.agentId = agentId;
   }
 
   async authorize(request: KeiProxyAuthorizeRequest): Promise<JsonObject> {
@@ -691,6 +709,7 @@ export class KeiProxySocketAuthorizationClient implements KeiProxyAuthorizationC
     const session = await this.client.openSession({
       source: this.source,
       externalId: request.userId,
+      agentId: this.agentId,
     });
     return this.client.authorize(session, request);
   }
@@ -708,6 +727,7 @@ export class KeiProxySocketAuthorizationClient implements KeiProxyAuthorizationC
     const session = await this.client.openSession({
       source: this.source,
       externalId: userId,
+      agentId: this.agentId,
     });
     return this.client.releaseCredential(session, input);
   }
@@ -762,7 +782,7 @@ class SocketTimeout extends Error {}
 class BodyTooLarge extends Error {}
 
 function sessionKey(identity: KeiProxySocketIdentity): string {
-  return JSON.stringify([identity.source, identity.externalId]);
+  return JSON.stringify([identity.source, identity.externalId, identity.agentId ?? ""]);
 }
 
 function readBody(

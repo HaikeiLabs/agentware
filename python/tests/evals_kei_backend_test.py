@@ -33,6 +33,9 @@ from haikeilabs.agentware.evals.profiles import (
 
 TOKEN = "kei-runtime-token-do-not-print"
 CREDENTIAL = "provider-key-do-not-print"
+# The key behind a secret reference (the listing's credential is a different value).
+REF_KEY = "reference-key-do-not-print"
+SECRET_REF = "aws-secrets-manager://us-east-1/kei/model-profiles/ref-marker"
 ENDPOINT = "https://models.internal.example/v1"
 GEMINI_ID = "11111111-1111-4111-8111-111111111111"
 BEDROCK_A = "22222222-2222-4222-8222-222222222222"
@@ -165,6 +168,131 @@ def _kei(tmp_path: Path, fields: str) -> Path:
     return _profiles(tmp_path, f"profiles:\n  p: {{backend: kei, {fields}}}\n")
 
 
+class FakeResolver:
+    """Stands in for resolve_model_credential: no cloud call."""
+
+    def __init__(self) -> None:
+        self.calls: list[str] = []
+        self.error: Exception | None = None
+
+    def __call__(self, secret_ref: str, *, timeout: float = 10.0) -> str:
+        self.calls.append(secret_ref)
+        if self.error:
+            raise self.error
+        return REF_KEY
+
+
+@pytest.fixture
+def resolver(monkeypatch: pytest.MonkeyPatch) -> FakeResolver:
+    fake = FakeResolver()
+    monkeypatch.setattr("haikeilabs.agentware.evals.kei_backend.resolve_model_credential", fake)
+    return fake
+
+
+def _with_reference(daemon: FakeDaemon, **fields: Any) -> None:
+    """The listing as the runtime returns it once it names the key's location."""
+    daemon.configs[GEMINI_ID].update(
+        {"auth_type": "api_key", "credential_source": "delivered", "secret_ref": SECRET_REF}
+    )
+    daemon.configs[GEMINI_ID].update(fields)
+
+
+class TestModelKeyByReference:
+    def test_secret_ref_is_read_with_the_harness_identity(
+        self,
+        tmp_path: Path,
+        daemon: FakeDaemon,
+        kei_env: dict[str, str],
+        resolver: FakeResolver,
+    ) -> None:
+        # During the compatibility window the listing still carries the old key;
+        # the reference wins.
+        _with_reference(daemon)
+        profile = resolve_profile(_kei(tmp_path, f"kei_model_profile: {GEMINI_ID}"), "p")
+        endpoint = resolve_endpoint(profile, kei_env)
+        assert endpoint.api_key == REF_KEY
+        assert endpoint.credential_source == "reference"
+        assert resolver.calls == [SECRET_REF]
+        assert SECRET_REF in endpoint.secrets and REF_KEY in endpoint.secrets
+        assert CREDENTIAL not in endpoint.secrets
+
+    def test_a_listing_without_a_reference_uses_its_key(
+        self,
+        tmp_path: Path,
+        kei_env: dict[str, str],
+        resolver: FakeResolver,
+    ) -> None:
+        # A runtime that does not name the location yet: the deprecated key.
+        profile = resolve_profile(_kei(tmp_path, f"kei_model_profile: {GEMINI_ID}"), "p")
+        endpoint = resolve_endpoint(profile, kei_env)
+        assert endpoint.api_key == CREDENTIAL
+        assert endpoint.credential_source == "listing"
+        assert resolver.calls == []
+
+    def test_auth_type_none_reads_nothing(
+        self,
+        tmp_path: Path,
+        daemon: FakeDaemon,
+        kei_env: dict[str, str],
+        resolver: FakeResolver,
+    ) -> None:
+        _with_reference(
+            daemon, auth_type="none", credential_source="", secret_ref="", credential=""
+        )
+        profile = resolve_profile(_kei(tmp_path, f"kei_model_profile: {GEMINI_ID}"), "p")
+        endpoint = resolve_endpoint(profile, kei_env)
+        assert endpoint.api_key == ""
+        assert endpoint.credential_source == ""
+        assert resolver.calls == []
+
+    def test_api_key_profile_without_a_reference_or_key_is_blocked(
+        self,
+        tmp_path: Path,
+        daemon: FakeDaemon,
+        kei_env: dict[str, str],
+        resolver: FakeResolver,
+    ) -> None:
+        _with_reference(daemon, secret_ref="", credential="")
+        profile = resolve_profile(_kei(tmp_path, f"kei_model_profile: {GEMINI_ID}"), "p")
+        with pytest.raises(ProfileError, match="model_secret_ref_missing"):
+            resolve_endpoint(profile, kei_env)
+
+    def test_a_failed_read_blocks_without_falling_back_to_the_listing(
+        self,
+        tmp_path: Path,
+        daemon: FakeDaemon,
+        kei_env: dict[str, str],
+        resolver: FakeResolver,
+    ) -> None:
+        from haikeilabs.agentware.kei import ModelCredentialError
+
+        _with_reference(daemon)
+        resolver.error = ModelCredentialError(
+            "secret_access_denied", "aws-secrets-manager", "refused"
+        )
+        profile = resolve_profile(_kei(tmp_path, f"kei_model_profile: {GEMINI_ID}"), "p")
+        with pytest.raises(ProfileError, match="secret_access_denied") as exc:
+            resolve_endpoint(profile, kei_env)
+        assert SECRET_REF not in str(exc.value) and CREDENTIAL not in str(exc.value)
+
+    def test_the_key_is_read_again_after_fifteen_minutes(
+        self,
+        tmp_path: Path,
+        daemon: FakeDaemon,
+        kei_env: dict[str, str],
+        resolver: FakeResolver,
+    ) -> None:
+        _with_reference(daemon)
+        profile = resolve_profile(_kei(tmp_path, f"kei_model_profile: {GEMINI_ID}"), "p")
+        endpoint = resolve_endpoint(profile, kei_env)
+        assert endpoint.credential is not None
+        _ = endpoint.api_key
+        assert len(resolver.calls) == 1
+        endpoint.credential.read_at -= 15 * 60 + 1
+        assert endpoint.api_key == REF_KEY
+        assert len(resolver.calls) == 2
+
+
 class TestKeiProfileSchema:
     def test_kei_profile_needs_no_endpoint_variable(self, tmp_path: Path) -> None:
         profile = resolve_profile(
@@ -179,7 +307,10 @@ class TestKeiProfileSchema:
 
     def test_wire_and_agent_id(self, tmp_path: Path) -> None:
         profile = resolve_profile(
-            _kei(tmp_path, f"kei_model_profile: sparks, kei_wire: vllm, kei_agent_id: {AGENT_ID}"),
+            _kei(
+                tmp_path,
+                f"kei_model_profile: glm-5.3-flash, kei_wire: vllm, kei_agent_id: {AGENT_ID}",
+            ),
             "p",
         )
         assert profile.backend is ModelBackend.VLLM
@@ -269,7 +400,7 @@ class TestResolveEndpoint:
     def test_unknown_display_name_lists_the_assigned_ones(
         self, tmp_path: Path, kei_env: dict[str, str]
     ) -> None:
-        profile = resolve_profile(_kei(tmp_path, "kei_model_profile: sparks"), "p")
+        profile = resolve_profile(_kei(tmp_path, "kei_model_profile: glm-5.3-flash"), "p")
         with pytest.raises(ProfileError, match="not assigned") as exc:
             resolve_endpoint(profile, kei_env)
         assert "gemini-flash" in str(exc.value)
@@ -431,6 +562,45 @@ class TestCli:
             assert CREDENTIAL not in text
             assert TOKEN not in text
             assert "models.internal.example" not in text
+
+    def test_cli_reads_the_key_by_reference_and_never_prints_it(
+        self,
+        tmp_path: Path,
+        daemon: FakeDaemon,
+        kei_env: dict[str, str],
+        resolver: FakeResolver,
+        monkeypatch: pytest.MonkeyPatch,
+        capsys: pytest.CaptureFixture[str],
+    ) -> None:
+        for key, value in kei_env.items():
+            monkeypatch.setenv(key, value)
+        _with_reference(daemon)
+        sent: list[Any] = []
+
+        def urlopen(req: Any, timeout: float = 0) -> _WireResp:
+            sent.append(req)
+            return _WireResp(self.REPLY)
+
+        monkeypatch.setattr("haikeilabs.agentware.evals.models.urllib.request.urlopen", urlopen)
+        out = tmp_path / "out"
+        argv = [
+            "--suite",
+            str(self._suite(tmp_path)),
+            "--model-profile",
+            "p",
+            "--profiles",
+            str(_kei(tmp_path, "kei_model_profile: gemini-flash")),
+            "--out",
+            str(out),
+        ]
+        assert eval_main.main(argv) == 0
+        assert all(req.get_header("Authorization") == f"Bearer {REF_KEY}" for req in sent)
+        captured = capsys.readouterr()
+        assert "model credential: read by reference (aws-secrets-manager)" in captured.out
+        written = "".join(p.read_text() for p in out.rglob("*") if p.is_file())
+        for text in (captured.out, captured.err, written):
+            for secret in (REF_KEY, CREDENTIAL, "ref-marker"):
+                assert secret not in text
 
     def test_unresolvable_kei_profile_is_blocked(
         self,

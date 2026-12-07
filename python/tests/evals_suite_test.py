@@ -41,8 +41,8 @@ CANONICAL_PROFILES = REPO_ROOT / "evals" / "model-profiles.yaml"
 KEI_CI_PROFILES = (
     "kei-gemini-flash",
     "kei-bedrock-qwen3-coder",
-    "kei-sparks-glm-5.3",
-    "kei-pedrogpt-qwen3.8-27b",
+    "kei-glm-5.3-flash",
+    "kei-qwen3.8-27b",
 )
 
 _TOOLS = [
@@ -903,8 +903,8 @@ class TestProfiles:
         }
 
     def test_ci_matrix_profiles_resolve_through_kei(self) -> None:
-        # Owner decision 2026-11-29: CI evals run on Kei model profiles, as the
-        # Kei agent the runner's kei-proxy belongs to (Sandbox E2E).
+        # CI runs these as the Kei agent of the runner's kei-proxy; each names a
+        # Kei profile by model, never by host.
         profiles = load_profiles(CANONICAL_PROFILES)
         got = {
             name: (
@@ -918,17 +918,17 @@ class TestProfiles:
         assert got == {
             "kei-gemini-flash": ("gemini-flash", ModelBackend.OPENAI, 2, None),
             "kei-bedrock-qwen3-coder": ("qwen3-coder-480b", ModelBackend.OPENAI, 2, None),
-            "kei-sparks-glm-5.3": ("sparks", ModelBackend.VLLM, 2, True),
-            "kei-pedrogpt-qwen3.8-27b": ("pedrogpt-qwen", ModelBackend.LLAMACPP, 1, True),
+            "kei-glm-5.3-flash": ("glm-5.3-flash", ModelBackend.VLLM, 2, True),
+            "kei-qwen3.8-27b": ("qwen3.8-27b", ModelBackend.LLAMACPP, 1, True),
         }
         assert all(profiles[n].is_kei and profiles[n].base_url_env == "" for n in KEI_CI_PROFILES)
         # Qwen keeps its thinking-mode sampling; the others sample greedily.
-        qwen = profiles["kei-pedrogpt-qwen3.8-27b"]
+        qwen = profiles["kei-qwen3.8-27b"]
         assert (qwen.temperature, qwen.top_p, qwen.top_k, qwen.seed) == (0.6, 0.95, 20, 42)
         assert all(
             (profiles[n].temperature, profiles[n].seed) == (0.0, 42)
             for n in KEI_CI_PROFILES
-            if n != "kei-pedrogpt-qwen3.8-27b"
+            if n != "kei-qwen3.8-27b"
         )
 
     def test_canonical_profiles_carry_no_endpoints(self) -> None:

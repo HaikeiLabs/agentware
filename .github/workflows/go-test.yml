@@ -40,6 +40,19 @@ jobs:
           cd go
           go mod download
           go test ./...
+      - name: golangci-lint (model-credential module)
+        uses: golangci/golangci-lint-action@ba0d7d2ec06a0ea1cb5fa41b2e4a3ab91d21278a # v9.3.0
+        with:
+          only-new-issues: true
+          version: latest
+          working-directory: ./go/kei/modelcredential
+      - name: Run model-credential module tests
+        # go/kei/modelcredential is its own module (it carries the cloud SDKs).
+        run: |
+          cd go/kei/modelcredential
+          go mod download
+          go vet ./...
+          go test ./...
       - name: Run example module tests
         run: |
           cd examples/go/minimal-harness

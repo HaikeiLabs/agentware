@@ -1,10 +1,26 @@
 import { execFileSync } from "node:child_process";
+import { existsSync } from "node:fs";
 import { resolve } from "node:path";
 import { Action } from "../src/index.js";
 
+const example = resolve(process.cwd(), "../examples/typescript/minimal-harness");
+
+beforeAll(() => {
+  // The example imports @haikeilabs/agentware through its file: dependency,
+  // which resolves via the node_modules symlink npm creates in the example
+  // and the SDK's built dist/. CI performs both steps in workflow actions
+  // before `npm test`; a fresh local checkout does not, so do them here.
+  // Both steps are no-ops once the prerequisites exist.
+  if (!existsSync(resolve(process.cwd(), "dist/index.js"))) {
+    execFileSync("npm", ["run", "build"], { cwd: process.cwd() });
+  }
+  if (!existsSync(resolve(example, "node_modules/@haikeilabs/agentware"))) {
+    execFileSync("npm", ["ci", "--no-audit", "--no-fund"], { cwd: example });
+  }
+}, 120_000);
+
 describe("TypeScript minimal harness example", () => {
   it("shows allow, deny details, and one audit line per authorization", () => {
-    const example = resolve(process.cwd(), "../examples/typescript/minimal-harness");
     const output = execFileSync("npm", ["start", "--", "--fake"], {
       cwd: example,
       encoding: "utf8",

@@ -47,8 +47,13 @@ func (b *serverBackend) Complete(ctx context.Context, req *Request) (*Response, 
 		"model":       b.config.Model,
 		"messages":    messages,
 		"temperature": req.Temperature,
-		"max_tokens":  req.MaxTokens,
 		"stop":        req.Stop,
+	}
+
+	// vLLM and other OpenAI-compatible servers reject max_tokens: 0 with
+	// HTTP 400, so only send it when a limit is actually configured.
+	if req.MaxTokens > 0 {
+		payload["max_tokens"] = req.MaxTokens
 	}
 
 	if len(req.Tools) > 0 {

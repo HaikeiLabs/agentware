@@ -105,11 +105,16 @@ env:
   # profile), it also adds #315 (provider tool-call metadata) and #317 (case
   # expectations in every runner). The GLM profile's base_url_env is still
   # EVAL_DEEPSEEK_BASE_URL: the name is historical and the runner env keeps it.
-  EVAL_RUNNER_REF: "075f54fb796d865c45678baec6f4df283d330d16"
+  # Now the agentware 0.20.0 release commit (tag agentware-v0.20.0): the kei
+  # backend (backend: kei profiles resolve their model and endpoint from
+  # kei-proxy serve over the socket) and reading the model key by its secret
+  # reference with the runner's own identity.
+  EVAL_RUNNER_REF: "68719da991bc382abb15ea7ea960e3ee7ef861a9"
   # EDIT-END settings
   EVAL_THRESHOLD: "0.95"
-  # EV-C1 §3 profile names; each needs its base_url_env set on the runner.
-  EVAL_PROFILES: '["glm-5.3-flash", "qwen3.8-27b"]'
+  # EV-C1 §3 profile names. The gate runs the backend: kei profiles as a Kei
+  # agent: the runner's in-container kei-proxy serve resolves each one.
+  EVAL_PROFILES: '["kei-gemini-flash", "kei-bedrock-qwen3-coder", "kei-glm-5.3-flash", "kei-qwen3.8-27b"]'
   # Runs per case (HAI-521, owner decision 2026-10-13): 1 on a pull request,
   # so the gate stays fast; 3 on the nightly sweep, the averaged record. A
   # suite scores passed runs / total runs, the average over repeats, and
@@ -301,8 +306,9 @@ jobs:
             const total = bins.reduce((n, b) => n + b.load, 0);
             // Shard-major, so the runners alternate between the model hosts.
             const profiles = JSON.parse(process.env.EVAL_PROFILES);
+            // kei-* profiles resolve through kei-proxy: only kei-agent-evals-kei runs it.
             const profileRunner = Object.fromEntries(profiles.map((p) =>
-              [p, `kei-agent-evals${p === 'qwen3.8-27b' ? '-qwen' : ''}`]));
+              [p, p.startsWith('kei-') ? 'kei-agent-evals-kei' : `kei-agent-evals${p === 'qwen3.8-27b' ? '-qwen' : ''}`]));
             const include = bins.flatMap((b, i) => profiles.map((profile) => ({
               profile, shard: i + 1, shards, repeats: b.repeats, suites: b.suites.sort().join(' '),
               runner: profileRunner[profile] || 'kei-agent-evals' })));
@@ -378,7 +384,10 @@ jobs:
       # Resolve the profile's base_url_env (EV-C1 §3) and ask the server for its
       # models before running anything, so a down server is reported as
       # "models unreachable", never as a score. The runner pod sets the
-      # EVAL_*_BASE_URL variables to the egress Service URLs.
+      # EVAL_*_BASE_URL variables to the egress Service URLs. A backend: kei
+      # profile has no base_url_env: the probe asks the in-container kei-proxy
+      # daemon (KEI_RUNTIME_SOCKET_PATH) instead, and the eval runner resolves
+      # and preflights the model itself (exit 2 when it cannot).
       - name: Probe the model server
         id: probe
         run: |
@@ -396,13 +405,20 @@ jobs:
             echo "::error::no evals/model-profiles.yaml in ${candidates[*]}" >&2
             exit 1
           fi
-          env_name=$(awk -v p="  $PROFILE:" '
+          backend=$(awk -v p="  $PROFILE:" '
             $0 == p { in_profile = 1; next }
             in_profile && /^  [^ ]/ { in_profile = 0 }
-            in_profile && $1 == "base_url_env:" { print $2; exit }' "$profiles_file")
-          if [[ ! "$env_name" =~ ^EVAL_[A-Z0-9_]+$ ]]; then
-            echo "::error::profile $PROFILE has no EVAL_* base_url_env in $profiles_file" >&2
-            exit 1
+            in_profile && $1 == "backend:" { print $2; exit }' "$profiles_file")
+          env_name=""
+          if [[ "$backend" != kei ]]; then
+            env_name=$(awk -v p="  $PROFILE:" '
+              $0 == p { in_profile = 1; next }
+              in_profile && /^  [^ ]/ { in_profile = 0 }
+              in_profile && $1 == "base_url_env:" { print $2; exit }' "$profiles_file")
+            if [[ ! "$env_name" =~ ^EVAL_[A-Z0-9_]+$ ]]; then
+              echo "::error::profile $PROFILE has no EVAL_* base_url_env in $profiles_file" >&2
+              exit 1
+            fi
           fi
           # Run at the profile's slot count (EV-C1 §3 concurrency), so a full
           # sweep fits the job timeout. CI then uses every slot of the model
@@ -420,23 +436,43 @@ jobs:
           fi
           echo "jobs=$jobs" >> "$GITHUB_OUTPUT"
           echo "$PROFILE: $jobs concurrent evals"
-          base_url=${!env_name:-}
-          if [[ -z "$base_url" ]]; then
-            echo "::error::$env_name is not set on this runner (HaikeiLabs/kei infra/github-actions-runner/agent-evals-runner-values.yaml)" >&2
-            exit 1
+          if [[ "$backend" == kei ]]; then
+            # base_url=unix:<socket>: the later steps re-check the daemon, not a URL.
+            source_name="kei-proxy serve at \$KEI_RUNTIME_SOCKET_PATH"
+            if [[ -z "${KEI_RUNTIME_SOCKET_PATH:-}" ]]; then
+              echo "::error::profile $PROFILE uses backend: kei, but KEI_RUNTIME_SOCKET_PATH is not set on this runner (run it on kei-agent-evals-kei)" >&2
+              exit 1
+            fi
+            base_url="unix:$KEI_RUNTIME_SOCKET_PATH"
+          else
+            source_name=$env_name
+            base_url=${!env_name:-}
+            if [[ -z "$base_url" ]]; then
+              echo "::error::$env_name is not set on this runner (the runner environment sets the model endpoint variables)" >&2
+              exit 1
+            fi
+            base_url=${base_url%/}
           fi
-          if curl --silent --show-error --fail --max-time 15 --retry 2 --retry-all-errors \
-            "${base_url%/}/models" > /dev/null; then
+          answers() {
+            if [[ "$base_url" == unix:* ]]; then
+              curl --silent --show-error --fail --max-time 15 --retry 2 --retry-all-errors \
+                --unix-socket "${base_url#unix:}" http://localhost/readyz > /dev/null
+            else
+              curl --silent --show-error --fail --max-time 15 --retry 2 --retry-all-errors \
+                "$base_url/models" > /dev/null
+            fi
+          }
+          if answers; then
             {
               echo "reachable=true"
-              echo "base_url=${base_url%/}"
+              echo "base_url=$base_url"
             } >> "$GITHUB_OUTPUT"
-            echo "$PROFILE: $env_name answers"
+            echo "$PROFILE: $source_name answers"
           else
             echo "reachable=false" >> "$GITHUB_OUTPUT"
-            jq -n --arg p "$PROFILE" --arg k "$EVAL_KIND" --arg m "$env_name did not answer" \
+            jq -n --arg p "$PROFILE" --arg k "$EVAL_KIND" --arg m "$source_name did not answer" \
               '{profile:$p, kind:$k, status:"unreachable", message:$m}' > "$OUT/status.json"
-            echo "::warning::$PROFILE: $env_name did not answer" >&2
+            echo "::warning::$PROFILE: $source_name did not answer" >&2
           fi
 
       # Exit codes (EV-C1 §2): 0 all suites >= threshold, 1 below threshold,
@@ -463,18 +499,29 @@ jobs:
             exit 1
           fi
 
+          # A Kei profile's BASE_URL is unix:<socket>: re-check the kei-proxy daemon.
+          model_server_answers() {
+            if [[ "$BASE_URL" == unix:* ]]; then
+              curl --silent --fail --max-time 15 --unix-socket "${BASE_URL#unix:}" http://localhost/readyz > /dev/null
+            else
+              curl --silent --fail --max-time 15 "$BASE_URL/models" > /dev/null
+            fi
+          }
           runner="$GITHUB_WORKSPACE/_eval/runner"
           uv venv --quiet "$RUNNER_TEMP/venv"
           # The evals extra carries the runner's own dependencies (PyYAML for
           # the model profiles); the base package lacks them.
-          uv pip install --quiet --python "$RUNNER_TEMP/venv/bin/python" "$runner/python[evals]"
+          # [aws]: the Kei profiles' keys are read by reference from AWS Secrets
+          # Manager with the runner's own identity (resolve_model_credential).
+          uv pip install --quiet --python "$RUNNER_TEMP/venv/bin/python" "$runner/python[evals,aws]"
 
           status=ok
           message=""
           for suite in "${suites[@]}"; do
             slug=$(printf '%s' "$suite" | tr -c 'A-Za-z0-9._-' '_')
             set +e
-            PYTHONPATH="$runner/python/src" "$RUNNER_TEMP/venv/bin/python" -m evals.main \
+            # The package is haikeilabs.agentware; evals.main is not importable.
+            PYTHONPATH="$runner/python/src" "$RUNNER_TEMP/venv/bin/python" -m haikeilabs.agentware.evals.main \
               --suite "$suite" --model-profile "$PROFILE" --profiles "$PROFILES_FILE" \
               --out "$OUT/$slug" --threshold "$EVAL_THRESHOLD" --jobs "$JOBS" --repeats "$REPEATS"
             rc=$?
@@ -492,7 +539,7 @@ jobs:
                 fi
                 ;;
               2)
-                if curl --silent --fail --max-time 15 "$BASE_URL/models" > /dev/null; then
+                if model_server_answers; then
                   status=error; message="eval runner exited 2 on $suite although the model server answers"
                   echo "::error::$message" >&2
                 else
@@ -537,6 +584,14 @@ jobs:
             exit 1
           fi
 
+          # A Kei profile's BASE_URL is unix:<socket>: re-check the kei-proxy daemon.
+          model_server_answers() {
+            if [[ "$BASE_URL" == unix:* ]]; then
+              curl --silent --fail --max-time 15 --unix-socket "${BASE_URL#unix:}" http://localhost/readyz > /dev/null
+            else
+              curl --silent --fail --max-time 15 "$BASE_URL/models" > /dev/null
+            fi
+          }
           cd "$GITHUB_WORKSPACE/_eval/runner"
           set +e
           # --no-baseline: the gate scores with_skill only, and the baseline
@@ -551,7 +606,7 @@ jobs:
             0) status=ok ;;
             1) status=below ;;
             2)
-              if curl --silent --fail --max-time 15 "$BASE_URL/models" > /dev/null; then
+              if model_server_answers; then
                 status=error; message="the skills runner exited 2 (runs did not complete) although the model server answers"
                 echo "::error::$message; see its log above" >&2
               else

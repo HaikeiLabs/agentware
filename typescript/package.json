@@ -1,6 +1,6 @@
 {
   "name": "@haikeilabs/agentware",
-  "version": "0.19.0",
+  "version": "0.20.0",
   "description": "Agent middleware and tooling for LLM tool calling",
   "repository": {
     "type": "git",
@@ -69,5 +69,25 @@
   },
   "engines": {
     "node": ">=18.0.0"
+  },
+  "peerDependencies": {
+    "@aws-sdk/client-secrets-manager": ">=3.500.0",
+    "@azure/identity": ">=4.0.0",
+    "@azure/keyvault-secrets": ">=4.7.0",
+    "@google-cloud/secret-manager": ">=5.0.0"
+  },
+  "peerDependenciesMeta": {
+    "@aws-sdk/client-secrets-manager": {
+      "optional": true
+    },
+    "@azure/identity": {
+      "optional": true
+    },
+    "@azure/keyvault-secrets": {
+      "optional": true
+    },
+    "@google-cloud/secret-manager": {
+      "optional": true
+    }
   }
 }

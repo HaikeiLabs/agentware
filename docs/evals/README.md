@@ -218,18 +218,10 @@ URL, so endpoints, tailnet IPs and hostnames stay out of public repos.
 | `glm-5.3-flash` | vllm | `nvidia/GLM-5.3-Flash-FP4-Local` | `EVAL_DEEPSEEK_BASE_URL` | 2 |
 | `qwen3.8-27b` | llamacpp | `qwen3.8-27b` | `EVAL_QWEN_BASE_URL` | 1 |
 
-The CI gate runs the four Kei profiles instead (owner decision 2026-11-29:
-every eval uses Kei model profiles; CI jobs run as the Kei agent Sandbox E2E,
-on the `kei-agent-evals-kei` runners whose in-container kei-proxy holds that
-agent's runtime credential). See [Kei model profiles](#kei-model-profiles-backend-kei)
-and the owner steps in [`docs/owner-steps/evals-kei-profiles.md`](../owner-steps/evals-kei-profiles.md).
-
-| Profile | Kei model profile | `kei_wire` | Concurrency |
-|---|---|---|---|
-| `kei-gemini-flash` | `gemini-flash` (Gemini) | openai | 2 |
-| `kei-bedrock-qwen3-coder` | `qwen3-coder-480b` (Bedrock; the Playground's) | openai | 2 |
-| `kei-sparks-glm-5.3` | `sparks` (GLM-5.3-Flash, tailnet) | vllm | 2 |
-| `kei-pedrogpt-qwen3.8-27b` | `pedrogpt-qwen` (qwen3.8-27b, tailnet) | llamacpp | 1 |
+CI can run evals as a Kei agent using Kei model profiles: the `kei-*`
+entries in `evals/model-profiles.yaml` use `backend: kei`, and a kei-proxy
+daemon in the runner's environment resolves each one for the agent it belongs
+to. See [Kei model profiles](#kei-model-profiles-backend-kei).
 
 `EVAL_DEEPSEEK_BASE_URL` is a historical name: the shared host that served
 DeepSeek V4 Flash now serves GLM-5.3-Flash at the same URL, and the runner
@@ -293,16 +285,30 @@ owner-only Unix socket. It needs two variables:
 1. If `kei_model_profile` is a display name, `GET /v1/model-profiles` (through
    the SDK socket client's `list_model_profiles`) maps it to a profile id.
 2. `GET /v1/model-config?profile_id=<id>` returns the endpoint, the model and,
-   for an `api_key` profile, the provider credential. kei-proxy reads that
-   credential from the tenant secret store. The SDK client's `model_config`
-   removes credentials on purpose, so the runner reads this route itself,
-   exactly as the Playground harness does.
+   for an `api_key` profile, where the key is stored (`secret_ref`). The
+   runner reads this route itself, the same route a deployed harness reads its
+   model from.
+3. The runner reads the key from that store with its own cloud identity,
+   through [`resolve_model_credential`](../kei-model-credential.md). It reads
+   the key again every 15 minutes, so that a rotated or revoked key is not
+   used for long. Install the extra for the store: `haikeilabs-agentware[evals,aws]`,
+   `[evals,azure]` or `[evals,gcp]`.
 
-The runner keeps the credential in memory and sends it only as
-`Authorization: Bearer` to the resolved endpoint. It is never printed or
-logged, and it is never put in a repr. The runner scrubs both the credential
-and the endpoint URL from the benchmark, the transcripts and every message.
-Messages name the endpoint as `Kei model profile '<name>'`.
+**Older runtimes.** A kei-proxy that does not return `secret_ref` yet puts
+the key itself in the listing (`credential`). Only then does the runner use
+that key, and it says so in its output. A reference that cannot be read
+(`secret_access_denied`, `secret_not_found`, ...) blocks the run; the runner
+never falls back to the listing's key. An `auth_type: none` profile has no
+key. An `api_key` profile with neither a reference nor a key fails with
+`model_secret_ref_missing`.
+
+The output names the path used (`model credential: read by reference
+(<backend>)`, or `from the GET /v1/model-config listing ... deprecated`),
+never the key or the reference. The runner keeps the key in memory and sends
+it only as `Authorization: Bearer` to the resolved endpoint. It is never
+printed or logged, and it is never put in a repr. The runner scrubs the key,
+the reference and the endpoint URL from the benchmark, the transcripts and
+every message. Messages name the endpoint as `Kei model profile '<name>'`.
 
 Every failure blocks the run (exit `2`, no benchmark):
 
@@ -312,6 +318,7 @@ Every failure blocks the run (exit `2`, no benchmark):
 - the profile is unknown, shared by two assigned profiles, `no_profile` or
   `profile_revoked`;
 - the model differs from a pinned `model`;
+- the key cannot be read by its reference, at the start or on a later re-read;
 - the resolved endpoint does not answer the preflight.
 
 ```sh

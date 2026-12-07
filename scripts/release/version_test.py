@@ -49,6 +49,7 @@ class ReleaseTagsTest(unittest.TestCase):
             {
                 "release": "agentware-v1.2.3-rc.1",
                 "go": "go/v1.2.3-rc.1",
+                "go_modelcredential": "go/kei/modelcredential/v1.2.3-rc.1",
                 "python": "agentware-py-v1.2.3rc1",
             },
         )
