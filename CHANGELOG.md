@@ -9,6 +9,10 @@ one shared version across npm, PyPI, Go and crates.io.
 
 - Go: the operation runner executes Snowflake queries. For a SQL operation (`database.query.run`) over the database connector's `snowflake_key_pair` connection (kind `key_pair_jwt`, engine `snowflake`), the runner authorizes and releases as usual. The released credential is the `key_pair` document (`account`, `user`, `role`, `warehouse`, `database`, `private_key`); the runner parses it, mints the key-pair JWT harness-side, and hands the call closure a `connection.SQL` built with kei-connector-contracts `connection.NewSnowflakeSQL` (SQL API v2). When the platform sends no base URL, it comes from the account (`https://<account>.snowflakecomputing.com`). A malformed key pair fails before any provider call with a fixed error that never echoes the credential. SQL over a DSN is still `unsupported_connection`. New in `connectors/snowflake`: `ParseKeyPair`, `KeyPair.AccountURL`, `KeyPair.JWT` and `KeyPair.TokenSource` (reuses the JWT until five minutes before expiry); a `KeyPair` never formats its key. Python and TypeScript follow. The connector contracts Go pin moves to v0.22.0.
 
+### Fixed
+
+- The operation runners (Go, Python, TypeScript) name the connector on authorize for a call without tool arguments: the same connector ID, capability and resource that the credential release sends. A permit that names a connector can now match a harness-executed tool; before, it never did, because authorize sent no connector. With tool arguments nothing changes: kei-proxy derives the connector from the registered plan. The Go and TypeScript socket clients accept the target on authorize as Python already did (Go `AuthorizeRequest.ConnectorID` and `Capability`, TypeScript `connectorId` and `capability`), and refuse an incomplete one before any request (Go `ErrInvalidAuthorize`). A custom Python `OperationSocketClient` must accept `connector_id` and `capability` on `authorize`, and a custom Go or TypeScript client must forward the new fields.
+
 ## [0.20.0] - 2026-12-03
 
 ### Added

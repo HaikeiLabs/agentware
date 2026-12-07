@@ -279,7 +279,13 @@ func (c *Client) Authorize(ctx context.Context, session Session, req evaluator.A
 	if err := validSession(session); err != nil {
 		return nil, fmt.Errorf("authorize: %w", err)
 	}
+	if (req.ConnectorID == "") != (req.Capability == "") || (req.ConnectorID != "" && req.Resource == "") {
+		return nil, fmt.Errorf("authorize: %w", ErrInvalidAuthorize)
+	}
 	body := map[string]any{"schema": AuthorizeRequestSchema, "tool": req.Tool}
+	if req.ConnectorID != "" {
+		body["connector"] = map[string]string{"connector_id": req.ConnectorID, "capability": req.Capability}
+	}
 	for k, v := range map[string]string{
 		"action":           req.Action,
 		"resource":         req.Resource,

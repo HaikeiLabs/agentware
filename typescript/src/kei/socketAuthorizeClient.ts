@@ -143,6 +143,13 @@ export type KeiProxySocketAuthorizeRequest = Pick<
       | "toolArgsDigest"
     >
   > & {
+    /**
+     * The exact connector target of a harness-executed tool call, with
+     * `resource`. Set both or neither, and neither with `toolArgs`: kei-proxy
+     * then derives the connector from the registered plan.
+     */
+    connectorId?: string;
+    capability?: string;
     /** Version of the tool binding to authorize against. */
     bindingVersion?: string;
     /** Local-only inputs for the runtime's registered connector plan evaluator. */
@@ -299,10 +306,18 @@ export class KeiProxySocketAuthorizeClient {
     if (!session?.source || !session.externalId || !session.sessionId) {
       throw new TypeError("socket authorize needs an explicit named session");
     }
+    if (Boolean(input.connectorId) !== Boolean(input.capability)) {
+      throw new TypeError("connectorId and capability must be provided together");
+    }
+    if (input.connectorId && !input.resource) {
+      throw new TypeError("an exact connector target requires a non-empty resource");
+    }
     const request: JsonObject = {
       schema: AUTHORIZE_REQUEST_SCHEMA,
       tool: input.tool,
     };
+    if (input.connectorId)
+      request.connector = { connector_id: input.connectorId, capability: input.capability };
     const optional: JsonObject = {
       action: input.action,
       resource: input.resource,

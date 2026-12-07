@@ -86,6 +86,8 @@ class OperationSocketClient(Protocol):
         resource: str = "",
         parent_span: str = "",
         delegation_depth: int = 0,
+        connector_id: str = "",
+        capability: str = "",
         binding_version: str = "",
         tool_args: Mapping[str, Any] | None = None,
         tool_context: Mapping[str, Any] | None = None,
@@ -407,6 +409,13 @@ class OperationRunner:
                 plan_inputs["tool_args"] = tool_args
             if tool_context is not None:
                 plan_inputs["tool_context"] = tool_context
+            # Authorize names the connector the release asks for, so a permit
+            # for that connector can match. Not with tool arguments: kei-proxy
+            # then derives the connector from the registered plan and refuses
+            # one in the request.
+            target: dict[str, Any] = {}
+            if tool_args is None:
+                target = {"connector_id": config.connector_id, "capability": capability}
             try:
                 result = await self._client.authorize(
                     self._session,
@@ -415,6 +424,7 @@ class OperationRunner:
                     parent_span=parent_span,
                     delegation_depth=delegation_depth,
                     binding_version=binding.binding_version,
+                    **target,
                     **plan_inputs,
                 )
             except Exception:

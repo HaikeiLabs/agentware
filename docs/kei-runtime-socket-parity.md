@@ -62,6 +62,12 @@ cannot drift apart.
   (`agent_config_unavailable`), both `proxy_error`. The operation runners'
   builders (`connector_config` / `connectorConfig` / `operations.ConnectorConfigs`)
   turn either into a typed `connectors_unavailable` refusal.
+- **Connector target on authorize.** For a harness-executed tool, authorize may
+  name the exact target: connector ID, capability and a non-empty resource. The
+  operation runners send the same target on authorize and on release when the
+  call has no tool arguments. With tool arguments they send none, because
+  kei-proxy derives the connector from the registered plan and refuses one in
+  the request.
 - **Credential release without a connector.** For a registered
   connector_binding tool the release may omit `connector`: leave the connector
   ID and capability empty and send the tool with its `tool_args`, and

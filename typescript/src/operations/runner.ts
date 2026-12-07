@@ -278,6 +278,12 @@ export class OperationRunner {
         result = await this.client.authorize(this.session, {
           tool: opts.tool ?? "",
           resource,
+          // The connector the release asks for, so a permit for that connector
+          // can match. Not with tool arguments: kei-proxy then derives the
+          // connector from the registered plan and refuses one in the request.
+          ...(opts.toolArgs === undefined
+            ? { connectorId: config.connectorId, capability }
+            : {}),
           ...(binding.bindingVersion === undefined
             ? {}
             : { bindingVersion: binding.bindingVersion }),

@@ -79,6 +79,8 @@ class FakeSocketClient:
         resource: str = "",
         parent_span: str = "",
         delegation_depth: int = 0,
+        connector_id: str = "",
+        capability: str = "",
         binding_version: str = "",
         tool_args: Mapping[str, Any] | None = None,
         tool_context: Mapping[str, Any] | None = None,
@@ -90,6 +92,8 @@ class FakeSocketClient:
                 "resource": resource,
                 "parent_span": parent_span,
                 "delegation_depth": delegation_depth,
+                "connector_id": connector_id,
+                "capability": capability,
                 "binding_version": binding_version,
                 "tool_args": tool_args,
                 "tool_context": tool_context,
@@ -213,6 +217,8 @@ async def test_allow_then_call() -> None:
             "resource": "repos/acme/repo",
             "parent_span": "p",
             "delegation_depth": 1,
+            "connector_id": "",
+            "capability": "",
             "binding_version": "",
             "tool_args": TOOL_ARGS,
             "tool_context": TOOL_CONTEXT,
@@ -569,6 +575,40 @@ async def test_without_tool_arguments_none_are_sent() -> None:
     assert socket.authorize_calls[0]["action"] == ""
     assert socket.release_calls[0]["tool_args"] is None
     assert socket.release_calls[0]["capability"] == "github.issues.get"
+
+
+@pytest.mark.parametrize("tool", ["", "issue"])
+async def test_authorize_names_the_released_connector_without_tool_arguments(tool: str) -> None:
+    # Without tool arguments the daemon decides a harness-executed tool from
+    # the connector target, so authorize names exactly what the release names.
+    from haikeilabs.agentware.kei import KeiProxySocketAuthorizeClient
+
+    daemon = WireDaemon()
+    client = KeiProxySocketAuthorizeClient(
+        env={"KEI_RUNTIME_TOKEN": "kh_test"}, transport=httpx.MockTransport(daemon.handle)
+    )
+    queries, _ = make_queries_spy()
+    runner = make_runner(client, make_connectors(queries), Provider())  # type: ignore[arg-type]
+    await runner.run(CALLER, ops.OP_GET_ISSUE, make_request(), tool=tool)
+
+    authorize = daemon.bodies["/v1/authorize"]
+    release = daemon.bodies["/v1/credentials:release"]
+    assert authorize["connector"] == {
+        "connector_id": "installed-github",
+        "capability": "github.issues.get",
+    }
+    assert authorize["connector"] == release["connector"]
+    assert authorize["resource"] == release["resource"] == "repos/acme/repo"
+
+
+async def test_authorize_names_no_connector_with_empty_tool_arguments() -> None:
+    # Any tool_args, even empty, select the plan path, which refuses a connector.
+    queries, _ = make_queries_spy()
+    socket = FakeSocketClient()
+    runner = make_runner(socket, make_connectors(queries), Provider())
+    await runner.run(CALLER, ops.OP_GET_ISSUE, make_request(), tool="issue", tool_args={})
+    assert socket.authorize_calls[0]["connector_id"] == ""
+    assert socket.authorize_calls[0]["capability"] == ""
 
 
 # A write operation that declares result_required (linear.issues.create

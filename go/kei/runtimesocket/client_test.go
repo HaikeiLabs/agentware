@@ -8,6 +8,7 @@ import (
 	"errors"
 	"log/slog"
 	"net/http"
+	"reflect"
 	"strings"
 	"sync"
 	"testing"
@@ -359,6 +360,37 @@ func TestSendToolsPostsManifestToRuntimeSocket(t *testing.T) {
 	body, ok := reqs[0].Body.(map[string]any)
 	if !ok || body["schema"] != "kei.tool-manifest/v3" {
 		t.Fatalf("body: %#v", reqs[0].Body)
+	}
+}
+
+func TestAuthorizeConnectorTarget(t *testing.T) {
+	d := startDaemon(t, sessionAnswer, jsonResponse(200, map[string]any{"schema": AuthorizeResponseSchema, "decision": "permit"}))
+	c := &Client{Env: tokenEnv(d.path)}
+	sess, err := c.OpenSession(context.Background(), Identity{Source: "test", ExternalID: "ada"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, bad := range []evaluator.AuthorizeRequest{
+		{Tool: "github.get_issue", Resource: "repos/o/r", ConnectorID: "conn-1"},
+		{Tool: "github.get_issue", Resource: "repos/o/r", Capability: "github.issues.get"},
+		{Tool: "github.get_issue", ConnectorID: "conn-1", Capability: "github.issues.get"},
+	} {
+		if _, err := c.Authorize(context.Background(), sess, bad); !errors.Is(err, ErrInvalidAuthorize) {
+			t.Errorf("Authorize(%+v) = %v, want ErrInvalidAuthorize", bad, err)
+		}
+	}
+	if _, err := c.Authorize(context.Background(), sess, evaluator.AuthorizeRequest{
+		Tool: "github.get_issue", Resource: "repos/o/r", ConnectorID: "conn-1", Capability: "github.issues.get",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	reqs := d.requests()
+	if len(reqs) != 2 {
+		t.Fatalf("requests = %d, want the session and one authorize", len(reqs))
+	}
+	body, _ := reqs[1].Body.(map[string]any)
+	if want := map[string]any{"connector_id": "conn-1", "capability": "github.issues.get"}; !reflect.DeepEqual(body["connector"], want) {
+		t.Errorf("connector = %v, want %v", body["connector"], want)
 	}
 }
 

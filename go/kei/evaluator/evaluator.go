@@ -93,6 +93,12 @@ type AuthorizeRequest struct {
 	ToolArgs    map[string]any
 	ToolContext map[string]any
 	Resources   []string
+	// ConnectorID and Capability name the exact connector target of a
+	// harness-executed tool call, with Resource. Set both or neither, and
+	// neither with ToolArgs: kei-proxy then derives the connector from the
+	// registered plan. Sent by the socket client only.
+	ConnectorID string
+	Capability  string
 	// WorkspaceID is accepted for parity; kei-proxy derives workspace scope
 	// from the runtime token.
 	WorkspaceID string
