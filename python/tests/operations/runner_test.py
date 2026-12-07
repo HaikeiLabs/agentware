@@ -749,3 +749,9 @@ async def test_snowflake_bad_key_pair_denies_without_leaking() -> None:
     assert secret not in str(exc.value)
     assert audit[0].decision == "deny"
     assert audit[0].outcome == "denied"
+
+
+def test_connector_entry_preserves_positional_operations_argument() -> None:
+    operations = {"example": OperationBinding(issues_pb2.GetIssueRequest, lambda conn: conn)}
+    entry = ConnectorEntry("id", "pat", "http_bearer", BASE_URL, "", operations)
+    assert entry.operations == operations

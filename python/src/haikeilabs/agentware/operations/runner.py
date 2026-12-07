@@ -141,8 +141,8 @@ class ConnectorEntry:
     kind: ConnectionKind
     base_url: str
     header_name: str = ""
-    engine: str = ""
     operations: dict[str, OperationBinding] = field(default_factory=dict)
+    engine: str = ""
 
 
 ConnectorConfig = Mapping[str, ConnectorEntry]
