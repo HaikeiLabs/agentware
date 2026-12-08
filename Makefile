@@ -1,7 +1,7 @@
 .PHONY: help evals evals-file-search evals-general evals-beta-tools evals-suite evals-suite-all-profiles evals-clean
 .PHONY: python-lint python-typecheck python-test python-format
 .PHONY: go-build go-test go-lint go-fmt go-vet
-.PHONY: version-check version-test version-set compat-check conformance-test
+.PHONY: version-check version-test version-set compat-check conformance-test agent-evals-test
 
 help:
 	@echo "Available targets:"
@@ -122,6 +122,10 @@ version-set:
 compat-check:
 	python3 scripts/release/compat.py check
 	python3 scripts/docs/guardrails_lint.py
+
+# The report and nightly scripts in .github/workflows/agent-evals.yaml.
+agent-evals-test:
+	node --test scripts/agent-evals/report_test.mjs
 
 conformance-test:
 	cd scripts/conformance && python3 -m unittest -v gate_test

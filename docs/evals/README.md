@@ -361,7 +361,11 @@ request closes or merges. A change to the workflow or to
 `evals/model-profiles.yaml` alone runs no suite on a pull request. The nightly
 sweep of `main` (09:00 UTC, or by hand) is the only run of every suite, 3
 times per case; a failing sweep opens or updates the "Nightly agent evals
-below 95%" issue. While a pull request has the `evals:tuning` label nothing
+below 90%" issue. Every suite must reach 90% (`EVAL_THRESHOLD`) on every gating
+profile. Profiles in the workflow's `REPORT_ONLY_PROFILES` (the Bedrock one)
+run and appear in the comment as informational, but a low score or an error
+there does not fail `agent-evals-report`. `make agent-evals-test` tests the
+report. While a pull request has the `evals:tuning` label nothing
 runs and the gate fails until the label is removed.
 
 ## Legacy CLI Options

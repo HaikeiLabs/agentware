@@ -26,6 +26,9 @@ jobs:
       - name: Test the version tool
         run: make version-test
 
+      - name: Test the agent-evals report
+        run: make agent-evals-test
+
       - name: Check every registry's version matches VERSION
         run: make version-check
 
