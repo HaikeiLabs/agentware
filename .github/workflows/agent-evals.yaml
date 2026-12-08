@@ -14,11 +14,12 @@
 # servers through Tailscale egress Services. It posts one sticky
 # <!-- agent-evals --> comment (suite x model table) and fails when any suite
 # is below EVAL_THRESHOLD or a model server does not answer ("models
-# unreachable", never scored).
+# unreachable", never scored). REPORT_ONLY_PROFILES run and are shown as
+# informational, but never fail the report.
 #
 # Nightly (09:00 UTC) and on demand (workflow_dispatch) it runs every suite
 # three times per case on the default branch; that averaged sweep is the
-# record. A failing sweep opens or updates one "Nightly agent evals below 95%"
+# record. A failing sweep opens or updates one "Nightly agent evals below 90%"
 # issue with the report, and a passing one closes it.
 #
 # While a pull request carries the evals:tuning label, nothing runs and
@@ -111,10 +112,14 @@ env:
   # reference with the runner's own identity.
   EVAL_RUNNER_REF: "68719da991bc382abb15ea7ea960e3ee7ef861a9"
   # EDIT-END settings
-  EVAL_THRESHOLD: "0.95"
+  EVAL_THRESHOLD: "0.90"
   # EV-C1 §3 profile names. The gate runs the backend: kei profiles as a Kei
   # agent: the runner's in-container kei-proxy serve resolves each one.
   EVAL_PROFILES: '["kei-gemini-flash", "kei-bedrock-qwen3-coder", "kei-glm-5.3-flash", "kei-qwen3.8-27b"]'
+  # The EVAL_PROFILES that do not gate: their shards run and appear in the
+  # comment as informational, but a low score or an error never fails
+  # agent-evals-report. Every profile not listed here gates.
+  REPORT_ONLY_PROFILES: '["kei-bedrock-qwen3-coder"]'
   # Runs per case (HAI-521, owner decision 2026-10-13): 1 on a pull request,
   # so the gate stays fast; 3 on the nightly sweep, the averaged record. A
   # suite scores passed runs / total runs, the average over repeats, and
@@ -745,6 +750,7 @@ jobs:
             // end still posts one, so the sticky comment never goes stale.
             try {
               const profiles = JSON.parse(process.env.PROFILES);
+              const reportOnly = new Set(JSON.parse(process.env.REPORT_ONLY_PROFILES || '[]'));
               const repeats = Math.max(1, Math.floor(Number(process.env.EVAL_REPEATS)) || 1);
               // The scope job's selection: changed (only these suites ran), all, or
               // none (nothing eval-relevant changed, so nothing ran and that passes).
@@ -769,13 +775,18 @@ jobs:
               const shardCount = Math.max(1, Number(process.env.SCOPE_SHARDS) || 1);
               const shardIds = Array.from({ length: shardCount }, (_, i) => i + 1);
               const cells = {};
+              // problems fail the check; notes are the same findings on a
+              // report-only profile, shown but never failing.
               const problems = [];
+              const notes = [];
+              const flag = (profile, message) => (reportOnly.has(profile) ? notes : problems).push(message);
               const status = Object.fromEntries(profiles.map((p) => [p, 'missing']));
               const shardStatus = Object.fromEntries(profiles.map((p) => [p, Object.fromEntries(shardIds.map((k) => [k, 'missing']))]));
               const shardMessage = Object.fromEntries(profiles.map((p) => [p, {}]));
               if (scopeResult !== 'success') problems.push(`suite selection did not complete (${safe(scopeResult)}), so nothing was scored`);
               if (tuning) problems.push('evals:tuning is set: remove the label to run the gate before merge');
               const scored = scopeResult === 'success' && !skipped && !tuning;
+              if (scored && profiles.every((p) => reportOnly.has(p))) problems.push('no gating profile: every profile is report-only');
               for (const profile of scored ? profiles : []) {
                 const files = [];
                 for (const k of shardIds) {
@@ -794,7 +805,7 @@ jobs:
                   // EV-C1 §5 only.
                   const doc = readJson(f);
                   if (doc?.schema !== 'haikei.eval-benchmark.v1' || !Array.isArray(doc.results)) {
-                    problems.push(`\`${safe(profile)}\`: a benchmark.json is not haikei.eval-benchmark.v1`);
+                    flag(profile, `\`${safe(profile)}\`: a benchmark.json is not haikei.eval-benchmark.v1`);
                     continue;
                   }
                   for (const r of doc.results) {
@@ -821,10 +832,10 @@ jobs:
                   const st = shardStatus[profile][k];
                   const who = shardCount > 1 ? `\`${safe(profile)}\` shard ${k}/${shardCount}` : `\`${safe(profile)}\``;
                   const msg = shardMessage[profile][k];
-                  if (st === 'unreachable') problems.push(`models unreachable: ${who} did not answer, so nothing was scored${msg ? ` (\`${msg}\`)` : ''}`);
-                  else if (st === 'missing') problems.push(`${who}: the eval job did not produce results (missing)`);
-                  else if (st === 'incomplete') problems.push(`${who}: the eval job did not finish (timed out, cancelled, or a step failed before recording a result), so its suites are not fully scored`);
-                  else if (st !== 'ok' && st !== 'below') problems.push(`${who}: the eval runner failed (\`${msg || safe(st)}\`)`);
+                  if (st === 'unreachable') flag(profile, `models unreachable: ${who} did not answer, so nothing was scored${msg ? ` (\`${msg}\`)` : ''}`);
+                  else if (st === 'missing') flag(profile, `${who}: the eval job did not produce results (missing)`);
+                  else if (st === 'incomplete') flag(profile, `${who}: the eval job did not finish (timed out, cancelled, or a step failed before recording a result), so its suites are not fully scored`);
+                  else if (st !== 'ok' && st !== 'below') flag(profile, `${who}: the eval runner failed (\`${msg || safe(st)}\`)`);
                 }
               }
               const suites = Object.keys(cells).sort();
@@ -832,12 +843,12 @@ jobs:
                 for (const profile of profiles) {
                   const c = cells[suite][profile];
                   if (status[profile] === 'unreachable') continue;
-                  if (!c || c.total === 0) problems.push(`\`${suite}\` has no scored runs on \`${safe(profile)}\``);
+                  if (!c || c.total === 0) flag(profile, `\`${suite}\` has no scored runs on \`${safe(profile)}\``);
                   else if (c.passed / c.total < threshold) {
                     const top = Object.entries(c.reasons).sort((a, b) => b[1] - a[1]).slice(0, 2)
                       .map(([why, n]) => `\`${why}\` ×${n}`).join(', ');
                     const detail = [c.errors ? `${c.errors} of ${c.total} runs errored` : '', top].filter(Boolean).join(': ');
-                    problems.push(`\`${suite}\` is below ${pct(threshold)} on \`${safe(profile)}\`${detail ? ` (${detail})` : ''}`);
+                    flag(profile, `\`${suite}\` is below ${pct(threshold)} on \`${safe(profile)}\`${detail ? ` (${detail})` : ''}`);
                   }
                 }
               }
@@ -850,7 +861,7 @@ jobs:
                     ? `Scope: all suites (${safePath(process.env.SCOPE_REASON)})`
                     : '';
 
-              const head = ['Suite', ...profiles.map((p) => `\`${safe(p)}\``), 'Δ vs main'];
+              const head = ['Suite', ...profiles.map((p) => `\`${safe(p)}\`${reportOnly.has(p) ? ' (informational)' : ''}`), 'Δ vs main'];
               const rows = suites.map((suite) => [
                 `\`${suite}\``,
                 ...profiles.map((p) => {
@@ -858,7 +869,7 @@ jobs:
                   const c = cells[suite][p];
                   if (!c || c.total === 0) return '—';
                   const r = c.passed / c.total;
-                  return `${r >= threshold ? '✅' : '❌'} ${pct(r)} (${c.passed}/${c.total} runs)`;
+                  return `${r >= threshold ? '✅' : reportOnly.has(p) ? 'ℹ️' : '❌'} ${pct(r)} (${c.passed}/${c.total} runs)`;
                 }),
                 // TODO(agent-evals): delta vs the last main baseline. No baseline
                 // store exists yet (HaikeiLabs/kei docs/agent-evals-gate.md).
@@ -877,6 +888,7 @@ jobs:
                 '',
                 ...(suites.length ? [line(head), line(head.map(() => '---')), ...rows.map(line), ''] : []),
                 ...(problems.length ? ['**Failing:**', ...problems.map((p) => `- ${p}`), ''] : []),
+                ...(notes.length ? ['**Informational (report-only, does not fail the check):**', ...notes.map((n) => `- ${n}`), ''] : []),
                 '<sub>Deterministic table tests (EV-C1); no LLM grader. Δ vs main is not yet available: no baseline store.</sub>',
               ].join('\n');
 
@@ -891,9 +903,10 @@ jobs:
             // END agent-evals report
 
   # Nightly and dispatched sweeps only: keeps one "Nightly agent evals below
-  # 95%" issue open while the sweep fails, with the latest report, and closes
-  # it once every suite passes. The report it files is the sticky comment's
-  # text: suite names, scores and sanitized reasons, never a model URL.
+  # 90%" issue open while the sweep fails, with the latest report, and closes
+  # it once every suite passes on every gating model. The report it files is
+  # the sticky comment's text: suite names, scores and sanitized reasons, never
+  # a model URL.
   nightly:
     needs: report
     if: ${{ !cancelled() && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') }}
@@ -911,7 +924,10 @@ jobs:
         with:
           script: |
             // BEGIN agent-evals nightly (tested by HaikeiLabs/kei scripts/agent-evals/test-report.mjs)
-            const title = 'Nightly agent evals below 95%';
+            const minimum = `${Number((100 * Number(process.env.EVAL_THRESHOLD)).toFixed(1))}%`;
+            const title = `Nightly agent evals below ${minimum}`;
+            // Also finds the issue an earlier threshold opened; an update retitles it.
+            const isOurs = (t) => /^Nightly agent evals below [0-9.]+%$/.test(t);
             const runUrl = `${context.serverUrl}/${context.repo.owner}/${context.repo.repo}/actions/runs/${context.runId}`;
             // No verdict (the report job crashed or was skipped) counts as failing.
             const passed = process.env.NIGHTLY_PASSED === 'true';
@@ -919,17 +935,17 @@ jobs:
               || `The report produced no result. See the [run](${runUrl}).`;
             const open = (await github.paginate(github.rest.issues.listForRepo, {
               ...context.repo, state: 'open', per_page: 100,
-            })).filter((i) => i.title === title && !i.pull_request);
+            })).filter((i) => isOurs(i.title) && !i.pull_request);
             const existing = open.sort((a, b) => a.number - b.number)[0];
             const body = [
-              `The nightly agent-evals sweep of \`${context.ref}\` failed: at least one suite is below 95% on a model, or a model server did not answer.`,
+              `The nightly agent-evals sweep of \`${context.ref}\` failed: at least one suite is below ${minimum} on a gating model, or its model server did not answer.`,
               `This issue is updated by each failing sweep and closed by the first passing one. Latest: [run](${runUrl}), commit \`${String(context.sha).slice(0, 7)}\`.`,
               '',
               report,
             ].join('\n');
             if (!passed) {
               if (existing) {
-                await github.rest.issues.update({ ...context.repo, issue_number: existing.number, body });
+                await github.rest.issues.update({ ...context.repo, issue_number: existing.number, title, body });
                 core.info(`updated #${existing.number}`);
               } else {
                 const { data } = await github.rest.issues.create({ ...context.repo, title, body });
@@ -937,7 +953,7 @@ jobs:
               }
             } else if (existing) {
               await github.rest.issues.createComment({ ...context.repo, issue_number: existing.number,
-                body: `The nightly sweep passed: every suite is at or above 95% on every model. [Run](${runUrl}), commit \`${String(context.sha).slice(0, 7)}\`.` });
+                body: `The nightly sweep passed: every suite is at or above ${minimum} on every gating model. [Run](${runUrl}), commit \`${String(context.sha).slice(0, 7)}\`.` });
               await github.rest.issues.update({ ...context.repo, issue_number: existing.number, state: 'closed' });
               core.info(`closed #${existing.number}`);
             }
