@@ -85,3 +85,25 @@ profiles:
     top_k: 20
     seed: 42
     thinking: true
+  # Cloudflare Workers AI through Kei profiles (OpenAI-compatible endpoint,
+  # api_key read by reference). They stand in for the two self-hosted models
+  # above once they pass in CI; until then the self-hosted ones stay.
+  # Workers AI picks the reasoning level for both models (it cannot be turned
+  # off for GLM-5.3), so no thinking switch is sent.
+  kei-cf-glm-5.3:
+    # Workers AI allows GLM-5.3 20 requests a minute per account: keep few
+    # requests in flight. The runner retries HTTP 429.
+    backend: kei
+    kei_model_profile: cf-glm-5.3
+    concurrency: 2
+    temperature: 0
+    seed: 42
+  kei-cf-qwen3.8-27b:
+    # The same model as qwen3.8-27b above, at Qwen's thinking-mode sampling.
+    # The OpenAI wire sends no top_k.
+    backend: kei
+    kei_model_profile: cf-qwen3.8-27b
+    concurrency: 4
+    temperature: 0.6
+    top_p: 0.95
+    seed: 42
