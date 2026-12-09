@@ -110,16 +110,24 @@ env:
   # backend (backend: kei profiles resolve their model and endpoint from
   # kei-proxy serve over the socket) and reading the model key by its secret
   # reference with the runner's own identity.
-  EVAL_RUNNER_REF: "68719da991bc382abb15ea7ea960e3ee7ef861a9"
+  # 755e522: main with the HTTP 429 retry (#396) and the kei-cf-* profiles (#397).
+  EVAL_RUNNER_REF: "755e5228b4e44ba2b1b0379959d10dd056d100a4"
   # EDIT-END settings
   EVAL_THRESHOLD: "0.90"
   # EV-C1 §3 profile names. The gate runs the backend: kei profiles as a Kei
   # agent: the runner's in-container kei-proxy serve resolves each one.
-  EVAL_PROFILES: '["kei-gemini-flash", "kei-bedrock-qwen3-coder", "kei-glm-5.3-flash", "kei-qwen3.8-27b"]'
+  EVAL_PROFILES: '["kei-gemini-flash", "kei-bedrock-qwen3-coder", "kei-glm-5.3-flash", "kei-qwen3.8-27b", "kei-cf-glm-5.3", "kei-cf-qwen3.8-27b"]'
   # The EVAL_PROFILES that do not gate: their shards run and appear in the
   # comment as informational, but a low score or an error never fails
   # agent-evals-report. Every profile not listed here gates.
-  REPORT_ONLY_PROFILES: '["kei-bedrock-qwen3-coder"]'
+  # The Workers AI profiles (kei-cf-*) start report-only: they gate once they
+  # pass in CI, and then replace the self-hosted GLM and Qwen profiles.
+  REPORT_ONLY_PROFILES: '["kei-bedrock-qwen3-coder", "kei-cf-glm-5.3", "kei-cf-qwen3.8-27b"]'
+  # Runner label for the kei-cf-* profiles. They need a kei-proxy whose agent
+  # has the cf-* Kei profiles assigned. Set the repository variable
+  # AGENT_EVALS_CF_RUNNER to the Cloudflare eval pool's label once it exists;
+  # until then they run on kei-agent-evals-kei.
+  CF_EVAL_RUNNER: ${{ vars.AGENT_EVALS_CF_RUNNER || 'kei-agent-evals-kei' }}
   # Runs per case (HAI-521, owner decision 2026-10-13): 1 on a pull request,
   # so the gate stays fast; 3 on the nightly sweep, the averaged record. A
   # suite scores passed runs / total runs, the average over repeats, and
@@ -312,8 +320,11 @@ jobs:
             // Shard-major, so the runners alternate between the model hosts.
             const profiles = JSON.parse(process.env.EVAL_PROFILES);
             // kei-* profiles resolve through kei-proxy: only kei-agent-evals-kei runs it.
+            // kei-cf-* (Workers AI) run on CF_EVAL_RUNNER: the Cloudflare eval pool.
             const profileRunner = Object.fromEntries(profiles.map((p) =>
-              [p, p.startsWith('kei-') ? 'kei-agent-evals-kei' : `kei-agent-evals${p === 'qwen3.8-27b' ? '-qwen' : ''}`]));
+              [p, p.startsWith('kei-cf-') ? process.env.CF_EVAL_RUNNER
+                : p.startsWith('kei-') ? 'kei-agent-evals-kei'
+                : `kei-agent-evals${p === 'qwen3.8-27b' ? '-qwen' : ''}`]));
             const include = bins.flatMap((b, i) => profiles.map((profile) => ({
               profile, shard: i + 1, shards, repeats: b.repeats, suites: b.suites.sort().join(' '),
               runner: profileRunner[profile] || 'kei-agent-evals' })));
