@@ -21,7 +21,7 @@ The current package configuration has these properties:
 - Runtime entrypoint: `dist/index.js`.
 - Type entrypoint: `dist/index.d.ts`.
 - Source root: `src/`; compiler output: `dist/`.
-- Runtime dependencies: `minimatch` and `zod`.
+- Runtime dependencies: `@bufbuild/protobuf`, `@haikeilabs/connector-contracts` and `zod`.
 - Supported Node baseline: Node 18 or newer, as declared by `engines`.
 - Existing package scripts: `build`, `test`, `lint`, and `format`.
 
