@@ -439,6 +439,8 @@ jobs:
           AWS_SECRET_ACCESS_KEY: ${{ steps.cf-aws.outputs.aws-secret-access-key }}
           AWS_SESSION_TOKEN: ${{ steps.cf-aws.outputs.aws-session-token }}
           AWS_REGION: us-east-1
+          # boto3 reads AWS_DEFAULT_REGION, not AWS_REGION.
+          AWS_DEFAULT_REGION: us-east-1
           KEI_RUNTIME_CONTROL_PLANE_URL: https://runtime.haikeilabs.com
           KEI_SECRETS_BACKEND: aws-secrets-manager
           # Loopback only, and not the port of a runner-wide daemon.
@@ -453,7 +455,7 @@ jobs:
           # No AWS CLI on the eval runner image: read the secret with boto3.
           KEI_RUNTIME_TOKEN=$(uv run --quiet --no-project --with 'boto3==1.40.*' python3 -c '
           import os, boto3
-          v = boto3.client("secretsmanager").get_secret_value(SecretId=os.environ["CF_EVAL_RUNTIME_SECRET"])
+          v = boto3.client("secretsmanager", region_name=os.environ["AWS_REGION"]).get_secret_value(SecretId=os.environ["CF_EVAL_RUNTIME_SECRET"])
           print(v["SecretString"].strip())')
           [[ -n "$KEI_RUNTIME_TOKEN" ]] || { echo "::error::the runtime credential secret is empty" >&2; exit 1; }
           echo "::add-mask::$KEI_RUNTIME_TOKEN"
