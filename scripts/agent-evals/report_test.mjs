@@ -32,6 +32,8 @@ const PROFILES = JSON.parse(setting('EVAL_PROFILES'));
 const REPORT_ONLY = setting('REPORT_ONLY_PROFILES');
 const BEDROCK = 'kei-bedrock-qwen3-coder';
 const GATING = ['kei-gemini-flash', 'kei-glm-5.3-flash', 'kei-qwen3.8-27b'];
+// Workers AI profiles: report-only until they pass in CI.
+const CLOUDFLARE = ['kei-cf-glm-5.3', 'kei-cf-qwen3.8-27b'];
 
 async function run(name, env, { github, payload = {} }) {
   const calls = { failed: null, outputs: {} };
@@ -92,10 +94,10 @@ async function report(results = {}, env = {}) {
   }
 }
 
-test('the gate is 0.90, and only the Bedrock profile is report-only', () => {
+test('the gate is 0.90, and only Bedrock and the Workers AI profiles are report-only', () => {
   assert.equal(THRESHOLD, '0.90');
-  assert.deepEqual(JSON.parse(REPORT_ONLY ?? '[]'), [BEDROCK]);
-  assert.deepEqual(PROFILES.filter((p) => p !== BEDROCK).sort(), GATING);
+  assert.deepEqual(JSON.parse(REPORT_ONLY ?? '[]'), [BEDROCK, ...CLOUDFLARE]);
+  assert.deepEqual(PROFILES.filter((p) => p !== BEDROCK && !CLOUDFLARE.includes(p)).sort(), GATING);
 });
 
 test('the eval job accepts the threshold', () => {
