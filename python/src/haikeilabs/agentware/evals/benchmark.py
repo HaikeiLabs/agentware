@@ -45,6 +45,8 @@ class CaseOutcome:
     """Runs that passed; defaults to all runs when ``passed``, else none."""
     errored_runs: int = -1
     """Runs that errored; defaults to all runs when ``errored``, else none."""
+    retries: int = 0
+    """Requests sent again after HTTP 429, over all runs of the case."""
 
     def __post_init__(self) -> None:
         if self.passed_runs < 0:
@@ -66,6 +68,10 @@ class SuiteResult:
     @property
     def passed(self) -> int:
         return sum(c.passed_runs for c in self.cases)
+
+    @property
+    def retries(self) -> int:
+        return sum(c.retries for c in self.cases)
 
     @property
     def errors(self) -> int:
@@ -120,7 +126,8 @@ def build_benchmark(
     2026-10-08); consumers ignore fields they do not know. So are
     ``cases[].runs`` and ``cases[].passed_runs`` (EV-C1 contract change,
     2026-10-10): suite counts are runs, and ``pass_rate`` is passed runs /
-    total runs.
+    total runs. ``retries`` (per suite) and ``cases[].retries`` are additive
+    too: requests the runner sent again after HTTP 429 (rate limited).
     """
     return {
         "schema": BENCHMARK_SCHEMA,
@@ -138,6 +145,7 @@ def build_benchmark(
                 "errors": r.errors,
                 "total": r.total,
                 "pass_rate": round(r.pass_rate, 4),
+                "retries": r.retries,
                 "cases": [
                     {
                         "id": c.id,
@@ -146,6 +154,7 @@ def build_benchmark(
                         "duration_ms": c.duration_ms,
                         "runs": c.runs,
                         "passed_runs": c.passed_runs,
+                        "retries": c.retries,
                     }
                     for c in r.cases
                 ],
