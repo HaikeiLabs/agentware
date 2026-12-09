@@ -128,6 +128,13 @@ env:
   # AGENT_EVALS_CF_RUNNER to the Cloudflare eval pool's label once it exists;
   # until then they run on kei-agent-evals-kei.
   CF_EVAL_RUNNER: ${{ vars.AGENT_EVALS_CF_RUNNER || 'kei-agent-evals-kei' }}
+  # The kei-cf-* shards start their own kei-proxy, as the Kei installation for
+  # the Cloudflare evals, on any runner: the job assumes this AWS role through
+  # GitHub OIDC (environment agent-evals-cf), reads that installation's runtime
+  # credential, and kei-proxy reads the Workers AI key with the same session.
+  # The runner itself holds no credential for them.
+  CF_EVAL_ROLE_ARN: ${{ vars.AGENT_EVALS_CF_ROLE_ARN }}
+  CF_EVAL_RUNTIME_SECRET: "kei/ci/agent-evals/cf-runtime-token"
   # Runs per case (HAI-521, owner decision 2026-10-13): 1 on a pull request,
   # so the gate stays fast; 3 on the nightly sweep, the averaged record. A
   # suite scores passed runs / total runs, the average over repeats, and
@@ -348,6 +355,14 @@ jobs:
       (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' ||
         github.event.pull_request.head.repo.full_name == github.repository)
     runs-on: ${{ matrix.runner }}
+    # The kei-cf-* shards exchange the job's GitHub OIDC token for the AWS role
+    # CF_EVAL_ROLE_ARN, which trusts only this repository's jobs in the
+    # environment agent-evals-cf. Every other shard runs without an
+    # environment and never asks for a token.
+    environment: ${{ startsWith(matrix.profile, 'kei-cf-') && 'agent-evals-cf' || '' }}
+    permissions:
+      contents: read
+      id-token: write
     # A pull request runs one repeat of the suites it changes, split into
     # shards of about EVAL_SHARD_RUNS runs, and gets 60
     # minutes: room for a busy model host (shards on a saturated host hit 30
@@ -396,6 +411,69 @@ jobs:
           ref: ${{ env.EVAL_RUNNER_REF }}
           path: _eval/runner
           persist-credentials: false
+
+      # kei-cf-* only. The session goes to step outputs, never to GITHUB_ENV,
+      # so only the next step and the kei-proxy it starts hold it. Two hours:
+      # the nightly shard runs up to 110 minutes.
+      - name: Assume the Cloudflare eval role
+        id: cf-aws
+        if: startsWith(matrix.profile, 'kei-cf-')
+        uses: aws-actions/configure-aws-credentials@dc15517bef6b1d2dbba9c6871a971c61ecfbc08e # v6.3.2
+        with:
+          role-to-assume: ${{ env.CF_EVAL_ROLE_ARN }}
+          aws-region: us-east-1
+          role-duration-seconds: 7200
+          output-credentials: true
+          output-env-credentials: false
+
+      # kei-cf-* only: start kei-proxy serve as the Cloudflare evals
+      # installation on a socket of this job's own, and point the eval runner
+      # at it. The runtime credential is read with the session above, masked,
+      # passed only to kei-proxy and never printed; the bootstrap output is
+      # reduced to non-secret status fields. Fails closed: without the socket
+      # the shard reports blocked.
+      - name: Start kei-proxy for the Cloudflare profiles
+        if: startsWith(matrix.profile, 'kei-cf-')
+        env:
+          AWS_ACCESS_KEY_ID: ${{ steps.cf-aws.outputs.aws-access-key-id }}
+          AWS_SECRET_ACCESS_KEY: ${{ steps.cf-aws.outputs.aws-secret-access-key }}
+          AWS_SESSION_TOKEN: ${{ steps.cf-aws.outputs.aws-session-token }}
+          AWS_REGION: us-east-1
+          KEI_RUNTIME_CONTROL_PLANE_URL: https://runtime.haikeilabs.com
+          KEI_SECRETS_BACKEND: aws-secrets-manager
+          # Loopback only, and not the port of a runner-wide daemon.
+          KEI_PROXY_LISTEN_ADDR: 127.0.0.1:8086
+        run: |
+          set -euo pipefail
+          umask 077
+          base="$RUNNER_TEMP/kei-proxy-cf"
+          export KEI_RUNTIME_SOCKET_PATH="$base/run/runtime.sock" KEI_RUNTIME_STATE_DIR="$base/state"
+          mkdir -p "$base/run" "$KEI_RUNTIME_STATE_DIR"
+          command -v kei-proxy >/dev/null || { echo "::error::kei-proxy is not on this runner" >&2; exit 1; }
+          # No AWS CLI on the eval runner image: read the secret with boto3.
+          KEI_RUNTIME_TOKEN=$(uv run --quiet --no-project --with 'boto3==1.40.*' python3 -c '
+          import os, boto3
+          v = boto3.client("secretsmanager").get_secret_value(SecretId=os.environ["CF_EVAL_RUNTIME_SECRET"])
+          print(v["SecretString"].strip())')
+          [[ -n "$KEI_RUNTIME_TOKEN" ]] || { echo "::error::the runtime credential secret is empty" >&2; exit 1; }
+          echo "::add-mask::$KEI_RUNTIME_TOKEN"
+          export KEI_RUNTIME_TOKEN
+          if ! out=$(kei-proxy runtime bootstrap 2>/dev/null); then
+            echo "::error::kei-proxy runtime bootstrap failed for the Cloudflare evals installation" >&2
+            exit 1
+          fi
+          printf '%s' "$out" | jq -c '{installation_id, status, binding_status, workspace_id: (.workspace_id // null)}'
+          nohup kei-proxy serve >"$base/serve.log" 2>&1 &
+          for _ in $(seq 1 30); do
+            if curl -fsS --unix-socket "$KEI_RUNTIME_SOCKET_PATH" http://localhost/readyz >/dev/null 2>&1; then
+              echo "KEI_RUNTIME_SOCKET_PATH=$KEI_RUNTIME_SOCKET_PATH" >> "$GITHUB_ENV"
+              echo "kei-proxy: serving on $KEI_RUNTIME_SOCKET_PATH"
+              exit 0
+            fi
+            sleep 1
+          done
+          echo "::error::kei-proxy serve did not become ready in 30 seconds" >&2
+          exit 1
 
       # Resolve the profile's base_url_env (EV-C1 §3) and ask the server for its
       # models before running anything, so a down server is reported as
