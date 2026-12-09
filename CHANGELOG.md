@@ -12,6 +12,7 @@ one shared version across npm, PyPI, Go and crates.io.
 
 ### Fixed
 
+- TypeScript: `@haikeilabs/agentware` no longer depends on `minimatch`. The package declared it but never imported it, and the pinned 10.2.3 is affected by GHSA-g3hv-75wg-m249 and GHSA-c859-jr93-m5j4, which are fixed only in 11.x (Node 20 or later, while the package supports Node 18). The development lockfile also moves `cross-spawn` to 7.1.2 (GHSA-ghv9-86vm-4v8m, GHSA-m6qr-m48x-3xhh, GHSA-w3gc-668g-rf8f) and `@typescript-eslint` to 8.75, which brings `minimatch` 11.0.12. The pi SDK runtime example moves to `@earendil-works/pi-coding-agent` 1.8.0, which pins the patched `cross-spawn` and `minimatch`.
 - The operation runners (Go, Python, TypeScript) name the connector on authorize for a call without tool arguments: the same connector ID, capability and resource that the credential release sends. A permit that names a connector can now match a harness-executed tool; before, it never did, because authorize sent no connector. With tool arguments nothing changes: kei-proxy derives the connector from the registered plan. The Go and TypeScript socket clients accept the target on authorize as Python already did (Go `AuthorizeRequest.ConnectorID` and `Capability`, TypeScript `connectorId` and `capability`), and refuse an incomplete one before any request (Go `ErrInvalidAuthorize`). A custom Python `OperationSocketClient` must accept `connector_id` and `capability` on `authorize`, and a custom Go or TypeScript client must forward the new fields.
 
 ## [0.20.0] - 2026-12-03
