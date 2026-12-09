@@ -1215,12 +1215,21 @@ class TestBenchmark:
             "errors",
             "total",
             "pass_rate",
+            "retries",
             "cases",
         }
         assert (suite["passed"], suite["failed"], suite["errors"], suite["total"]) == (1, 1, 1, 3)
         assert suite["pass_rate"] == pytest.approx(1 / 3, abs=1e-4)
         for case in suite["cases"]:
-            assert set(case) == {"id", "passed", "reason", "duration_ms", "runs", "passed_runs"}
+            assert set(case) == {
+                "id",
+                "passed",
+                "reason",
+                "duration_ms",
+                "runs",
+                "passed_runs",
+                "retries",
+            }
         assert [(c["runs"], c["passed_runs"]) for c in suite["cases"]] == [(1, 1), (1, 0), (1, 0)]
         assert [c["duration_ms"] for c in suite["cases"]] == [1200, 300, 0]
         json.dumps(bench)  # serializable
@@ -1673,6 +1682,7 @@ class TestSampling:
                 "duration_ms": result["cases"][0]["duration_ms"],
                 "runs": 3,
                 "passed_runs": 3,
+                "retries": 0,
             }
         ]
 

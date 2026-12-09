@@ -329,13 +329,30 @@ agentware-evals --suite fixtures/evals/suite-v1 --model-profile gemini-flash --o
 
 Native profiles (`vllm`, `llamacpp`, ...) work as before.
 
+### Rate limits (HTTP 429)
+
+A hosted endpoint with a per-minute request limit answers `429 Too Many
+Requests` when a run's parallel cases outpace it. The runner sends that
+request again instead of scoring the case as an error: it waits for the
+server's `Retry-After` when there is one, otherwise for an exponential backoff
+with full jitter (a random wait of up to 2, 4, 8, ... seconds), never more than
+60 seconds at a time, and gives up after 6 requests in all. The case then
+errors with the last 429, as before. The request is sent unchanged, so a
+retried case is graded like any other.
+
+Only 429 is retried. Every other HTTP status, including the other 4xx, and
+every transport error fails the run at once. Retries are counted in the
+benchmark (`retries`), so a run slowed by rate limiting is visible. Lower
+`--jobs` (or the profile's `concurrency`) when retries are frequent.
+
 ### Benchmark output (`haikei.eval-benchmark.v1`)
 
 ```json
 {"schema": "haikei.eval-benchmark.v1", "harness": "agentware",
  "model_profile": "glm-5.3-flash", "model": "...", "created_at": "ISO", "git_sha": "...",
  "results": [{"suite": "...", "kind": "agent", "passed": 0, "failed": 0, "errors": 0,
-              "total": 0, "pass_rate": 0.0, "cases": [{"id": "...", "passed": true, "reason": "", "duration_ms": 0}]}]}
+              "total": 0, "pass_rate": 0.0, "retries": 0,
+              "cases": [{"id": "...", "passed": true, "reason": "", "duration_ms": 0, "retries": 0}]}]}
 ```
 
 `git_sha` is the runner checkout's HEAD, read when the run **starts**. It
@@ -345,7 +362,9 @@ files don't count, so results written into the checkout don't trigger it.
 `pass_rate` is passed runs / total runs. `cases[].runs` and
 `cases[].passed_runs` give each case's share; `cases[].passed` is true only
 when every run passed.
-`cases[].duration_ms` is the case's wall time summed across repeats. These
+`cases[].duration_ms` is the case's wall time summed across repeats.
+`retries` (per suite) and `cases[].retries` count requests the runner sent
+again after an HTTP 429 (see "Rate limits" below). These
 are additive v1 fields (EV-C1 contract changes); consumers ignore
 fields they don't know. `benchmark.md` holds the same numbers as a table,
 with the mean case time, plus the failing cases with

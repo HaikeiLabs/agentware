@@ -45,6 +45,7 @@ def combine_repeats(case_id: str, runs: list[EvalResult]) -> CaseOutcome:
         runs=total,
         passed_runs=passed_runs,
         errored_runs=len(errored),
+        retries=sum(run.retries for run in runs),
     )
 
 

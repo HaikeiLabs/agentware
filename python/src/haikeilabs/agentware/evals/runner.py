@@ -12,6 +12,7 @@ from typing import Any
 
 from haikeilabs.agentware.evals.expectations import ContentChecks, check_content
 from haikeilabs.agentware.evals.models import BaseModelClient, ModelBackend, create_model_client
+from haikeilabs.agentware.evals.retry import RetryingClient, RetryPolicy
 from haikeilabs.agentware.middleware import (
     Action,
     CallerContext,
@@ -298,6 +299,8 @@ class EvalResult:
     """Repeats that passed (defaults to 1 for a success, else 0)."""
     repeats: int = 1
     """Repeats run."""
+    retries: int = 0
+    """Requests the runner sent again after HTTP 429 (rate limited)."""
 
     def __post_init__(self) -> None:
         if self.passes is None:
@@ -334,8 +337,10 @@ class EvalRunner:
         client_factory: Callable[[str], BaseModelClient] | None = None,
         api_key: str | None = None,
         api_key_provider: Callable[[], str] | None = None,
+        retry_policy: RetryPolicy | None = None,
     ):
         self.base_url = base_url
+        self.retry_policy = retry_policy or RetryPolicy()
         self._api_key = api_key
         # Read for every new client, so a Kei key is read again when due.
         self._api_key_provider = api_key_provider
@@ -351,13 +356,16 @@ class EvalRunner:
         self.client_factory = client_factory
         self.results: list[EvalResult] = []
 
-    def _client(self, model: str) -> BaseModelClient:
+    def _client(self, model: str) -> RetryingClient:
+        """A new client for one run; it retries HTTP 429 per ``retry_policy``."""
         if self.client_factory is not None:
-            return self.client_factory(model)
-        key = self._api_key_provider() if self._api_key_provider else self._api_key
-        return create_model_client(
-            self.backend, model, self.base_url, api_key=key or None, timeout=self.timeout
-        )
+            inner: BaseModelClient = self.client_factory(model)
+        else:
+            key = self._api_key_provider() if self._api_key_provider else self._api_key
+            inner = create_model_client(
+                self.backend, model, self.base_url, api_key=key or None, timeout=self.timeout
+            )
+        return RetryingClient(inner, self.retry_policy)
 
     def run_case(
         self, case: EvalCase, model: str, tool_executor: Callable[[str, dict[str, Any]], str]
@@ -600,6 +608,7 @@ class EvalRunner:
                 duration_ms=int((time.time() - start) * 1000),
                 errored=True,
                 final_text=final_text,
+                retries=client.retries,
             )
 
         ok, reason = score_table_case(case, calls, final_text, finished)
@@ -614,6 +623,7 @@ class EvalRunner:
             error=reason,
             duration_ms=int((time.time() - start) * 1000),
             final_text=final_text,
+            retries=client.retries,
         )
 
     def _sampling(self) -> dict[str, Any]:

@@ -2,8 +2,10 @@
 Model backends and Agent executor for evals.
 """
 
+import email.utils
 import json
 import os
+import time
 import urllib.error
 import urllib.request
 from abc import ABC, abstractmethod
@@ -21,6 +23,42 @@ class ModelBackend(str, Enum):
     LMSTUDIO = "lmstudio"
     LLAMACPP = "llamacpp"
     CUSTOM = "custom"
+
+
+def parse_retry_after(value: str | None) -> float | None:
+    """Seconds to wait from a ``Retry-After`` header: delay-seconds or an
+    HTTP-date (a past date is 0). ``None`` when absent or unusable."""
+    if value is None or not value.strip():
+        return None
+    text = value.strip()
+    try:
+        seconds = float(text)
+    except ValueError:
+        try:
+            when = email.utils.parsedate_to_datetime(text)
+        except (TypeError, ValueError):
+            return None
+        return max(0.0, when.timestamp() - time.time())
+    return seconds if seconds >= 0 else None
+
+
+class ModelHTTPError(RuntimeError):
+    """A model endpoint answered with an HTTP error status.
+
+    The message is ``HTTP <status>: <body>``, as before; ``status`` and
+    ``retry_after`` (seconds, from the ``Retry-After`` header) let a caller
+    decide whether to retry."""
+
+    def __init__(self, status: int, body: str, retry_after: float | None = None):
+        super().__init__(f"HTTP {status}: {body}")
+        self.status = status
+        self.retry_after = retry_after
+
+    @classmethod
+    def from_http_error(cls, error: urllib.error.HTTPError) -> "ModelHTTPError":
+        headers = error.headers
+        retry_after = parse_retry_after(headers.get("Retry-After") if headers else None)
+        return cls(error.code, error.read().decode("utf-8", "replace"), retry_after)
 
 
 @dataclass
@@ -113,7 +151,7 @@ class OpenAIClient(BaseModelClient):
             with urllib.request.urlopen(req, timeout=self.timeout) as resp:
                 data = json.loads(resp.read().decode("utf-8"))
         except urllib.error.HTTPError as e:
-            raise RuntimeError(f"HTTP {e.code}: {e.read().decode('utf-8')}")
+            raise ModelHTTPError.from_http_error(e)
 
         choice = data["choices"][0]
 
@@ -210,7 +248,7 @@ class AnthropicClient(BaseModelClient):
             with urllib.request.urlopen(req, timeout=self.timeout) as resp:
                 data = json.loads(resp.read().decode("utf-8"))
         except urllib.error.HTTPError as e:
-            raise RuntimeError(f"HTTP {e.code}: {e.read().decode('utf-8')}")
+            raise ModelHTTPError.from_http_error(e)
 
         content = ""
         tool_calls = []
@@ -318,7 +356,7 @@ class OllamaClient(BaseModelClient):
             with urllib.request.urlopen(req, timeout=self.timeout) as resp:
                 data = json.loads(resp.read().decode("utf-8"))
         except urllib.error.HTTPError as e:
-            raise RuntimeError(f"HTTP {e.code}: {e.read().decode('utf-8')}")
+            raise ModelHTTPError.from_http_error(e)
 
         message = data.get("message", {})
         content = message.get("content", "")
@@ -398,7 +436,7 @@ class VLLMClient(BaseModelClient):
             with urllib.request.urlopen(req, timeout=self.timeout) as resp:
                 data = json.loads(resp.read().decode("utf-8"))
         except urllib.error.HTTPError as e:
-            raise RuntimeError(f"HTTP {e.code}: {e.read().decode('utf-8')}")
+            raise ModelHTTPError.from_http_error(e)
 
         choice = data["choices"][0]
 
@@ -488,7 +526,7 @@ class LlamaCPPClient(VLLMClient):
         try:
             resp = urllib.request.urlopen(req, timeout=self.timeout)
         except urllib.error.HTTPError as e:
-            raise Exception(f"HTTP {e.code}: {e.read().decode()}")
+            raise ModelHTTPError.from_http_error(e)
 
         data = json.loads(resp.read().decode())
 
