@@ -26,6 +26,15 @@ from ._caller import (
     delegated,
     resolve_caller,
 )
+from ._policy import (
+    BUILTIN_PREFIX,
+    BUILTIN_TOOLS,
+    BuiltinTool,
+    ToolGate,
+    deny_text,
+    policy_tool_name,
+    redact_builtin_payloads,
+)
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
     from .agent import UngovernedSubagentError, create_governed_deep_agent, govern_subagents
@@ -33,14 +42,21 @@ if TYPE_CHECKING:  # pragma: no cover - typing only
     from .guardrails import AgentwareGuardrailsMiddleware, GuardrailConfig
 
 __all__ = [
+    "BUILTIN_PREFIX",
+    "BUILTIN_TOOLS",
     "AgentwareGuardrailsMiddleware",
     "AgentwareToolMiddleware",
+    "BuiltinTool",
     "CallerSource",
     "GovernanceConfig",
     "GuardrailConfig",
     "MissingCallerError",
+    "ToolGate",
     "UngovernedSubagentError",
     "call_caller",
+    "deny_text",
+    "policy_tool_name",
+    "redact_builtin_payloads",
     "create_governed_deep_agent",
     "current_delegated",
     "delegated",
