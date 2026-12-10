@@ -77,6 +77,10 @@ azure = [
 gcp = [
     "google-cloud-secret-manager>=2.18",
 ]
+# haikeilabs.agentware.integrations.deepagents: LangChain Deep Agents middleware.
+deepagents = [
+    "deepagents>=0.7.1,<0.8; python_version >= '3.11'",
+]
 # haikeilabs.agentware.operations.adapters: optional framework adapters.
 langchain = [
     "langchain-core>=0.3",
