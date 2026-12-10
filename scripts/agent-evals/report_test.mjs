@@ -31,9 +31,7 @@ const THRESHOLD = setting('EVAL_THRESHOLD');
 const PROFILES = JSON.parse(setting('EVAL_PROFILES'));
 const REPORT_ONLY = setting('REPORT_ONLY_PROFILES');
 const BEDROCK = 'kei-bedrock-qwen3-coder';
-const GATING = ['kei-gemini-flash', 'kei-glm-5.3-flash', 'kei-qwen3.8-27b'];
-// Workers AI profiles: report-only until they pass in CI.
-const CLOUDFLARE = ['kei-cf-glm-5.3', 'kei-cf-qwen3.8-27b'];
+const GATING = ['kei-cf-glm-5.3', 'kei-cf-qwen3.8-27b', 'kei-gemini-flash'];
 
 async function run(name, env, { github, payload = {} }) {
   const calls = { failed: null, outputs: {} };
@@ -94,10 +92,10 @@ async function report(results = {}, env = {}) {
   }
 }
 
-test('the gate is 0.90, and only Bedrock and the Workers AI profiles are report-only', () => {
+test('the gate is 0.90, and only the Bedrock profile is report-only', () => {
   assert.equal(THRESHOLD, '0.90');
-  assert.deepEqual(JSON.parse(REPORT_ONLY ?? '[]'), [BEDROCK, ...CLOUDFLARE]);
-  assert.deepEqual(PROFILES.filter((p) => p !== BEDROCK && !CLOUDFLARE.includes(p)).sort(), GATING);
+  assert.deepEqual(JSON.parse(REPORT_ONLY ?? '[]'), [BEDROCK]);
+  assert.deepEqual(PROFILES.filter((p) => p !== BEDROCK).sort(), GATING);
 });
 
 test('the eval job accepts the threshold', () => {
@@ -158,10 +156,10 @@ for (const [what, result] of Object.entries({
 
 test('only the gating profile is listed as failing when both are below', async () => {
   const { failed, body } = await report({
-    [BEDROCK]: { status: 'below', passed: 1 }, 'kei-glm-5.3-flash': { status: 'below', passed: 8 } });
-  assert.match(failed, /kei-glm-5\.3-flash/);
+    [BEDROCK]: { status: 'below', passed: 1 }, 'kei-cf-glm-5.3': { status: 'below', passed: 8 } });
+  assert.match(failed, /kei-cf-glm-5\.3/);
   assert.doesNotMatch(failed, /bedrock/);
-  assert.match(body, /\*\*Failing:\*\*\n- [^\n]*kei-glm-5\.3-flash/);
+  assert.match(body, /\*\*Failing:\*\*\n- [^\n]*kei-cf-glm-5\.3/);
   assert.match(body, /\*\*Informational[^\n]*\n- [^\n]*kei-bedrock-qwen3-coder/);
 });
 
