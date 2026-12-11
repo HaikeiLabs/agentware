@@ -7,9 +7,13 @@ counterpart of the TypeScript SDK's ``KeiProxySocketAuthorizeClient``
 harness needs:
 
 - ``PUT`` / ``DELETE /v1/session``: open and close a named runtime session
-  (``kei.session/v2``) for an explicit ``source`` / ``external_id`` identity.
-  The daemon resolves the Kei user from that identity; requests in the
-  session carry ``X-Kei-Session`` and never name the user themselves.
+  (``kei.session/v2``) for an explicit identity: a user, named by
+  ``source`` / ``external_id`` (:class:`KeiProxySocketIdentity`), or a Kei
+  service principal, named by ``service_principal_name`` or
+  ``service_principal_id`` (:class:`KeiProxyServicePrincipalIdentity`), for
+  a headless bot that acts as itself rather than for a user. The daemon
+  resolves the subject from that identity; requests in the session carry
+  ``X-Kei-Session`` and never name the subject themselves.
 - ``POST /v1/authorize``: one ``kei.authorize-request/v1`` decision.
 - ``POST /v1/credentials:release``: a credential release in a named session.
 - ``GET /v1/models`` and ``POST /v1/chat/completions``: the model routes,
@@ -59,16 +63,22 @@ __all__ = [
     "SESSION_HEADER",
     "SESSION_NOT_FOUND",
     "SESSION_SCHEMA",
+    "SERVICE_PRINCIPAL_ID_ENV",
+    "SERVICE_PRINCIPAL_NAME_ENV",
     "KeiProxySocketAuthorizationClient",
     "KeiProxySocketAuthorizeClient",
     "KeiProxySocketError",
     "KeiProxySocketIdentity",
     "KeiProxySocketSession",
+    "KeiProxyServicePrincipalIdentity",
+    "SessionIdentity",
     "select_authorization_client",
 ]
 
 DEFAULT_RUNTIME_SOCKET_PATH = "/run/kei-proxy/runtime.sock"
 RUNTIME_SOCKET_PATH_ENV = "KEI_RUNTIME_SOCKET_PATH"
+SERVICE_PRINCIPAL_NAME_ENV = "KEI_SERVICE_PRINCIPAL_NAME"
+SERVICE_PRINCIPAL_ID_ENV = "KEI_SERVICE_PRINCIPAL_ID"
 SESSION_HEADER = "X-Kei-Session"
 SESSION_SCHEMA = "kei.session/v2"
 AUTHORIZE_REQUEST_SCHEMA = "kei.authorize-request/v1"
@@ -114,23 +124,79 @@ class KeiProxySocketIdentity:
 
 
 @dataclass(frozen=True)
+class KeiProxyServicePrincipalIdentity:
+    """A Kei service principal a runtime session is for, by name or by id.
+
+    Exactly one of ``name`` and ``id`` is set; anything else raises
+    ``ValueError``. The session opened for it sends only
+    ``service_principal_name`` or ``service_principal_id``: no user, source
+    or external id. The daemon refuses (``invalid_session``) a principal that
+    is missing, disabled, expired or not bound to this runtime's agent.
+    """
+
+    name: str = ""
+    id: str = ""
+
+    def __post_init__(self) -> None:
+        name_set = isinstance(self.name, str) and bool(self.name.strip())
+        id_set = isinstance(self.id, str) and bool(self.id.strip())
+        if name_set == id_set:
+            raise ValueError("a service principal needs exactly one non-empty name or id")
+
+    def session_fields(self) -> dict[str, str]:
+        """The selector sent in the ``kei.session/v2`` body."""
+        if self.name:
+            return {"service_principal_name": self.name}
+        return {"service_principal_id": self.id}
+
+
+SessionIdentity = KeiProxySocketIdentity | KeiProxyServicePrincipalIdentity
+"""Who a runtime session is for: a user (source/external id) or a service principal."""
+
+
+@dataclass(frozen=True)
 class KeiProxySocketSession:
-    """A named daemon session, as ``PUT /v1/session`` returned it."""
+    """A named daemon session, as ``PUT /v1/session`` returned it.
+
+    A user session carries ``source`` and ``external_id``; a service-principal
+    session leaves them empty and carries ``service_principal``.
+    """
 
     source: str
     external_id: str
     session_id: str
+    service_principal: KeiProxyServicePrincipalIdentity | None = None
 
     @property
-    def identity(self) -> KeiProxySocketIdentity:
+    def identity(self) -> SessionIdentity:
+        if self.service_principal is not None:
+            return self.service_principal
         return KeiProxySocketIdentity(self.source, self.external_id)
+
+    @property
+    def is_named(self) -> bool:
+        """Whether this session names its subject and has a daemon session id."""
+        if not self.session_id:
+            return False
+        if self.service_principal is not None:
+            return True
+        return bool(self.source) and bool(self.external_id)
+
+
+def _session_key(identity: SessionIdentity) -> tuple[str, str, str]:
+    """The session-cache key: user and service-principal identities never collide."""
+    if isinstance(identity, KeiProxyServicePrincipalIdentity):
+        if identity.name:
+            return ("service_principal", "name", identity.name)
+        return ("service_principal", "id", identity.id)
+    return ("user", identity.source, identity.external_id)
 
 
 class KeiProxySocketAuthorizeClient:
     """Async client for the kei-proxy daemon's Unix socket.
 
     One session is cached per ``(source, external_id)``, as in the TypeScript
-    SDK. Every method raises :class:`KeiProxySocketError` instead of returning
+    SDK, and one per service principal. Every method raises :class:`KeiProxySocketError` instead of returning
     a partial answer.
     """
 
@@ -162,7 +228,7 @@ class KeiProxySocketAuthorizeClient:
         self._model_timeout = model_timeout
         self._env = env
         self._transport = transport
-        self._sessions: dict[tuple[str, str], KeiProxySocketSession] = {}
+        self._sessions: dict[tuple[str, str, str], KeiProxySocketSession] = {}
 
     def __repr__(self) -> str:
         return f"{type(self).__name__}(socket_path={self._socket_path!r})"
@@ -173,24 +239,30 @@ class KeiProxySocketAuthorizeClient:
 
     # Sessions -------------------------------------------------------------
 
-    async def open_session(self, identity: KeiProxySocketIdentity) -> KeiProxySocketSession:
-        """Create, or reuse, the daemon session for ``identity``."""
-        source, external_id = identity.source, identity.external_id
-        if not isinstance(source, str) or not source.strip():
-            raise ValueError("a socket session needs a non-empty source")
-        if not isinstance(external_id, str) or not external_id.strip():
-            raise ValueError("a socket session needs a non-empty external_id")
-        key = (source, external_id)
+    async def open_session(self, identity: SessionIdentity) -> KeiProxySocketSession:
+        """Create, or reuse, the daemon session for ``identity``.
+
+        A :class:`KeiProxySocketIdentity` opens a user session
+        (``source``/``external_id``); a :class:`KeiProxyServicePrincipalIdentity`
+        opens a service-principal session that sends only its name or id.
+        """
+        principal: KeiProxyServicePrincipalIdentity | None = None
+        if isinstance(identity, KeiProxyServicePrincipalIdentity):
+            principal = identity
+            source = external_id = ""
+            request: dict[str, Any] = {"schema": SESSION_SCHEMA, **identity.session_fields()}
+        else:
+            source, external_id = identity.source, identity.external_id
+            if not isinstance(source, str) or not source.strip():
+                raise ValueError("a socket session needs a non-empty source")
+            if not isinstance(external_id, str) or not external_id.strip():
+                raise ValueError("a socket session needs a non-empty external_id")
+            request = {"schema": SESSION_SCHEMA, "source": source, "external_id": external_id}
+        key = _session_key(identity)
         cached = self._sessions.get(key)
         if cached is not None:
             return cached
-        body = _json_object(
-            await self._send(
-                "PUT",
-                "/v1/session",
-                json_body={"schema": SESSION_SCHEMA, "source": source, "external_id": external_id},
-            )
-        )
+        body = _json_object(await self._send("PUT", "/v1/session", json_body=request))
         session_id = body.get("session_id")
         if (
             body.get("schema") != SESSION_SCHEMA
@@ -200,7 +272,7 @@ class KeiProxySocketAuthorizeClient:
             raise KeiProxySocketError(
                 "malformed_response", "the daemon returned an invalid session"
             )
-        session = KeiProxySocketSession(source, external_id, session_id)
+        session = KeiProxySocketSession(source, external_id, session_id, principal)
         self._sessions[key] = session
         return session
 
@@ -212,9 +284,9 @@ class KeiProxySocketAuthorizeClient:
             return
         _check_status(response)
 
-    def forget_session(self, identity: KeiProxySocketIdentity) -> None:
+    def forget_session(self, identity: SessionIdentity) -> None:
         """Drop the cached session for ``identity``; the next call opens a new one."""
-        self._sessions.pop((identity.source, identity.external_id), None)
+        self._sessions.pop(_session_key(identity), None)
 
     # Authorize ------------------------------------------------------------
 
@@ -251,7 +323,7 @@ class KeiProxySocketAuthorizeClient:
         binding the caller was built against; when set, the daemon denies with
         ``binding_stale`` if it serves a different binding.
         """
-        if not session.source or not session.external_id or not session.session_id:
+        if not session.is_named:
             raise ValueError("socket authorize needs an explicit named session")
         if not isinstance(connector_id, str) or not isinstance(capability, str):
             raise ValueError("connector_id and capability must be strings")
@@ -340,7 +412,7 @@ class KeiProxySocketAuthorizeClient:
         ``capability`` are set or neither is; anything else raises
         ``ValueError`` before any request.
         """
-        if not session.source or not session.external_id or not session.session_id:
+        if not session.is_named:
             raise ValueError("socket release_credential needs an explicit named session")
         if bool(connector_id) != bool(capability):
             raise ValueError("connector_id and capability must be provided together")
@@ -592,7 +664,7 @@ class KeiProxySocketAuthorizeClient:
 
     def _forget(self, session: KeiProxySocketSession) -> None:
         """Drop ``session`` from the cache, unless it was already replaced."""
-        key = (session.source, session.external_id)
+        key = _session_key(session.identity)
         cached = self._sessions.get(key)
         if cached is not None and cached.session_id == session.session_id:
             del self._sessions[key]
@@ -607,6 +679,11 @@ class KeiProxySocketAuthorizationClient:
     authorizes in it. Each call runs on a private event loop in a worker
     thread, so it is safe to call from inside a running loop.
 
+    Built with ``service_principal`` instead of ``source``, every call runs in
+    that service principal's session instead: ``user_id`` is then not used to
+    pick the session (the daemon's subject is the principal), and a call with
+    no user still runs, as the principal.
+
     ``invoking_subject``, ``resources`` and ``workspace_id`` are accepted and
     not sent: the daemon takes the subject from the session, derives workspace
     scope from the runtime token, and rejects unknown request fields. Optional
@@ -615,7 +692,13 @@ class KeiProxySocketAuthorizationClient:
     authority.
     """
 
-    def __init__(self, source: str, client: KeiProxySocketAuthorizeClient | None = None) -> None:
+    def __init__(
+        self,
+        source: str = "",
+        client: KeiProxySocketAuthorizeClient | None = None,
+        *,
+        service_principal: KeiProxyServicePrincipalIdentity | None = None,
+    ) -> None:
         """Build an adapter.
 
         Args:
@@ -624,14 +707,33 @@ class KeiProxySocketAuthorizationClient:
                 ``user_id`` in.
             client: The async client. Defaults to one configured from the
                 environment.
+            service_principal: Run every call as this Kei service principal
+                instead of a user. Exactly one of ``source`` and
+                ``service_principal`` is given.
         """
-        if not source.strip():
+        if service_principal is not None:
+            if source.strip():
+                raise ValueError("give a source or a service_principal, not both")
+        elif not source.strip():
             raise ValueError("source must be non-empty")
         self._source = source
+        self._service_principal = service_principal
         self._client = client or KeiProxySocketAuthorizeClient()
 
     def __repr__(self) -> str:
-        return f"{type(self).__name__}(source={self._source!r}, client={self._client!r})"
+        who = (
+            f"service_principal={self._service_principal!r}"
+            if self._service_principal is not None
+            else f"source={self._source!r}"
+        )
+        return f"{type(self).__name__}({who}, client={self._client!r})"
+
+    def _identity(self, user_id: str) -> SessionIdentity:
+        if self._service_principal is not None:
+            return self._service_principal
+        if not user_id:
+            raise KeiProxySocketError("proxy_error", "no invoking subject to open a session for")
+        return KeiProxySocketIdentity(self._source, user_id)
 
     @property
     def client(self) -> KeiProxySocketAuthorizeClient:
@@ -657,9 +759,7 @@ class KeiProxySocketAuthorizationClient:
         capability: str = "",
     ) -> dict[str, Any]:
         """Authorize one call for ``user_id`` over the socket."""
-        if not user_id:
-            raise KeiProxySocketError("proxy_error", "no invoking subject to open a session for")
-        identity = KeiProxySocketIdentity(self._source, user_id)
+        identity = self._identity(user_id)
 
         async def run() -> dict[str, Any]:
             session = await self._client.open_session(identity)
@@ -701,9 +801,7 @@ class KeiProxySocketAuthorizationClient:
         and ``capability`` empty and pass ``tool`` and ``tool_args``: the
         daemon derives the connector from the tool's binding.
         """
-        if not user_id:
-            raise KeiProxySocketError("proxy_error", "no invoking subject to open a session for")
-        identity = KeiProxySocketIdentity(self._source, user_id)
+        identity = self._identity(user_id)
 
         async def run() -> dict[str, Any]:
             session = await self._client.open_session(identity)
@@ -733,6 +831,7 @@ def select_authorization_client(
     executable: str = "kei-proxy",
     timeout: float = DEFAULT_SOCKET_TIMEOUT,
     expected_sha256: str | None = None,
+    service_principal: KeiProxyServicePrincipalIdentity | None = None,
 ) -> AuthorizationClient:
     """The :class:`AuthorizationClient` for :class:`~haikeilabs.agentware.kei.KeiProxyEvaluator`.
 
@@ -741,9 +840,27 @@ def select_authorization_client(
     authorize`` subprocess client. The choice is made once, here: a
     configured socket that is down is a refusal, never a silent fall back
     to the subprocess.
+
+    Service principal: ``service_principal``, or else
+    ``KEI_SERVICE_PRINCIPAL_NAME`` / ``KEI_SERVICE_PRINCIPAL_ID`` in ``env``
+    (exactly one), makes the socket client run every call as that principal;
+    ``source`` is then unused. Service-principal sessions exist only on the
+    socket, so a principal with no socket configured raises ``ValueError``
+    rather than authorizing as anyone else.
     """
     source_env = os.environ if env is None else env
+    principal = service_principal or _service_principal_from_env(source_env)
     path = socket_path or source_env.get(RUNTIME_SOCKET_PATH_ENV, "")
+    if principal is not None:
+        if not path:
+            raise ValueError(
+                "a service principal needs the kei-proxy serve socket "
+                f"(set {RUNTIME_SOCKET_PATH_ENV})"
+            )
+        return KeiProxySocketAuthorizationClient(
+            client=KeiProxySocketAuthorizeClient(socket_path=path, timeout=timeout, env=env),
+            service_principal=principal,
+        )
     if path:
         return KeiProxySocketAuthorizationClient(
             source, KeiProxySocketAuthorizeClient(socket_path=path, timeout=timeout, env=env)
@@ -755,6 +872,21 @@ def select_authorization_client(
     return KeiProxyAuthorizeClient(
         executable=executable, timeout=timeout, env=env, expected_sha256=expected_sha256
     )
+
+
+def _service_principal_from_env(
+    env: Mapping[str, str],
+) -> KeiProxyServicePrincipalIdentity | None:
+    """The principal named by ``KEI_SERVICE_PRINCIPAL_NAME`` / ``_ID``, if either is set."""
+    name = env.get(SERVICE_PRINCIPAL_NAME_ENV, "").strip()
+    principal_id = env.get(SERVICE_PRINCIPAL_ID_ENV, "").strip()
+    if not name and not principal_id:
+        return None
+    if name and principal_id:
+        raise ValueError(
+            f"set {SERVICE_PRINCIPAL_NAME_ENV} or {SERVICE_PRINCIPAL_ID_ENV}, not both"
+        )
+    return KeiProxyServicePrincipalIdentity(name=name, id=principal_id)
 
 
 def _run_blocking(factory: Callable[[], Awaitable[_T]]) -> _T:
