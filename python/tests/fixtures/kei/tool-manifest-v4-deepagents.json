@@ -1,0 +1,240 @@
+{
+  "schema": "kei.tool-manifest/v4",
+  "sync_mode": "merge",
+  "tools": [
+    {
+      "name": "deepagents.delete",
+      "service": "deepagents",
+      "source": "pedro_bots",
+      "operation_class": "write",
+      "description": "Delete a file or directory from the agent filesystem backend.",
+      "route": {
+        "harness_executor": {
+          "executor": "pedro-bots",
+          "registration": "deepagents.delete"
+        }
+      }
+    },
+    {
+      "name": "deepagents.edit_file",
+      "service": "deepagents",
+      "source": "pedro_bots",
+      "operation_class": "write",
+      "description": "Edit a file in the agent filesystem backend; payloads are hashed in audit records.",
+      "route": {
+        "harness_executor": {
+          "executor": "pedro-bots",
+          "registration": "deepagents.edit_file"
+        }
+      }
+    },
+    {
+      "name": "deepagents.execute",
+      "service": "deepagents",
+      "source": "pedro_bots",
+      "operation_class": "write",
+      "description": "Run a shell command (only does anything with a sandbox backend).",
+      "route": {
+        "harness_executor": {
+          "executor": "pedro-bots",
+          "registration": "deepagents.execute"
+        }
+      }
+    },
+    {
+      "name": "deepagents.glob",
+      "service": "deepagents",
+      "source": "pedro_bots",
+      "operation_class": "read",
+      "description": "Find files by glob pattern.",
+      "route": {
+        "harness_executor": {
+          "executor": "pedro-bots",
+          "registration": "deepagents.glob"
+        }
+      }
+    },
+    {
+      "name": "deepagents.grep",
+      "service": "deepagents",
+      "source": "pedro_bots",
+      "operation_class": "read",
+      "description": "Search file contents for a pattern.",
+      "route": {
+        "harness_executor": {
+          "executor": "pedro-bots",
+          "registration": "deepagents.grep"
+        }
+      }
+    },
+    {
+      "name": "deepagents.ls",
+      "service": "deepagents",
+      "source": "pedro_bots",
+      "operation_class": "read",
+      "description": "List directory entries in the agent filesystem backend.",
+      "route": {
+        "harness_executor": {
+          "executor": "pedro-bots",
+          "registration": "deepagents.ls"
+        }
+      }
+    },
+    {
+      "name": "deepagents.read_file",
+      "service": "deepagents",
+      "source": "pedro_bots",
+      "operation_class": "read",
+      "description": "Read a file from the agent filesystem backend.",
+      "route": {
+        "harness_executor": {
+          "executor": "pedro-bots",
+          "registration": "deepagents.read_file"
+        }
+      }
+    },
+    {
+      "name": "deepagents.task",
+      "service": "deepagents",
+      "source": "pedro_bots",
+      "operation_class": "write",
+      "description": "Start a subagent; a policy can restrict which subagent_type may be started.",
+      "route": {
+        "harness_executor": {
+          "executor": "pedro-bots",
+          "registration": "deepagents.task"
+        }
+      }
+    },
+    {
+      "name": "deepagents.write_file",
+      "service": "deepagents",
+      "source": "pedro_bots",
+      "operation_class": "write",
+      "description": "Write a file in the agent filesystem backend; payload is hashed in audit records.",
+      "route": {
+        "harness_executor": {
+          "executor": "pedro-bots",
+          "registration": "deepagents.write_file"
+        }
+      }
+    },
+    {
+      "name": "deepagents.write_todos",
+      "service": "deepagents",
+      "source": "pedro_bots",
+      "operation_class": "write",
+      "description": "Update the agent's planning todos; still governed.",
+      "route": {
+        "harness_executor": {
+          "executor": "pedro-bots",
+          "registration": "deepagents.write_todos"
+        }
+      }
+    },
+    {
+      "name": "get_interesting_posts",
+      "service": "supabase",
+      "source": "pedro_bots",
+      "operation_class": "read",
+      "description": "Load the last N days of INTERESTING Reddit classifications from Supabase.",
+      "route": {
+        "harness_executor": {
+          "executor": "pedro-bots",
+          "registration": "get_interesting_posts"
+        }
+      }
+    },
+    {
+      "name": "get_trending_subreddits",
+      "service": "reddit",
+      "source": "pedro_bots",
+      "operation_class": "read",
+      "description": "List currently trending subreddits from the Reddit API.",
+      "route": {
+        "harness_executor": {
+          "executor": "pedro-bots",
+          "registration": "get_trending_subreddits"
+        }
+      }
+    },
+    {
+      "name": "llm.classify",
+      "service": "llm",
+      "source": "pedro_bots",
+      "operation_class": "read",
+      "description": "Classify one Reddit post with the local LLM (monitor digest and research evidence tagging). Sends post text to the on-homelab model only.",
+      "route": {
+        "harness_executor": {
+          "executor": "pedro-bots",
+          "registration": "llm.classify"
+        }
+      }
+    },
+    {
+      "name": "reddit.search",
+      "service": "reddit",
+      "source": "pedro_bots",
+      "operation_class": "read",
+      "description": "Search one allowlisted subreddit for posts matching a query within a date window; stores threads and records coverage. Charged against the shared request budget.",
+      "route": {
+        "harness_executor": {
+          "executor": "pedro-bots",
+          "registration": "reddit.search"
+        }
+      }
+    },
+    {
+      "name": "reddit.thread",
+      "service": "reddit",
+      "source": "pedro_bots",
+      "operation_class": "read",
+      "description": "Fetch one thread's nested replies (comment_id, parent_id, depth, utc_date, text_excerpt; no author fields) and store them idempotently.",
+      "route": {
+        "harness_executor": {
+          "executor": "pedro-bots",
+          "registration": "reddit.thread"
+        }
+      }
+    },
+    {
+      "name": "research.coverage",
+      "service": "research",
+      "source": "pedro_bots",
+      "operation_class": "read",
+      "description": "Per query x subreddit coverage status plus budget used/remaining and threads stored vs the max_threads cap.",
+      "route": {
+        "harness_executor": {
+          "executor": "pedro-bots",
+          "registration": "research.coverage"
+        }
+      }
+    },
+    {
+      "name": "research.record_evidence",
+      "service": "research",
+      "source": "pedro_bots",
+      "operation_class": "write",
+      "description": "Record one paraphrased evidence item for a thread or comment; retellings must reference an existing incident via incident_of.",
+      "route": {
+        "harness_executor": {
+          "executor": "pedro-bots",
+          "registration": "research.record_evidence"
+        }
+      }
+    },
+    {
+      "name": "send_discord_message",
+      "service": "discord",
+      "source": "pedro_bots",
+      "operation_class": "write",
+      "description": "Post a message to the configured Discord channel.",
+      "route": {
+        "harness_executor": {
+          "executor": "pedro-bots",
+          "registration": "send_discord_message"
+        }
+      }
+    }
+  ]
+}
