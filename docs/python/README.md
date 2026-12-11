@@ -251,7 +251,7 @@ from haikeilabs.agentware.kei import (
     select_authorization_client,
 )
 
-bot = KeiProxyServicePrincipalIdentity(name="pedro-bots")
+bot = KeiProxyServicePrincipalIdentity(name="example-bot")
 session = await runtime.open_session(bot)
 
 # Synchronous adapter: every call runs as the principal, whatever the caller's user.
@@ -259,7 +259,7 @@ evaluator = KeiProxyEvaluator(KeiProxySocketAuthorizationClient(service_principa
 
 # Or from the environment: KEI_SERVICE_PRINCIPAL_NAME or KEI_SERVICE_PRINCIPAL_ID
 # (not both) together with KEI_RUNTIME_SOCKET_PATH.
-evaluator = KeiProxyEvaluator(select_authorization_client("pedro-bots"))
+evaluator = KeiProxyEvaluator(select_authorization_client("example-bot"))
 ```
 
 Service-principal sessions exist only on the daemon socket: a principal with

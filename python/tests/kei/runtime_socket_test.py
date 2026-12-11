@@ -935,7 +935,7 @@ def test_no_socket_falls_back_to_the_subprocess_client() -> None:
 
 # Service-principal sessions -----------------------------------------------
 
-BOT = KeiProxyServicePrincipalIdentity(name="pedro-bots")
+BOT = KeiProxyServicePrincipalIdentity(name="example-bot")
 BOT_ID = KeiProxyServicePrincipalIdentity(id="0b6f7f0e-0000-4000-8000-000000000001")
 USER_SESSION_FIELDS = {
     "user_id", "email", "status", "source", "external_id", "enrollment", "groups",
@@ -946,7 +946,7 @@ USER_SESSION_FIELDS = {
 @pytest.mark.parametrize(
     ("identity", "body"),
     [
-        (BOT, {"schema": "kei.session/v2", "service_principal_name": "pedro-bots"}),
+        (BOT, {"schema": "kei.session/v2", "service_principal_name": "example-bot"}),
         (
             BOT_ID,
             {
@@ -971,7 +971,7 @@ async def test_a_service_principal_session_sends_only_its_selector(
 
 
 @pytest.mark.parametrize(
-    "kwargs", [{}, {"name": " "}, {"name": "pedro-bots", "id": "abc"}, {"name": "", "id": ""}]
+    "kwargs", [{}, {"name": " "}, {"name": "example-bot", "id": "abc"}, {"name": "", "id": ""}]
 )
 def test_a_service_principal_needs_exactly_one_selector(kwargs: dict[str, str]) -> None:
     with pytest.raises(ValueError):
@@ -982,8 +982,8 @@ async def test_service_principal_and_user_sessions_are_cached_apart() -> None:
     daemon = FakeDaemon()
     client = daemon.client()
     bot = await client.open_session(BOT)
-    assert await client.open_session(KeiProxyServicePrincipalIdentity(name="pedro-bots")) is bot
-    user = await client.open_session(KeiProxySocketIdentity("service_principal", "pedro-bots"))
+    assert await client.open_session(KeiProxyServicePrincipalIdentity(name="example-bot")) is bot
+    user = await client.open_session(KeiProxySocketIdentity("service_principal", "example-bot"))
     by_id = await client.open_session(BOT_ID)
     assert {bot.session_id, user.session_id, by_id.session_id} == {"sess-1", "sess-2", "sess-3"}
     client.forget_session(BOT)
@@ -1003,7 +1003,7 @@ async def test_a_service_principal_session_authorizes_and_reopens_once() -> None
     assert sessions == ["sess-1", "sess-2"]
     assert (
         daemon.bodies("/v1/session")
-        == [{"schema": "kei.session/v2", "service_principal_name": "pedro-bots"}] * 2
+        == [{"schema": "kei.session/v2", "service_principal_name": "example-bot"}] * 2
     )
     assert (await client.open_session(BOT)).session_id == "sess-2"
     [authorize, _] = daemon.bodies("/v1/authorize")
@@ -1049,7 +1049,7 @@ def test_the_evaluator_allows_as_the_service_principal() -> None:
     for context in (caller(), CallerContext()):
         assert KeiProxyEvaluator(adapter).evaluate("t", {}, context).action is Action.ALLOW
     assert daemon.bodies("/v1/session") == [
-        {"schema": "kei.session/v2", "service_principal_name": "pedro-bots"}
+        {"schema": "kei.session/v2", "service_principal_name": "example-bot"}
     ]
     assert TOKEN not in repr(adapter)
 
@@ -1064,7 +1064,7 @@ def test_the_adapter_takes_a_source_or_a_service_principal_not_both() -> None:
 @pytest.mark.parametrize(
     ("principal_env", "expected"),
     [
-        ({"KEI_SERVICE_PRINCIPAL_NAME": "pedro-bots"}, BOT),
+        ({"KEI_SERVICE_PRINCIPAL_NAME": "example-bot"}, BOT),
         ({"KEI_SERVICE_PRINCIPAL_ID": BOT_ID.id}, BOT_ID),
     ],
 )
@@ -1088,7 +1088,7 @@ def test_an_explicit_service_principal_selects_the_socket_client() -> None:
         "openwebui", socket_path="/a.sock", env={}, service_principal=BOT
     )
     assert isinstance(client, KeiProxySocketAuthorizationClient)
-    assert "pedro-bots" in repr(client)
+    assert "example-bot" in repr(client)
 
 
 @pytest.mark.parametrize(
@@ -1097,11 +1097,11 @@ def test_an_explicit_service_principal_selects_the_socket_client() -> None:
         # Both selectors set.
         {
             "KEI_RUNTIME_SOCKET_PATH": "/a.sock",
-            "KEI_SERVICE_PRINCIPAL_NAME": "pedro-bots",
+            "KEI_SERVICE_PRINCIPAL_NAME": "example-bot",
             "KEI_SERVICE_PRINCIPAL_ID": "abc",
         },
         # A principal with no socket: never the subprocess client.
-        {"KEI_SERVICE_PRINCIPAL_NAME": "pedro-bots", "PATH": "/nonexistent"},
+        {"KEI_SERVICE_PRINCIPAL_NAME": "example-bot", "PATH": "/nonexistent"},
     ],
 )
 def test_service_principal_selection_refuses_ambiguity_and_no_socket(env: dict[str, str]) -> None:
