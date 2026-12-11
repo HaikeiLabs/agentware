@@ -2,9 +2,11 @@
 
 Kei's policy bundle only allows tools registered in the installation's tool
 catalog, so a harness registers its tools before it serves:
-``PUT $KEI_RUNTIME_CONTROL_PLANE_URL/api/v1/runtime/tools`` with the
-``application/vnd.kei.tool-manifest.v3+json`` document, authenticated with
-``KEI_RUNTIME_TOKEN``, the two variables kei-proxy itself reads.
+``PUT $KEI_RUNTIME_CONTROL_PLANE_URL/api/v1/runtime/tools`` with a
+``application/vnd.kei.tool-manifest.v3+json`` or ``...v4+json`` document,
+authenticated with ``KEI_RUNTIME_TOKEN``, the two variables kei-proxy itself
+reads. The document's ``schema`` selects the media type; v4 adds ``sync_mode``
+(``replace`` or ``merge``) and is acknowledged by response headers.
 
 - The PUT *replaces* the installation's tools (it is idempotent: a restart
   sends the same manifest and the catalog converges on it). So a manifest with
@@ -12,7 +14,11 @@ catalog, so a harness registers its tools before it serves:
   expected that is an error; when they are not, the sync is skipped.
 - A network failure or non-2xx answer is retried with exponential backoff;
   once the attempts run out :class:`ToolManifestSyncError` is raised, and the
-  harness should refuse to serve.
+  harness should refuse to serve. A v4 PUT that is not acknowledged by the
+  ``X-Kei-Tool-Manifest-Schema`` / ``X-Kei-Supported-Tool-Manifest-Schemas``
+  response headers fails immediately: it is never retried and never falls
+  back to v3, because a catalog that does not understand v4 might have read
+  the document as something else.
 - The control plane is reached the way kei-proxy reaches it: through
   ``KEI_PROXY_EGRESS_PROXY`` unless ``KEI_PROXY_NO_PROXY`` bypasses the host.
   With an egress proxy configured, ambient ``HTTP(S)_PROXY`` variables are
@@ -33,13 +39,20 @@ import time
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 from urllib.parse import urlsplit
 from urllib.request import proxy_bypass_environment  # type: ignore[attr-defined]  # not in typeshed
 
 import httpx
 
-from haikeilabs.agentware.toolspec import ToolSpec, load_manifest_v3, serialize_tool_specs
+from haikeilabs.agentware.toolspec import (
+    MANIFEST_SCHEMA,
+    MANIFEST_SCHEMA_V4,
+    ToolSpec,
+    load_manifest_v3,
+    serialize_tool_specs,
+    serialize_tool_specs_v4,
+)
 
 from .policy_bundle import RUNTIME_CONTROL_PLANE_URL_ENV, RUNTIME_TOKEN_ENV
 
@@ -47,6 +60,7 @@ __all__ = [
     "EGRESS_PROXY_ENV",
     "NO_PROXY_ENV",
     "TOOL_MANIFEST_V3_MEDIA_TYPE",
+    "TOOL_MANIFEST_V4_MEDIA_TYPE",
     "TOOLS_PATH",
     "ToolManifestSyncConfig",
     "ToolManifestSyncError",
@@ -61,6 +75,12 @@ logger = logging.getLogger(__name__)
 
 TOOLS_PATH = "/api/v1/runtime/tools"
 TOOL_MANIFEST_V3_MEDIA_TYPE = "application/vnd.kei.tool-manifest.v3+json"
+TOOL_MANIFEST_V4_MEDIA_TYPE = "application/vnd.kei.tool-manifest.v4+json"
+
+# The control plane acknowledges a v4 sync with these response headers.
+_ACK_SCHEMA_HEADER = "X-Kei-Tool-Manifest-Schema"
+_SUPPORTED_SCHEMAS_HEADER = "X-Kei-Supported-Tool-Manifest-Schemas"
+_SYNC_MODES = ("replace", "merge")
 EGRESS_PROXY_ENV = "KEI_PROXY_EGRESS_PROXY"
 NO_PROXY_ENV = "KEI_PROXY_NO_PROXY"
 
@@ -149,7 +169,10 @@ def sync_tool_manifest(
     """Register ``manifest`` with Kei (replace mode).
 
     Args:
-        manifest: The tool manifest v3 document, as JSON text or a mapping.
+        manifest: The tool manifest document (``kei.tool-manifest/v3`` or
+            ``kei.tool-manifest/v4``), as JSON text or a mapping. Its
+            ``schema`` selects the media type; any other schema raises before
+            anything is sent.
         config: Control plane, token and egress settings.
         expect_tools: Whether this harness is configured with tools; ``None``
             (the default) takes it from ``config.expect_tools``. An empty
@@ -159,8 +182,10 @@ def sync_tool_manifest(
         sleep: Replaces ``time.sleep`` between attempts (tests).
 
     Raises:
-        ToolManifestSyncError: The manifest is unreadable, empty while tools
-            are expected, or every attempt failed.
+        ToolManifestSyncError: The manifest is unreadable, carries an unknown
+            schema or an invalid ``sync_mode`` (checked before the PUT), is
+            empty while tools are expected, a v4 PUT is not acknowledged by
+            the response headers, or every attempt failed.
     """
     document = _document(manifest)
     count = manifest_tool_count(document)
@@ -174,10 +199,15 @@ def sync_tool_manifest(
         logger.info("tool sync: no tools configured; nothing sent to %s", TOOLS_PATH)
         return ToolManifestSyncResult(sent=False, tool_count=0)
 
+    # The schema and sync_mode checks run before the PUT, so a document that
+    # could not be understood never reaches the control plane. A document
+    # with no tools keeps its existing behaviour: the empty-manifest rule
+    # above decides first (it raises or skips either way).
+    media_type = _media_type_for(document)
     headers = {
         "Authorization": f"Bearer {config.token}",
-        "Content-Type": TOOL_MANIFEST_V3_MEDIA_TYPE,
-        "Accept": TOOL_MANIFEST_V3_MEDIA_TYPE,
+        "Content-Type": media_type,
+        "Accept": media_type,
     }
     body = json.dumps(document).encode()
     attempts = max(1, config.attempts)
@@ -190,6 +220,14 @@ def sync_tool_manifest(
                 last = f"network error: {type(exc).__name__}"
             else:
                 if 200 <= response.status_code < 300:
+                    if media_type == TOOL_MANIFEST_V4_MEDIA_TYPE and not _v4_acknowledged(response):
+                        # Never retried, never downgraded to v3: a catalog that
+                        # does not understand v4 might have read the document
+                        # as something else.
+                        raise ToolManifestSyncError(
+                            f"PUT {TOOLS_PATH}: v4 not acknowledged "
+                            f"({_ACK_SCHEMA_HEADER} != {MANIFEST_SCHEMA_V4})"
+                        )
                     counts = _counts(response)
                     logger.info(
                         "tool sync: registered %d tool(s) with Kei at %s (%s)",
@@ -218,6 +256,7 @@ def sync_tool_specs(
     specs: Sequence[ToolSpec],
     config: ToolManifestSyncConfig,
     *,
+    schema: Literal["v3", "v4"] = "v3",
     expect_tools: bool | None = None,
     transport: httpx.BaseTransport | None = None,
     sleep: Callable[[float], Any] = time.sleep,
@@ -229,6 +268,10 @@ def sync_tool_specs(
 
     Args:
         specs: The typed tool declarations, in registration order.
+        schema: ``"v3"`` (the default) or ``"v4"``. v4 serializes through
+            :func:`~haikeilabs.agentware.toolspec.serialize_tool_specs_v4`
+            with ``sync_mode="replace"``; the default keeps every existing
+            caller on v3, byte for byte.
         config, expect_tools, transport, sleep: As in :func:`sync_tool_manifest`.
 
     Raises:
@@ -236,8 +279,12 @@ def sync_tool_specs(
             requires (checked before anything is sent).
         ToolManifestSyncError: As in :func:`sync_tool_manifest`.
     """
+    if schema == "v4":
+        document = serialize_tool_specs_v4(list(specs))
+    else:
+        document = serialize_tool_specs(list(specs))
     return sync_tool_manifest(
-        serialize_tool_specs(list(specs)),
+        document,
         config,
         expect_tools=expect_tools,
         transport=transport,
@@ -275,6 +322,40 @@ def sync_manifest_path(
         transport=transport,
         sleep=sleep,
     )
+
+
+def _media_type_for(document: Mapping[str, Any]) -> str:
+    """Pick the media type from the document's schema; validate ``sync_mode``.
+
+    Both checks run before anything is sent. Raises
+    :class:`ToolManifestSyncError` for an unknown schema, a v4 ``sync_mode``
+    outside ``replace``/``merge``, or a v3 document carrying one.
+    """
+    schema = document.get("schema")
+    if schema == MANIFEST_SCHEMA:
+        if "sync_mode" in document:
+            raise ToolManifestSyncError(f"a {MANIFEST_SCHEMA} manifest must not carry sync_mode")
+        return TOOL_MANIFEST_V3_MEDIA_TYPE
+    if schema == MANIFEST_SCHEMA_V4:
+        sync_mode = document.get("sync_mode")
+        if sync_mode is not None and sync_mode not in _SYNC_MODES:
+            raise ToolManifestSyncError(
+                f"the {MANIFEST_SCHEMA_V4} manifest's sync_mode must be replace or merge"
+            )
+        return TOOL_MANIFEST_V4_MEDIA_TYPE
+    raise ToolManifestSyncError(
+        f"unsupported tool manifest schema: expected {MANIFEST_SCHEMA} or {MANIFEST_SCHEMA_V4}"
+    )
+
+
+def _v4_acknowledged(response: httpx.Response) -> bool:
+    """True when the control plane's response headers acknowledge v4."""
+    if response.headers.get(_ACK_SCHEMA_HEADER) != MANIFEST_SCHEMA_V4:
+        return False
+    supported = [
+        item.strip() for item in response.headers.get(_SUPPORTED_SCHEMAS_HEADER, "").split(",")
+    ]
+    return MANIFEST_SCHEMA_V4 in supported
 
 
 def _document(manifest: str | Mapping[str, Any]) -> dict[str, Any]:
