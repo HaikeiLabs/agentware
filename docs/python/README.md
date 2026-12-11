@@ -231,6 +231,41 @@ await runtime.close_session(session)
 evaluator = KeiProxyEvaluator(select_authorization_client("openwebui"))
 ```
 
+#### Service-principal sessions (headless bots)
+
+A bot that acts as itself, not for a user, runs as a Kei **service
+principal**. `KeiProxyServicePrincipalIdentity(name=...)` or `(id=...)`
+(exactly one; anything else raises `ValueError`) opens a `kei.session/v2`
+session whose body is only `{"schema": "kei.session/v2",
+"service_principal_name": ...}` (or `service_principal_id`): no user, source
+or external id. The daemon answers 400 `invalid_session` for a principal that
+is missing, disabled, expired or not bound to this runtime's agent, which
+raises `KeiProxySocketError`, so the evaluator denies. Reopen on
+`session_not_found` works as for user sessions.
+
+```python
+from haikeilabs.agentware.kei import (
+    KeiProxyEvaluator,
+    KeiProxyServicePrincipalIdentity,
+    KeiProxySocketAuthorizationClient,
+    select_authorization_client,
+)
+
+bot = KeiProxyServicePrincipalIdentity(name="example-bot")
+session = await runtime.open_session(bot)
+
+# Synchronous adapter: every call runs as the principal, whatever the caller's user.
+evaluator = KeiProxyEvaluator(KeiProxySocketAuthorizationClient(service_principal=bot))
+
+# Or from the environment: KEI_SERVICE_PRINCIPAL_NAME or KEI_SERVICE_PRINCIPAL_ID
+# (not both) together with KEI_RUNTIME_SOCKET_PATH.
+evaluator = KeiProxyEvaluator(select_authorization_client("example-bot"))
+```
+
+Service-principal sessions exist only on the daemon socket: a principal with
+no `KEI_RUNTIME_SOCKET_PATH` makes `select_authorization_client` raise
+`ValueError` instead of falling back to `kei-proxy authorize`.
+
 Register the harness's tools before serving with `sync_tool_manifest`: it
 `PUT`s the tool manifest v3 to `$KEI_RUNTIME_CONTROL_PLANE_URL/api/v1/runtime/tools`
 with `KEI_RUNTIME_TOKEN`, replacing the installation's tools, so it refuses to

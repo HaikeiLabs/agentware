@@ -13,6 +13,7 @@ import pytest
 from haikeilabs.agentware.kei import (
     KeiProxyAuthorizeClient,
     KeiProxyEvaluator,
+    KeiProxyServicePrincipalIdentity,
     KeiProxySocketAuthorizationClient,
     KeiProxySocketAuthorizeClient,
     KeiProxySocketError,
@@ -684,11 +685,18 @@ def test_the_socket_path_comes_from_the_environment() -> None:
 async def test_model_profile_selection_routes_and_secret_redaction() -> None:
     daemon = FakeDaemon()
     daemon.routes[("GET", "/v1/model-config")] = {
-        "model": "selected-model", "endpoint": "https://model.example", "credential": "never-return",
+        "model": "selected-model",
+        "endpoint": "https://model.example",
+        "credential": "never-return",
     }
     daemon.routes[("GET", "/v1/model-profiles")] = {
         "model_profiles": [
-            {"profile_id": "p1", "display_name": "One", "is_default": False, "secret_ref": "hidden"},
+            {
+                "profile_id": "p1",
+                "display_name": "One",
+                "is_default": False,
+                "secret_ref": "hidden",
+            },
             {"profile_id": "p2", "api_key": "hidden"},
         ]
     }
@@ -702,7 +710,10 @@ async def test_model_profile_selection_routes_and_secret_redaction() -> None:
         {"profile_id": "p1", "display_name": "One", "is_default": False},
         {"profile_id": "p2"},
     ]
-    assert str(daemon.requests[0].url) == "http://kei-proxy/v1/model-config?agent_id=agent+1&profile_id=profile%2F2"
+    assert (
+        str(daemon.requests[0].url)
+        == "http://kei-proxy/v1/model-config?agent_id=agent+1&profile_id=profile%2F2"
+    )
     assert str(daemon.requests[1].url) == "http://kei-proxy/v1/model-profiles?agent_id=agent+1"
 
 
@@ -920,3 +931,179 @@ def test_a_configured_socket_selects_the_socket_client() -> None:
 def test_no_socket_falls_back_to_the_subprocess_client() -> None:
     client = select_authorization_client("openwebui", env={"PATH": "/nonexistent"})
     assert isinstance(client, KeiProxyAuthorizeClient)
+
+
+# Service-principal sessions -----------------------------------------------
+
+BOT = KeiProxyServicePrincipalIdentity(name="example-bot")
+BOT_ID = KeiProxyServicePrincipalIdentity(id="0b6f7f0e-0000-4000-8000-000000000001")
+USER_SESSION_FIELDS = {
+    "user_id", "email", "status", "source", "external_id", "enrollment", "groups",
+    "subject_token",
+}  # fmt: skip
+
+
+@pytest.mark.parametrize(
+    ("identity", "body"),
+    [
+        (BOT, {"schema": "kei.session/v2", "service_principal_name": "example-bot"}),
+        (
+            BOT_ID,
+            {
+                "schema": "kei.session/v2",
+                "service_principal_id": "0b6f7f0e-0000-4000-8000-000000000001",
+            },
+        ),
+    ],
+)
+async def test_a_service_principal_session_sends_only_its_selector(
+    identity: KeiProxyServicePrincipalIdentity, body: dict[str, Any]
+) -> None:
+    daemon = FakeDaemon()
+    session = await daemon.client().open_session(identity)
+    assert session.session_id == "sess-1"
+    assert session.service_principal == identity
+    assert session.identity == identity
+    assert daemon.bodies("/v1/session") == [body]
+    assert not USER_SESSION_FIELDS & set(daemon.bodies("/v1/session")[0])
+    [request] = daemon.requests
+    assert request.headers["Authorization"] == f"Bearer {TOKEN}"
+
+
+@pytest.mark.parametrize(
+    "kwargs", [{}, {"name": " "}, {"name": "example-bot", "id": "abc"}, {"name": "", "id": ""}]
+)
+def test_a_service_principal_needs_exactly_one_selector(kwargs: dict[str, str]) -> None:
+    with pytest.raises(ValueError):
+        KeiProxyServicePrincipalIdentity(**kwargs)
+
+
+async def test_service_principal_and_user_sessions_are_cached_apart() -> None:
+    daemon = FakeDaemon()
+    client = daemon.client()
+    bot = await client.open_session(BOT)
+    assert await client.open_session(KeiProxyServicePrincipalIdentity(name="example-bot")) is bot
+    user = await client.open_session(KeiProxySocketIdentity("service_principal", "example-bot"))
+    by_id = await client.open_session(BOT_ID)
+    assert {bot.session_id, user.session_id, by_id.session_id} == {"sess-1", "sess-2", "sess-3"}
+    client.forget_session(BOT)
+    assert (await client.open_session(BOT)).session_id == "sess-4"
+    assert await client.open_session(BOT_ID) is by_id
+
+
+async def test_a_service_principal_session_authorizes_and_reopens_once() -> None:
+    daemon = FakeDaemon()
+    daemon.authorize = [deny("session_not_found"), PERMIT]
+    client = daemon.client()
+    answer = await client.authorize(await client.open_session(BOT), tool="t")
+    assert answer == PERMIT
+    sessions = [
+        r.headers.get("X-Kei-Session") for r in daemon.requests if r.url.path == "/v1/authorize"
+    ]
+    assert sessions == ["sess-1", "sess-2"]
+    assert (
+        daemon.bodies("/v1/session")
+        == [{"schema": "kei.session/v2", "service_principal_name": "example-bot"}] * 2
+    )
+    assert (await client.open_session(BOT)).session_id == "sess-2"
+    [authorize, _] = daemon.bodies("/v1/authorize")
+    assert not USER_SESSION_FIELDS & set(authorize)
+
+
+async def test_a_service_principal_session_reopens_on_a_release_miss() -> None:
+    daemon = FakeDaemon()
+    daemon.credential_releases = [
+        error(404, "session_not_found"),
+        {"schema": "kei.credential-release-response/v1", "decision": "deny"},
+    ]
+    client = daemon.client()
+    answer = await client.release_credential(
+        await client.open_session(BOT), connector_id="github", capability="read", resource="r"
+    )
+    assert answer["decision"] == "deny"
+    assert daemon.calls().count(("PUT", "/v1/session")) == 2
+
+
+async def test_a_refused_service_principal_fails_closed_without_the_token() -> None:
+    daemon = FakeDaemon()
+    daemon.routes[("PUT", "/v1/session")] = error(400, "invalid_session")
+    with pytest.raises(KeiProxySocketError) as exc:
+        await daemon.client().open_session(BOT)
+    assert (exc.value.reason_class, exc.value.code) == ("proxy_error", "invalid_session")
+    assert TOKEN not in str(exc.value) and TOKEN not in repr(exc.value)
+
+
+def test_the_evaluator_denies_a_refused_service_principal() -> None:
+    daemon = FakeDaemon()
+    daemon.routes[("PUT", "/v1/session")] = error(400, "invalid_session")
+    adapter = KeiProxySocketAuthorizationClient(client=daemon.client(), service_principal=BOT)
+    decision = KeiProxyEvaluator(adapter).evaluate("t", {}, caller())
+    assert decision.action is Action.DENY
+    assert TOKEN not in decision.reason
+    assert ("POST", "/v1/authorize") not in daemon.calls()
+
+
+def test_the_evaluator_allows_as_the_service_principal() -> None:
+    daemon = FakeDaemon()
+    adapter = KeiProxySocketAuthorizationClient(client=daemon.client(), service_principal=BOT)
+    for context in (caller(), CallerContext()):
+        assert KeiProxyEvaluator(adapter).evaluate("t", {}, context).action is Action.ALLOW
+    assert daemon.bodies("/v1/session") == [
+        {"schema": "kei.session/v2", "service_principal_name": "example-bot"}
+    ]
+    assert TOKEN not in repr(adapter)
+
+
+def test_the_adapter_takes_a_source_or_a_service_principal_not_both() -> None:
+    with pytest.raises(ValueError):
+        KeiProxySocketAuthorizationClient("openwebui", service_principal=BOT)
+    with pytest.raises(ValueError):
+        KeiProxySocketAuthorizationClient()
+
+
+@pytest.mark.parametrize(
+    ("principal_env", "expected"),
+    [
+        ({"KEI_SERVICE_PRINCIPAL_NAME": "example-bot"}, BOT),
+        ({"KEI_SERVICE_PRINCIPAL_ID": BOT_ID.id}, BOT_ID),
+    ],
+)
+def test_the_environment_selects_a_service_principal(
+    principal_env: dict[str, str], expected: KeiProxyServicePrincipalIdentity
+) -> None:
+    daemon = FakeDaemon()
+    env = {"KEI_RUNTIME_SOCKET_PATH": "/var/run/k.sock", **ENV, **principal_env}
+    client = select_authorization_client("openwebui", env=env)
+    assert isinstance(client, KeiProxySocketAuthorizationClient)
+    # Route the selected client's traffic to the fake daemon.
+    client.client._transport = daemon.transport
+    assert client.authorize("", "t", "execute", "t") == PERMIT
+    assert daemon.bodies("/v1/session") == [
+        {"schema": "kei.session/v2", **expected.session_fields()}
+    ]
+
+
+def test_an_explicit_service_principal_selects_the_socket_client() -> None:
+    client = select_authorization_client(
+        "openwebui", socket_path="/a.sock", env={}, service_principal=BOT
+    )
+    assert isinstance(client, KeiProxySocketAuthorizationClient)
+    assert "example-bot" in repr(client)
+
+
+@pytest.mark.parametrize(
+    "env",
+    [
+        # Both selectors set.
+        {
+            "KEI_RUNTIME_SOCKET_PATH": "/a.sock",
+            "KEI_SERVICE_PRINCIPAL_NAME": "example-bot",
+            "KEI_SERVICE_PRINCIPAL_ID": "abc",
+        },
+        # A principal with no socket: never the subprocess client.
+        {"KEI_SERVICE_PRINCIPAL_NAME": "example-bot", "PATH": "/nonexistent"},
+    ],
+)
+def test_service_principal_selection_refuses_ambiguity_and_no_socket(env: dict[str, str]) -> None:
+    with pytest.raises(ValueError):
+        select_authorization_client("openwebui", env=env)
