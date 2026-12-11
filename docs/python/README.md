@@ -232,7 +232,7 @@ evaluator = KeiProxyEvaluator(select_authorization_client("openwebui"))
 ```
 
 Register the harness's tools before serving with `sync_tool_manifest`: it
-`PUT`s the tool manifest v3 to `$KEI_RUNTIME_CONTROL_PLANE_URL/api/v1/runtime/tools`
+`PUT`s the tool manifest to `$KEI_RUNTIME_CONTROL_PLANE_URL/api/v1/runtime/tools`
 with `KEI_RUNTIME_TOKEN`, replacing the installation's tools, so it refuses to
 send an empty manifest. It honours `KEI_PROXY_EGRESS_PROXY` and
 `KEI_PROXY_NO_PROXY`.
@@ -242,6 +242,20 @@ from haikeilabs.agentware.kei import ToolManifestSyncConfig, sync_tool_manifest
 
 sync_tool_manifest(manifest, ToolManifestSyncConfig.from_env(), expect_tools=bool(packs))
 ```
+
+The document's `schema` selects the media type:
+`application/vnd.kei.tool-manifest.v3+json` (`kei.tool-manifest/v3`) or
+`TOOL_MANIFEST_V4_MEDIA_TYPE` (`kei.tool-manifest/v4`); any other schema
+raises `ToolManifestSyncError` before anything is sent. A v4 document's
+`sync_mode`, when present, must be `replace` or `merge`; a v3 document must
+not carry one (both checked before the PUT). A 2xx to a v4 PUT counts only
+when the control plane acknowledges v4 through the
+`X-Kei-Tool-Manifest-Schema` / `X-Kei-Supported-Tool-Manifest-Schemas`
+response headers; otherwise the sync raises `ToolManifestSyncError`
+("v4 not acknowledged") — it is not retried and never falls back to v3.
+Typed specs serialize through `serialize_tool_specs_v4(specs, *,
+sync_mode="replace")`, and `sync_tool_specs(..., schema="v4")` sends the v4
+document; the default keeps every existing caller on v3, byte for byte.
 
 For the fail-closed design principles — the decision table,
 `KEI_PROXY_DISABLED` as fail-closed (never an allow switch), protected tool calls vs
