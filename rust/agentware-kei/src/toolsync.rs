@@ -1,13 +1,16 @@
-//! Runtime tool registration with Kei.
+//! Runtime tool registration with Kei. Sends kei.tool-manifest/v4 — the
+//! only format.
 use crate::{
     runtimesocket::{Client, SocketError},
-    toolspec::{ToolSpec, marshal_manifest_v3},
+    toolspec::{
+        MANIFEST_SCHEMA_V4, SYNC_MODE_MERGE, SYNC_MODE_REPLACE, ToolSpec, marshal_manifest_v4,
+    },
 };
 use serde_json::{Map, Value};
 use std::{collections::HashMap, time::Duration};
 
 pub const TOOLS_PATH: &str = "/api/v1/runtime/tools";
-pub const MANIFEST_MEDIA_TYPE: &str = "application/vnd.kei.tool-manifest.v3+json";
+pub const MANIFEST_MEDIA_TYPE: &str = "application/vnd.kei.tool-manifest.v4+json";
 pub const CONTROL_PLANE_URL_ENV: &str = "KEI_RUNTIME_CONTROL_PLANE_URL";
 pub const TOKEN_ENV: &str = "KEI_RUNTIME_TOKEN";
 pub const EGRESS_PROXY_ENV: &str = "KEI_PROXY_EGRESS_PROXY";
@@ -43,16 +46,17 @@ fn failure(kind: &'static str, message: impl Into<String>) -> SyncError {
     }
 }
 
-/// Validate, serialize and send one non-empty v3 manifest through kei-proxy.
+/// Validate, serialize and send one non-empty v4 manifest through kei-proxy.
 pub fn register(client: &Client, specs: &[ToolSpec]) -> Result<(), RegisterError> {
     if specs.is_empty() {
         return Err(RegisterError::EmptyManifest);
     }
-    let manifest = marshal_manifest_v3(specs).map_err(RegisterError::InvalidManifest)?;
+    let manifest =
+        marshal_manifest_v4(specs, SYNC_MODE_REPLACE).map_err(RegisterError::InvalidManifest)?;
     client.send_tools(&manifest).map_err(RegisterError::Socket)
 }
 
-/// Register typed ToolSpecs, serialized as manifest v3. Sends exactly what
+/// Register typed ToolSpecs, serialized as manifest v4. Sends exactly what
 /// `sync` sends for the same manifest; specs that cannot serialize are an
 /// `invalid_manifest` error before anything is sent.
 pub fn sync_specs(
@@ -60,8 +64,8 @@ pub fn sync_specs(
     config: &Config,
     expect_tools: bool,
 ) -> Result<SyncResult, SyncError> {
-    let manifest =
-        marshal_manifest_v3(specs).map_err(|error| failure("invalid_manifest", error))?;
+    let manifest = marshal_manifest_v4(specs, SYNC_MODE_REPLACE)
+        .map_err(|error| failure("invalid_manifest", error))?;
     let text = String::from_utf8(manifest)
         .map_err(|_| failure("invalid_manifest", "the tool manifest is not UTF-8"))?;
     sync(&text, config, expect_tools)
@@ -188,7 +192,13 @@ impl Config {
     }
 }
 
-/// Send a v3 document to the control-plane replacement endpoint. Empty manifests are skipped unless tools were expected.
+/// Send a v4 document to the control-plane replacement endpoint. The
+/// document must be a kei.tool-manifest/v4 manifest with a valid
+/// `sync_mode` — validated locally, before any request. Empty manifests are
+/// skipped unless tools were expected. A 2xx counts as success only when the
+/// response acknowledges v4 through both `X-Kei-Tool-Manifest-Schema` (must
+/// equal kei.tool-manifest/v4) and `X-Kei-Supported-Tool-Manifest-Schemas`
+/// (must list it); otherwise it is a sync error — never retried as v3.
 pub fn sync(
     manifest_text: &str,
     config: &Config,
@@ -216,6 +226,30 @@ pub fn sync(
             counts: Map::new(),
         });
     }
+    // v4 is the only format sent: a v3 document fails locally.
+    match value.get("schema").and_then(Value::as_str) {
+        Some(schema) if schema == MANIFEST_SCHEMA_V4 => {}
+        _ => {
+            return Err(failure(
+                "invalid_manifest",
+                format!(
+                    "tool manifest schema must be {MANIFEST_SCHEMA_V4}: v4 is the only format sent"
+                ),
+            ));
+        }
+    }
+    // sync_mode is validated before any request is sent.
+    if let Some(mode) = value.get("sync_mode") {
+        match mode.as_str() {
+            Some(SYNC_MODE_REPLACE) | Some(SYNC_MODE_MERGE) => {}
+            _ => {
+                return Err(failure(
+                    "invalid_sync_mode",
+                    format!("sync_mode must be {SYNC_MODE_REPLACE} or {SYNC_MODE_MERGE}"),
+                ));
+            }
+        }
+    }
     let body = serde_json::to_vec(&value)
         .map_err(|_| failure("invalid_manifest", "the tool manifest is not JSON"))?;
     let attempts = if config.attempts == 0 {
@@ -232,6 +266,29 @@ pub fn sync(
             .send(&body);
         match response {
             Ok(res) => {
+                // A 2xx counts as success only when acknowledged as v4.
+                let schema_header = res
+                    .headers()
+                    .get("X-Kei-Tool-Manifest-Schema")
+                    .and_then(|v| v.to_str().ok())
+                    .unwrap_or("")
+                    .trim();
+                let supported = res
+                    .headers()
+                    .get("X-Kei-Supported-Tool-Manifest-Schemas")
+                    .and_then(|v| v.to_str().ok())
+                    .unwrap_or("");
+                let listed = supported
+                    .split(',')
+                    .any(|item| item.trim() == MANIFEST_SCHEMA_V4);
+                if schema_header != MANIFEST_SCHEMA_V4 || !listed {
+                    return Err(failure(
+                        "v4_not_acknowledged",
+                        format!(
+                            "PUT {TOOLS_PATH}: v4 not acknowledged (X-Kei-Tool-Manifest-Schema is not {MANIFEST_SCHEMA_V4})"
+                        ),
+                    ));
+                }
                 let mut counts = Map::new();
                 if let Ok(v) = res.into_body().read_json::<Value>() {
                     if let Some(m) = v.as_object() {
