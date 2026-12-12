@@ -4,9 +4,9 @@ import (
 	"encoding/json"
 	"os"
 	"reflect"
+	"testing"
 
 	"github.com/haikeilabs/agentware/go/toolspec"
-	"testing"
 )
 
 func TestExportKeiToolManifestV4(t *testing.T) {
@@ -55,5 +55,39 @@ func TestExportConnectorPlan(t *testing.T) {
 	}
 	if !reflect.DeepEqual(got.Tools[0].Plan, spec.Plan) {
 		t.Fatalf("plan changed: %s", raw)
+	}
+}
+
+func TestExportKeiToolManifestExcludesUnregisteredTool(t *testing.T) {
+	r := NewToolRegistry()
+	r.Register(&testTool{name: "local.echo", description: "Echo"}, KeiToolRegistration{Service: "local", Source: "local", OperationClass: "read", Route: ToolRoute{HarnessExecutor: &HarnessExecutorRoute{Executor: "local", Registration: "local.echo"}}})
+	r.Register(&testTool{name: "local.hidden", description: "Not registered with Kei"})
+	raw, err := r.ExportKeiToolManifest()
+	if err != nil {
+		t.Fatal(err)
+	}
+	doc, err := toolspec.ParseManifestV4(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(doc.Tools) != 1 || doc.Tools[0].Name != "local.echo" {
+		t.Fatalf("unexpected manifest: %s", raw)
+	}
+}
+
+func TestExportKeiToolManifestEmptyRegistry(t *testing.T) {
+	raw, err := NewToolRegistry().ExportKeiToolManifest()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var doc struct {
+		Schema string          `json:"schema"`
+		Tools  json.RawMessage `json:"tools"`
+	}
+	if err := json.Unmarshal(raw, &doc); err != nil {
+		t.Fatal(err)
+	}
+	if doc.Schema != toolspec.ManifestSchemaV4 || string(doc.Tools) != "[]" {
+		t.Fatalf("unexpected empty manifest: %s", raw)
 	}
 }
