@@ -52,6 +52,7 @@ FAMILIES = (
     ("toolformat/*-cases.json", TOOLFORMAT_SECTIONS),
     ("reasoning/*-cases.json", ("examples",)),
     ("toolspec/manifest-v3/index.json", ("valid", "invalid")),
+    ("toolspec/manifest-v4/index.json", ("valid", "invalid")),
     ("toolspec/cases.v1.json", ("cases",)),
 )
 

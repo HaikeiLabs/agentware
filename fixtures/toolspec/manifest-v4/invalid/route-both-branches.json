@@ -1,0 +1,22 @@
+{
+  "schema": "kei.tool-manifest/v4",
+  "tools": [
+    {
+      "name": "local.echo",
+      "service": "codex",
+      "source": "codex",
+      "operation_class": "write",
+      "route": {
+        "harness_executor": {
+          "executor": "codex",
+          "registration": "local.echo"
+        },
+        "connector_binding": {
+          "agent_id": "00000000-0000-0000-0000-000000000001",
+          "connector_id": "00000000-0000-0000-0000-000000000002"
+        }
+      },
+      "description": "Echo text back."
+    }
+  ]
+}

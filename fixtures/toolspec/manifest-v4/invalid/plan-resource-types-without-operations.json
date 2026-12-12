@@ -1,0 +1,45 @@
+{
+  "schema": "kei.tool-manifest/v4",
+  "tools": [
+    {
+      "name": "github.get_issue",
+      "source": "github",
+      "operation_class": "read",
+      "service": "github",
+      "description": "Fetch one issue by number.",
+      "route": {
+        "connector_binding": {
+          "agent_id": "00000000-0000-0000-0000-000000000001",
+          "connector_id": "00000000-0000-0000-0000-000000000002"
+        }
+      },
+      "required_capabilities": ["issue.read"],
+      "resource_types": [
+        {
+          "type": "issue",
+          "parent_type": "repository"
+        }
+      ],
+      "plan": {
+        "args_schema": {
+          "type": "object",
+          "properties": {},
+          "additionalProperties": false
+        },
+        "context_schema": {
+          "type": "object",
+          "properties": {},
+          "additionalProperties": false
+        },
+        "operations": [
+          {
+            "id": "get-issue",
+            "capability": "issue.read",
+            "provider_resource_template": "repos/issues",
+            "provider_input": {}
+          }
+        ]
+      }
+    }
+  ]
+}
