@@ -11,6 +11,7 @@ cannot drift apart.
 | --- | --- | --- | --- | --- |
 | Client | `KeiProxySocketAuthorizeClient(socket_path=, timeout=, model_timeout=, env=)` | `new KeiProxySocketAuthorizeClient({ socketPath, timeoutMs, modelTimeoutMs, env })` | `&runtimesocket.Client{SocketPath, Timeout, ModelTimeout, Env}` | `runtimesocket::Client::new(socket_path)` (fields `timeout`, `model_timeout`, `env`, `caller_timeout`) |
 | Identity / session | `KeiProxySocketIdentity(source, external_id)`, `KeiProxySocketSession` | `{ source, externalId }`, `KeiProxySocketSession` | `runtimesocket.Identity{Source, ExternalID}`, `runtimesocket.Session` | `runtimesocket::Identity { source, external_id }`, `runtimesocket::Session` |
+| Service-principal identity | `KeiProxyServicePrincipalIdentity(name= \| id=)`; env `KEI_SERVICE_PRINCIPAL_NAME` / `_ID` | not yet | not yet | not yet |
 | `PUT /v1/session` | `await open_session(identity)` | `await openSession(identity)` | `OpenSession(ctx, identity)` | `open_session(identity)` |
 | `DELETE /v1/session` | `await close_session(session)` | `await closeSession(session)` | `CloseSession(ctx, session)` | `close_session(&session)` |
 | Drop cached session | `forget_session(identity)` | `forgetSession(identity)` | `ForgetSession(identity)` | `forget_session(&identity)` |
