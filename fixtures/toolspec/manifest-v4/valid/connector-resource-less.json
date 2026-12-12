@@ -1,0 +1,54 @@
+{
+  "schema": "kei.tool-manifest/v4",
+  "sync_mode": "merge",
+  "tools": [
+    {
+      "name": "slack.post_message",
+      "source": "slack",
+      "operation_class": "write",
+      "service": "slack",
+      "description": "Post a message to a channel; the provider resource is fixed.",
+      "route": {
+        "connector_binding": {
+          "agent_id": "00000000-0000-0000-0000-000000000003",
+          "connector_id": "00000000-0000-0000-0000-000000000004"
+        }
+      },
+      "required_capabilities": ["chat.write"],
+      "plan": {
+        "args_schema": {
+          "type": "object",
+          "properties": {
+            "text": {
+              "type": "string",
+              "maxLength": 4000
+            }
+          },
+          "required": ["text"],
+          "additionalProperties": false
+        },
+        "context_schema": {
+          "type": "object",
+          "properties": {},
+          "additionalProperties": false
+        },
+        "operations": [
+          {
+            "id": "post-message",
+            "capability": "chat.write",
+            "provider_resource_template": "conversations/messages",
+            "provider_input": {
+              "body": {
+                "ref": {
+                  "from": "args",
+                  "pointer": "/text",
+                  "type": "string"
+                }
+              }
+            }
+          }
+        ]
+      }
+    }
+  ]
+}
