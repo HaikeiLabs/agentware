@@ -17,9 +17,13 @@ type ToolManifestSender interface {
 	SendTools(ctx context.Context, manifest []byte) error
 }
 
-// SocketRegistrar serializes ToolSpecs as manifest v3, then sends the metadata
+// SocketRegistrar serializes ToolSpecs as manifest v4, then sends the metadata
 // to POST /v1/tools:register through Client. It does not send provider payloads.
-type SocketRegistrar struct{ Client ToolManifestSender }
+type SocketRegistrar struct {
+	Client ToolManifestSender
+	// SyncMode selects replace (default) or merge.
+	SyncMode toolspec.SyncMode
+}
 
 var errNilToolManifestSender = errors.New("tool manifest sender is required")
 
@@ -31,7 +35,7 @@ func (r SocketRegistrar) Send(ctx context.Context, specs []toolspec.ToolSpec) er
 	if len(specs) == 0 {
 		return newError(ErrEmptyManifest, "refusing to send an empty manifest to /v1/tools:register")
 	}
-	manifest, err := toolspec.MarshalManifestV3(specs)
+	manifest, err := toolspec.MarshalManifestV4(specs, r.SyncMode)
 	if err != nil {
 		return err
 	}

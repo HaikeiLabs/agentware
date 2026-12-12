@@ -104,6 +104,7 @@ func (f *QwenFormatter) ParseToolCalls(response string) ([]ParsedToolCall, error
 	}
 	return calls, nil
 }
+
 // FormatToolResult renders the result inside tool_response tags. Output goes
 // in verbatim: the official Qwen chat template emits a tool message's content
 // unchanged, and structured data is already JSON text. A failure renders as

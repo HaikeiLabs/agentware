@@ -6,7 +6,7 @@
 // Kei's policy bundle only allows tools registered in the installation's tool
 // catalog, so a harness registers its tools before it serves:
 // PUT $KEI_RUNTIME_CONTROL_PLANE_URL/api/v1/runtime/tools with the
-// application/vnd.kei.tool-manifest.v3+json document, authenticated with
+// application/vnd.kei.tool-manifest.v4+json document, authenticated with
 // KEI_RUNTIME_TOKEN, the two variables kei-proxy itself reads.
 //
 //   - The PUT replaces the installation's tools (it is idempotent: a restart
@@ -42,12 +42,13 @@ import (
 	"unicode/utf8"
 
 	"github.com/haikeilabs/agentware/go/kei/evaluator"
+	"github.com/haikeilabs/agentware/go/toolspec"
 )
 
 // Names and values shared with the Python and TypeScript ports.
 const (
 	ToolsPath          = "/api/v1/runtime/tools"
-	ManifestMediaType  = "application/vnd.kei.tool-manifest.v3+json"
+	ManifestMediaType  = "application/vnd.kei.tool-manifest.v4+json"
 	ControlPlaneURLEnv = "KEI_RUNTIME_CONTROL_PLANE_URL"
 	EgressProxyEnv     = "KEI_PROXY_EGRESS_PROXY"
 	NoProxyEnv         = "KEI_PROXY_NO_PROXY"
@@ -95,6 +96,8 @@ func newError(kind error, format string, args ...any) error {
 
 // Config says where and how to register the manifest.
 type Config struct {
+	// SyncMode selects replace (default) or merge for typed specifications.
+	SyncMode        toolspec.SyncMode
 	ControlPlaneURL string
 	Token           string
 	// EgressProxy, when set, is the only proxy considered (KEI_PROXY_*).
@@ -251,7 +254,7 @@ func ManifestToolCount(manifest map[string]any) int {
 	return len(tools)
 }
 
-// Sync registers manifest (tool manifest v3 JSON text) with Kei in replace
+// Sync registers manifest (tool manifest v4 JSON text) with Kei in replace
 // mode. An empty manifest is never sent: with expectTools it is an
 // ErrEmptyManifest error, otherwise Result{Sent: false}.
 func Sync(ctx context.Context, manifest []byte, cfg Config, expectTools bool) (Result, error) {
@@ -279,6 +282,12 @@ func SyncDocument(ctx context.Context, manifest map[string]any, cfg Config, expe
 }
 
 func syncManifest(ctx context.Context, doc map[string]any, body []byte, cfg Config, expectTools bool) (Result, error) {
+	if doc["schema"] != "kei.tool-manifest/v4" {
+		return Result{}, newError(ErrInvalidManifest, "unsupported tool manifest schema")
+	}
+	if mode, ok := doc["sync_mode"]; ok && mode != "replace" && mode != "merge" {
+		return Result{}, newError(ErrInvalidManifest, "invalid sync_mode")
+	}
 	logger := cfg.Logger
 	if logger == nil {
 		logger = slog.Default()
@@ -356,6 +365,17 @@ func put(ctx context.Context, client *http.Client, cfg Config, body []byte) (map
 			text = text[:ErrorBodyLimit]
 		}
 		return nil, fmt.Sprintf("HTTP %d: %s", res.StatusCode, strings.ToValidUTF8(text, string(utf8.RuneError)))
+	}
+	ack := false
+	for _, value := range res.Header.Values("X-Kei-Supported-Tool-Manifest-Schemas") {
+		for _, schema := range strings.Split(value, ",") {
+			if strings.TrimSpace(schema) == "kei.tool-manifest/v4" {
+				ack = true
+			}
+		}
+	}
+	if res.Header.Get("X-Kei-Tool-Manifest-Schema") != "kei.tool-manifest/v4" || !ack {
+		return nil, "server did not acknowledge tool manifest v4"
 	}
 	data, _ := io.ReadAll(io.LimitReader(res.Body, maxCountsBytes))
 	var counts map[string]any
