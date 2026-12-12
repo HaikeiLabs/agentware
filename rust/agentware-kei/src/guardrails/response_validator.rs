@@ -409,4 +409,18 @@ mod tests {
         let calls = rv.extract_qwen_xml_tool_calls("<function=tool1>content</function>");
         assert_eq!(calls.len(), 0);
     }
+
+    /// Mirrors go TestValidateTextResponse_JSONDataInAPlainAnswer.
+    #[test]
+    fn validate_text_response_json_data_in_a_plain_answer() {
+        let rv = validator(&["tool1"], true);
+        for answer in [
+            r#"The record is {"name": {"first": "Ada"}}."#,
+            r#"{"tool": ["tool1"]}"#,
+        ] {
+            let result = rv.validate_text_response(answer);
+            assert!(result.tool_calls.is_empty(), "{answer}");
+            assert!(result.needs_retry, "{answer}");
+        }
+    }
 }
