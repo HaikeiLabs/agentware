@@ -101,3 +101,37 @@ func TestErrorTracker_SetThresholds(t *testing.T) {
 		t.Error("expected windowDuration 10 minutes")
 	}
 }
+
+func ageErrors(et *ErrorTracker, sessionID string, by time.Duration) {
+	for i := range et.errors[sessionID] {
+		et.errors[sessionID][i].Timestamp = et.errors[sessionID][i].Timestamp.Add(-by)
+	}
+}
+
+func TestErrorTracker_BlockedToolUnblocksAfterTheWindow(t *testing.T) {
+	et := NewErrorTracker()
+	et.SetThresholds(2, 5*time.Minute)
+	for i := 0; i < 2; i++ {
+		et.RecordError("session1", "tool1", nil, errors.New("error"), ErrCategoryUnknown)
+	}
+
+	ageErrors(et, "session1", 4*time.Minute)
+	if !et.ShouldBlockTool("session1", "tool1") {
+		t.Error("expected tool to stay blocked inside the window")
+	}
+
+	ageErrors(et, "session1", 2*time.Minute)
+	if et.ShouldBlockTool("session1", "tool1") {
+		t.Error("expected tool to unblock after the window")
+	}
+
+	// An old error does not count towards the next block.
+	et.RecordError("session1", "tool1", nil, errors.New("error"), ErrCategoryUnknown)
+	if et.ShouldBlockTool("session1", "tool1") {
+		t.Error("expected one recent error not to block")
+	}
+	et.RecordError("session1", "tool1", nil, errors.New("error"), ErrCategoryUnknown)
+	if !et.ShouldBlockTool("session1", "tool1") {
+		t.Error("expected two recent errors to block")
+	}
+}
