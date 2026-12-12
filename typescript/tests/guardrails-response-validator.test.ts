@@ -140,4 +140,16 @@ describe("ResponseValidator", () => {
       expect(calls.length).toBe(0);
     });
   });
+
+  describe("JSON data in a plain answer", () => {
+    it.each(['The record is {"name": {"first": "Ada"}}.', '{"tool": ["tool1"]}'])(
+      "should not treat %s as a tool call",
+      (answer) => {
+        const result = new ResponseValidator(["tool1"], true).validateTextResponse(answer);
+
+        expect(result.toolCalls).toEqual([]);
+        expect(result.needsRetry).toBe(true);
+      },
+    );
+  });
 });
