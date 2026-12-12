@@ -79,6 +79,20 @@
       "defect": "operation capabilities must exactly match required_capabilities"
     },
     {
+      "name": "plan-operation-without-provider-input",
+      "description": "A plan operation omits provider_input.",
+      "input": "invalid/plan-operation-without-provider-input.json",
+      "defect": "every operation requires provider_input",
+      "server_error_code": "INVALID_ARGUMENT"
+    },
+    {
+      "name": "plan-template-stray-brace",
+      "description": "A resource template ends with an unmatched opening brace.",
+      "input": "invalid/plan-template-stray-brace.json",
+      "defect": "provider resource templates cannot contain stray braces",
+      "server_error_code": "INVALID_ARGUMENT"
+    },
+    {
       "name": "plan-resource-without-template",
       "description": "A resource operation with no provider_resource_template.",
       "input": "invalid/plan-resource-without-template.json",
