@@ -156,6 +156,8 @@ function validatePlan(tool: Obj): void {
       throw new Error("invalid operation");
     ids.add(id);
     used.add(capability);
+    if (!Object.hasOwn(op, "provider_input"))
+      throw new Error("provider_input is required");
     bounded(op.provider_input);
     if (op.resource === undefined) {
       if (/[{}]/.test(template)) throw new Error("invalid literal template");
@@ -181,6 +183,7 @@ function validatePlan(tool: Obj): void {
       throw new Error("undeclared resource");
     const placeholders: string[] = template.match(/\{[^}]*\}/g) ?? [];
     if (
+      /[{}]/.test(template.replace(/\{resource\.id\}|\{parent\.id\}/g, "")) ||
       placeholders.some((x) => x !== "{resource.id}" && x !== "{parent.id}") ||
       placeholders.includes("{resource.id}") !== (resource.id !== undefined) ||
       placeholders.includes("{parent.id}") !== (parentType !== undefined)
