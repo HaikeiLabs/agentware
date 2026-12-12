@@ -12,7 +12,6 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from conformance import record
 
 from haikeilabs.agentware.toolformat import (
     HarmonyFormatter,
@@ -27,6 +26,7 @@ from haikeilabs.agentware.toolformat.harmony import (
     render_harmony_message,
     render_harmony_prompt,
 )
+from tests.conformance import record
 
 FIXTURE = Path(__file__).resolve().parents[2] / "fixtures" / "toolformat" / "harmony-cases.json"
 DATA = json.loads(FIXTURE.read_text(encoding="utf-8"))
