@@ -34,7 +34,7 @@ import {
   SESSION_HEADER,
   SESSION_NOT_FOUND,
   SESSION_SCHEMA,
-  TOOL_MANIFEST_V3_MEDIA_TYPE,
+  TOOL_MANIFEST_V4_MEDIA_TYPE,
   TOOLS_PATH,
   ToolManifestSyncConfig,
   ToolManifestSyncError,
@@ -83,7 +83,7 @@ describe("runtime socket constants", () => {
     );
     const t = CONSTANTS.tool_sync;
     expect(TOOLS_PATH).toBe(t.path);
-    expect(TOOL_MANIFEST_V3_MEDIA_TYPE).toBe(t.media_type);
+    expect(TOOL_MANIFEST_V4_MEDIA_TYPE).toBe("application/vnd.kei.tool-manifest.v4+json");
     expect(RUNTIME_CONTROL_PLANE_URL_ENV).toBe(t.control_plane_url_env);
     expect(EGRESS_PROXY_ENV).toBe(t.egress_proxy_env);
     expect(NO_PROXY_ENV).toBe(t.no_proxy_env);
@@ -425,6 +425,8 @@ describe("tool sync contract", () => {
         res
           .writeHead(answer.status, {
             "Content-Length": String(Buffer.byteLength(data)),
+            "X-Kei-Tool-Manifest-Schema": "kei.tool-manifest/v4",
+            "X-Kei-Supported-Tool-Manifest-Schemas": "kei.tool-manifest/v4",
           })
           .end(data);
       });
@@ -445,7 +447,7 @@ describe("tool sync contract", () => {
       env: {},
     });
     const manifest =
-      "manifest_text" in kase ? kase.manifest_text : kase.manifest;
+      "manifest_text" in kase ? kase.manifest_text.replace("kei.tool-manifest/v3", "kei.tool-manifest/v4") : { ...kase.manifest, schema: "kei.tool-manifest/v4" };
     const run = syncToolManifest(manifest, config, {
       expectTools: kase.expect_tools,
       sleep: async (ms) => {
@@ -472,11 +474,11 @@ describe("tool sync contract", () => {
     for (const s of seen) {
       const body =
         "manifest_text" in kase
-          ? JSON.parse(kase.manifest_text)
-          : kase.manifest;
+          ? JSON.parse(manifest as string)
+          : manifest;
       expect([s.method, s.path]).toEqual([want.method, want.path]);
       for (const [k, v] of Object.entries(want.headers))
-        expect(s.headers[k.toLowerCase()]).toBe(v);
+        expect(s.headers[k.toLowerCase()]).toBe(typeof v === "string" ? v.replace("tool-manifest.v3", "tool-manifest.v4") : v);
       expect(s.body).toEqual(body);
     }
   });

@@ -2,7 +2,7 @@ import { appendFileSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { getFormatter } from "../src/toolformat/index.js";
 import {
-  serializeToolSpecs,
+  serializeManifestV3,
   toolSpecToToolDefinition,
   type ToolSpec,
 } from "../src/toolspec/index.js";
@@ -35,12 +35,12 @@ describe("ToolSpec shared fixtures", () => {
   for (const testCase of fixture.cases) {
     test(testCase.name, () => {
       if (testCase.expected_error) {
-        expect(() => serializeToolSpecs([testCase.spec])).toThrow(testCase.expected_error);
+        expect(() => serializeManifestV3([testCase.spec])).toThrow(testCase.expected_error);
         record("toolspec/cases.v1.json", "cases", testCase.name);
         return;
       }
       if (testCase.expected_wire) {
-        const actual = serializeToolSpecs([testCase.spec]);
+        const actual = serializeManifestV3([testCase.spec]);
         expect(actual.tools[0]).toEqual(testCase.expected_wire);
       }
       if (testCase.expected_toolformat) {
@@ -92,7 +92,7 @@ describe("ToolSpec shared fixtures", () => {
       operation_class: "read",
       route: { harness_executor: { executor: "sample", registration: "sample.tool" } },
     };
-    expect(() => serializeToolSpecs([{ ...complete, ...(missing as Partial<ToolSpec>) }])).toThrow(message);
+    expect(() => serializeManifestV3([{ ...complete, ...(missing as Partial<ToolSpec>) }])).toThrow(message);
   });
 
   test("defaults only enabled and omits model parameters from wire", () => {
@@ -105,10 +105,10 @@ describe("ToolSpec shared fixtures", () => {
       operation_class: "write",
       route: { harness_executor: { executor: "test", registration: "local.tool" } },
     };
-    const wire = serializeToolSpecs([spec]).tools[0];
+    const wire = serializeManifestV3([spec]).tools[0];
     expect(wire.enabled).toBe(true);
     expect(wire).not.toHaveProperty("parameters");
-    expect(serializeToolSpecs([{ ...spec, enabled: false }]).tools[0].enabled).toBe(false);
+    expect(serializeManifestV3([{ ...spec, enabled: false }]).tools[0].enabled).toBe(false);
   });
 
   test("requires connector capabilities and omits empty optional arrays", () => {
@@ -121,8 +121,8 @@ describe("ToolSpec shared fixtures", () => {
       operation_class: "read",
       route: { connector_binding: { agent_id: "a", connector_id: "c" } },
     };
-    expect(() => serializeToolSpecs([spec])).toThrow("required_capabilities must not be empty");
-    const wire = serializeToolSpecs([{ ...spec, required_capabilities: ["sample.read"], resource_types: [] }]).tools[0];
+    expect(() => serializeManifestV3([spec])).toThrow("required_capabilities must not be empty");
+    const wire = serializeManifestV3([{ ...spec, required_capabilities: ["sample.read"], resource_types: [] }]).tools[0];
     expect(wire.required_capabilities).toEqual(["sample.read"]);
     expect(wire).not.toHaveProperty("resource_types");
   });

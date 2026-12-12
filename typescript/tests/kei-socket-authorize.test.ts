@@ -239,7 +239,7 @@ describe("KeiProxySocketAuthorizeClient", () => {
     ]);
   });
 
-  test("registers a v3 tool manifest over the runtime socket", async () => {
+  test("registers a v4 tool manifest over the runtime socket", async () => {
     const specs = [{
       name: "sample.read",
       description: "Read a sample",
@@ -251,7 +251,8 @@ describe("KeiProxySocketAuthorizeClient", () => {
     }];
     await expect(registerToolSpecs(specs, client)).resolves.toEqual({ registered: 1 });
     expect(registrations).toEqual([{
-      schema: "kei.tool-manifest/v3",
+      schema: "kei.tool-manifest/v4",
+      sync_mode: "replace",
       tools: [{
         name: "sample.read", service: "sample", source: "sample", operation_class: "read",
         route: { harness_executor: { executor: "sample", registration: "sample.read" } },

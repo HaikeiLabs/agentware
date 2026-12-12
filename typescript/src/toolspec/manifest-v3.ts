@@ -1,3 +1,4 @@
+/** @deprecated Legacy v3 manifest parsing; new registrations use v4. */
 import { readFileSync } from "node:fs";
 import type { ToolSpec } from "./index.js";
 import { MANIFEST_SCHEMA_V3 } from "./index.js";
