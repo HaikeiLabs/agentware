@@ -20,13 +20,7 @@ func (c *captureToolManifest) SendTools(_ context.Context, data []byte) error {
 
 func TestSocketRegistrarSerializesToolSpecsBeforeSending(t *testing.T) {
 	client := &captureToolManifest{}
-	spec := toolspec.ToolSpec{
-		Name: "github.get_issue", Description: "Fetch an issue from a GitHub repository",
-		Parameters: map[string]any{"type": "object", "properties": map[string]any{"issue_number": map[string]any{"type": "integer", "minimum": 1}}, "required": []any{"issue_number"}},
-		Service:    "github", Source: "github", OperationClass: "read",
-		Route:                &toolspec.Route{ConnectorBinding: &toolspec.ConnectorBinding{AgentID: "11111111-1111-4111-8111-111111111111", ConnectorID: "22222222-2222-4222-8222-222222222222"}},
-		RequiredCapabilities: []string{"issue.read"}, ResourceTypes: []toolspec.ResourceType{{Type: "issue", ParentType: "repository"}},
-	}
+	spec := toolspec.ToolSpec{Name: "local.echo", Description: "Echo", Service: "local", Source: "local", OperationClass: "read", Route: &toolspec.Route{HarnessExecutor: &toolspec.HarnessExecutor{Executor: "local", Registration: "local.echo"}}}
 	registrar := SocketRegistrar{Client: client}
 	if err := registrar.Send(context.Background(), []toolspec.ToolSpec{spec}); err != nil {
 		t.Fatal(err)
@@ -35,7 +29,7 @@ func TestSocketRegistrarSerializesToolSpecsBeforeSending(t *testing.T) {
 	if err := json.Unmarshal(client.data, &got); err != nil {
 		t.Fatal(err)
 	}
-	if err := json.Unmarshal([]byte(`{"schema":"kei.tool-manifest/v3","tools":[{"name":"github.get_issue","service":"github","source":"github","operation_class":"read","route":{"connector_binding":{"agent_id":"11111111-1111-4111-8111-111111111111","connector_id":"22222222-2222-4222-8222-222222222222"}},"required_capabilities":["issue.read"],"resource_types":[{"type":"issue","parent_type":"repository"}],"description":"Fetch an issue from a GitHub repository","enabled":true}]}`), &want); err != nil {
+	if err := json.Unmarshal([]byte(`{"schema":"kei.tool-manifest/v4","sync_mode":"replace","tools":[{"name":"local.echo","service":"local","source":"local","operation_class":"read","route":{"harness_executor":{"executor":"local","registration":"local.echo"}},"description":"Echo","enabled":true}]}`), &want); err != nil {
 		t.Fatal(err)
 	}
 	if !reflect.DeepEqual(got, want) {

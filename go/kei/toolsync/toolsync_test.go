@@ -19,7 +19,7 @@ import (
 const testToken = "kei_rt_unit-canary-0123456789abcdef"
 
 var twoTools = map[string]any{
-	"schema": "kei.tool-manifest/v3",
+	"schema": "kei.tool-manifest/v4",
 	"tools":  []any{map[string]any{"name": "a"}, map[string]any{"name": "b"}},
 }
 
@@ -139,6 +139,8 @@ func TestTheEgressProxyCarriesTheRequest(t *testing.T) {
 	var proxied atomic.Value
 	proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		proxied.Store(r.URL.String())
+		w.Header().Set("X-Kei-Tool-Manifest-Schema", "kei.tool-manifest/v4")
+		w.Header().Set("X-Kei-Supported-Tool-Manifest-Schemas", "kei.tool-manifest/v4")
 		w.WriteHeader(http.StatusOK)
 	}))
 	defer proxy.Close()
@@ -161,10 +163,12 @@ func TestSyncTextTrimsAndSendsTheManifest(t *testing.T) {
 		buf := new(bytes.Buffer)
 		_, _ = buf.ReadFrom(r.Body)
 		got.Store(buf.String())
+		w.Header().Set("X-Kei-Tool-Manifest-Schema", "kei.tool-manifest/v4")
+		w.Header().Set("X-Kei-Supported-Tool-Manifest-Schemas", "kei.tool-manifest/v4")
 		_, _ = w.Write([]byte(`{"created":2}`))
 	}))
 	defer srv.Close()
-	text := "\n  {\"tools\": [{\"name\": \"a\"}]}\n"
+	text := "\n  {\"schema\":\"kei.tool-manifest/v4\", \"tools\": [{\"name\": \"a\"}]}\n"
 	cfg := Config{ControlPlaneURL: srv.URL + "/", Token: testToken, Env: map[string]string{}, Sleep: noSleep}
 	res, err := Sync(context.Background(), []byte(text), cfg, true)
 	if err != nil || res.ToolCount != 1 || res.Counts["created"] != float64(2) {

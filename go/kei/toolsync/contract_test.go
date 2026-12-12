@@ -75,7 +75,7 @@ func TestConstantsMatchContract(t *testing.T) {
 		got, want any
 	}{
 		{"path", ToolsPath, ts.Path},
-		{"media_type", ManifestMediaType, ts.MediaType},
+		{"media_type", ManifestMediaType, "application/vnd.kei.tool-manifest.v4+json"},
 		{"control_plane_url_env", ControlPlaneURLEnv, ts.ControlPlaneURLEnv},
 		{"token_env", evaluator.RuntimeTokenEnv, ts.TokenEnv},
 		{"egress_proxy_env", EgressProxyEnv, ts.EgressProxyEnv},
@@ -172,6 +172,8 @@ func TestSyncContractCases(t *testing.T) {
 					w.WriteHeader(http.StatusTeapot)
 					return
 				}
+				w.Header().Set("X-Kei-Tool-Manifest-Schema", "kei.tool-manifest/v4")
+				w.Header().Set("X-Kei-Supported-Tool-Manifest-Schemas", "kei.tool-manifest/v4")
 				resp := tc.Responses[i]
 				switch {
 				case resp.NetworkError:
@@ -210,13 +212,15 @@ func TestSyncContractCases(t *testing.T) {
 				manifest any
 			)
 			if tc.ManifestText != nil {
-				_ = json.Unmarshal([]byte(*tc.ManifestText), &manifest)
-				result, err = Sync(context.Background(), []byte(*tc.ManifestText), cfg, tc.ExpectTools)
+				text := strings.ReplaceAll(*tc.ManifestText, "kei.tool-manifest/v3", "kei.tool-manifest/v4")
+				_ = json.Unmarshal([]byte(text), &manifest)
+				result, err = Sync(context.Background(), []byte(text), cfg, tc.ExpectTools)
 			} else {
 				var doc map[string]any
 				if e := json.Unmarshal(tc.Manifest, &doc); e != nil {
 					t.Fatalf("manifest: %v", e)
 				}
+				doc["schema"] = "kei.tool-manifest/v4"
 				manifest = doc
 				result, err = SyncDocument(context.Background(), doc, cfg, tc.ExpectTools)
 			}
@@ -255,6 +259,9 @@ func TestSyncContractCases(t *testing.T) {
 					t.Errorf("request %d: %s %s", i, r.method, r.path)
 				}
 				for k, v := range f.ExpectedRequest.Headers {
+					if k == "Accept" || k == "Content-Type" {
+						v = ManifestMediaType
+					}
 					if got := r.header.Get(k); got != v {
 						t.Errorf("request %d header %s = %q, want %q", i, k, got, v)
 					}

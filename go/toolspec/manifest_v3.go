@@ -43,6 +43,7 @@ func manifestError(code, path string) error { return &ManifestError{Code: code, 
 // LoadManifestV3 reads and parses a kei.tool-manifest/v3 file, returning the
 // tools in file order. Errors reading the file are ordinary I/O errors; a
 // rejected document is a *ManifestError carrying the contract code.
+// Deprecated: use LoadManifestV4 for registration.
 func LoadManifestV3(path string) ([]ToolSpec, error) {
 	data, err := os.ReadFile(path)
 	if err != nil {
@@ -54,6 +55,7 @@ func LoadManifestV3(path string) ([]ToolSpec, error) {
 // ParseManifestV3 parses a kei.tool-manifest/v3 document, returning the tools
 // in file order. A rejected document is a *ManifestError carrying the
 // contract code.
+// Deprecated: use ParseManifestV4 for registration.
 func ParseManifestV3(data []byte) ([]ToolSpec, error) {
 	dec := json.NewDecoder(bytes.NewReader(data))
 	var doc json.RawMessage

@@ -1,5 +1,5 @@
 // Package toolspec defines the language-neutral tool contract and its Kei
-// tool-manifest v3 serialization.
+// tool-manifest serialization.
 package toolspec
 
 import (
@@ -25,6 +25,7 @@ type ToolSpec struct {
 	Route                *Route         `json:"route,omitempty"`
 	RequiredCapabilities []string       `json:"required_capabilities,omitempty"`
 	ResourceTypes        []ResourceType `json:"resource_types,omitempty"`
+	Plan                 map[string]any `json:"plan,omitempty"`
 	Enabled              *bool          `json:"enabled,omitempty"`
 }
 
@@ -71,6 +72,7 @@ type toolV3 struct {
 
 // MarshalToolV3 validates and serializes one ToolSpec to its manifest v3 wire
 // object. Parameters are model metadata and are intentionally omitted.
+// Deprecated: use MarshalManifestV4 for registration.
 func MarshalToolV3(spec ToolSpec) ([]byte, error) {
 	wire, err := toWire(spec)
 	if err != nil {
@@ -80,6 +82,7 @@ func MarshalToolV3(spec ToolSpec) ([]byte, error) {
 }
 
 // MarshalManifestV3 validates and serializes ToolSpecs as a manifest v3.
+// Deprecated: use MarshalManifestV4 for registration.
 func MarshalManifestV3(specs []ToolSpec) ([]byte, error) {
 	manifest := manifestV3{Schema: ManifestSchemaV3, Tools: make([]toolV3, 0, len(specs))}
 	for i, spec := range specs {
