@@ -173,6 +173,7 @@ from .runtime_socket import (
 )
 from .tool_sync import (
     TOOL_MANIFEST_V3_MEDIA_TYPE,
+    TOOL_MANIFEST_V4_MEDIA_TYPE,
     TOOLS_PATH,
     ToolManifestSyncConfig,
     ToolManifestSyncError,
@@ -294,6 +295,7 @@ __all__ = [
     "SessionIdentity",
     "select_authorization_client",
     "TOOL_MANIFEST_V3_MEDIA_TYPE",
+    "TOOL_MANIFEST_V4_MEDIA_TYPE",
     "TOOLS_PATH",
     "ToolManifestSyncConfig",
     "ToolManifestSyncError",
