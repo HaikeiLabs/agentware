@@ -10,10 +10,10 @@ import json
 from pathlib import Path
 
 import pytest
-from conformance import record
 
 from haikeilabs.agentware.toolformat import MiniMaxFormatter, get_formatter
 from haikeilabs.agentware.tools import Result
+from tests.conformance import record
 
 FIXTURES = Path(__file__).resolve().parents[2] / "fixtures" / "toolformat"
 CASES = json.loads((FIXTURES / "minimax-cases.json").read_text(encoding="utf-8"))
