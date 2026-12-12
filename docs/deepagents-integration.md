@@ -4,7 +4,7 @@ Status: implemented. Start with the
 [example](../python/examples/deepagents_governed.py). Where the code differs from
 this design, see "Differences from the design" below. This page was the plan for
 running LangChain Deep Agents (`deepagents`, `create_deep_agent`) under Agentware
-governance. Every tool call goes through Agentware policy and audit, the
+policy checks. Every tool call goes through Agentware policy and audit, the
 Agentware guardrails (response validator, step enforcer, error tracker, nudge)
 act on the agent loop, and the agent's tools, built-ins included, are published
 to Kei in a `kei.tool-manifest/v4` manifest so the policy platform can discover
@@ -18,9 +18,10 @@ stay on v3 for now (see open questions).
 ## Differences from the design
 
 - **There are ten built-ins, not nine.** Deep Agents also has `delete`. It is
-  governed as `deepagents.delete`, with operation class `write`.
+  policy-checked as `deepagents.delete`, with operation class `write`.
 - **`write_todos` is not a default tool** in Deep Agents 0.7. Pass
-  `TodoListMiddleware` to offer it. It is then governed like the other built-ins.
+  `TodoListMiddleware` to offer it. It is then policy-checked like the other
+  built-ins.
 - **Guardrails need a session.** Without a `session_id` on the caller or a
   LangGraph `thread_id`, they raise `ValueError`.
 - **A tool blocked after repeated errors stays blocked** for that session.
@@ -35,10 +36,10 @@ stay on v3 for now (see open questions).
 
 ## Decisions
 
-- **No evaluator, no agent.** Building the middleware (or the governed agent)
+- **No evaluator, no agent.** Building the middleware (or the policy-checked agent)
   without a `PolicyEvaluator` raises. There is no allow-all mode, unlike
   `AuditedToolClient`.
-- **Every built-in tool is governed.** No local exemption, `write_todos`
+- **Every built-in tool is policy-checked.** No local exemption, `write_todos`
   included. A policy has to permit each one.
 - **Built-in tools are harness-prefixed.** Policy, audit and the manifest name
   them `deepagents.<tool>` (`deepagents.read_file`, `deepagents.write_todos`,
@@ -68,13 +69,13 @@ Two Deep Agents behaviours shape the design:
    applies to the main agent only. A declarative `SubAgent` gets only its own
    `spec["middleware"]`. The auto-added `general-purpose` subagent inherits only
    parent middleware whose `name` matches one of its default slots. A
-   governance middleware passed only at the top level would leave every
-   subagent tool call ungoverned. The integration therefore injects the
+   policy middleware passed only at the top level would leave every
+   subagent tool call unchecked. The integration therefore injects the
    middleware into every subagent spec and supplies the `general-purpose`
    spec itself (see "Subagents and delegation").
 2. **Built-in tools are ordinary tools in the tool node.** `ls`, `read_file`,
    `write_file`, `edit_file`, `glob`, `grep`, `execute`, `write_todos` and
-   `task` all reach `wrap_tool_call`, so one hook governs them alongside
+   `task` all reach `wrap_tool_call`, so one hook checks them alongside
    user tools. Deep Agents' own `FilesystemMiddleware` also wraps tool calls
    (to evict large results). It sits outside user middleware, which is fine:
    it sees the result, or the deny message, that ours returns.
@@ -94,7 +95,7 @@ Two Deep Agents behaviours shape the design:
   published to Kei as a v4 manifest before the agent serves, so policy can be
   discovered and recommended per tool.
 - The integration fails closed: missing identity, no evaluator, an evaluator
-  error, and a subagent that cannot be governed all deny.
+  error, and a subagent whose calls cannot be checked all deny.
 - Tests run offline with scripted fake models.
 
 ## Non-goals
@@ -151,7 +152,7 @@ Two Deep Agents behaviours shape the design:
   the extra start with `pytest.importorskip("deepagents")` (or
   `"langchain"`), as `python/tests/operations/adapters_test.py` does.
 
-## How one tool call is governed
+## How one tool call is checked
 
 `AgentwareToolMiddleware.wrap_tool_call(request, handler)` (and
 `awrap_tool_call`) runs these steps for each `ToolCallRequest`:
@@ -215,7 +216,7 @@ Tool call 'write_file' was denied by policy (policy_deny). <hint, when the decis
 
 ## Built-in tools
 
-All built-in tools are governed. There is no local exemption, `write_todos`
+All built-in tools are policy-checked. There is no local exemption, `write_todos`
 included, so a policy has to permit each one. Policy, audit and the manifest
 use the harness-prefixed name. `_policy.BUILTIN_TOOLS` maps each Deep Agents
 tool name to a
@@ -232,7 +233,7 @@ runs code or starts an agent is `write`:
 | `write_file` | `deepagents.write_file` | `write` | Payload arguments are hashed in audit records |
 | `edit_file` | `deepagents.edit_file` | `write` | Payload arguments are hashed in audit records |
 | `execute` | `deepagents.execute` | `write` | Only does anything with a sandbox backend; deny it unless one is intended |
-| `write_todos` | `deepagents.write_todos` | `write` | Agent planning state only, still governed |
+| `write_todos` | `deepagents.write_todos` | `write` | Agent planning state only, still policy-checked |
 | `task` | `deepagents.task` | `write` | Arguments `description`, `subagent_type`. A policy can restrict which `subagent_type` may be started |
 
 `policy_tool_name(name)` returns `BUILTIN_TOOLS[name].policy_name` for these
@@ -344,7 +345,7 @@ copies the context into worker threads. DZ1 tests both paths without
 LangChain, and DZ8 tests them end to end. If either test fails on a supported
 version, the integration does not ship.
 
-### Making sure every subagent is governed
+### Making sure every subagent is policy-checked
 
 `govern_subagents(subagents, tool_middleware, guardrails_middleware=None)`
 returns new specs:
@@ -357,8 +358,8 @@ returns new specs:
 - the `general-purpose` subagent: when the caller supplied none (and did not
   disable it), it adds an explicit spec built from
   `deepagents.middleware.subagents.GENERAL_PURPOSE_SUBAGENT` with the
-  governance middleware attached. Deep Agents skips its own default when a
-  spec of that name is present, so the default never runs ungoverned.
+  policy middleware attached. Deep Agents skips its own default when a
+  spec of that name is present, so the default never runs unchecked.
 
 `create_governed_deep_agent` is the supported entry point:
 
@@ -379,11 +380,11 @@ def create_governed_deep_agent(
 It checks that every user tool (main agent and subagents) has a matching
 `ToolSpec` in `tool_specs` and that no user tool uses the `deepagents.`
 prefix, builds the tool middleware (and the guardrails middleware, when
-configured), puts them first in `middleware`, governs the subagents, and
+configured), puts them first in `middleware`, attaches them to the subagents, and
 calls `create_deep_agent`. It does not sync the manifest; the harness calls
 `sync_deepagents_tools` with the same `tool_specs` at startup. Passing `AgentwareToolMiddleware` straight to
-`create_deep_agent` still governs the main agent. The class docstring warns
-that subagents then run ungoverned.
+`create_deep_agent` still checks the main agent's calls. The class docstring warns
+that subagents then run unchecked.
 
 ## Guardrails as LangChain middleware
 
@@ -435,7 +436,7 @@ class GuardrailConfig:
     max_model_retries: int = 2
 ```
 
-A Kei-governed harness wires the evaluator in the usual way. Sync the tool
+A harness that Kei checks wires the evaluator in the usual way. Sync the tool
 manifest first, then call
 `KeiProxyEvaluator(select_authorization_client(source))`. With
 `KEI_RUNTIME_SOCKET_PATH` set, this uses the `KeiProxySocketAuthorizeClient`
@@ -481,7 +482,7 @@ Everything runs offline. No network, no API keys, no model server.
 
 ## Eval idea
 
-A small `agentware.eval-suite.v1` suite for a governed deep agent with one
+A small `agentware.eval-suite.v1` suite for a policy-checked deep agent with one
 custom read tool and one custom write tool, and a policy that permits the
 read tool, `deepagents.task`, `deepagents.write_todos` and
 `deepagents.read_file`. Cases:
@@ -623,7 +624,7 @@ parallel with DZ2).
   nudge appears only in the retry request, not in the final state.
 - Test command: `pytest tests/deepagents/guardrails_model_test.py -q`.
 
-**DZ8: create_governed_deep_agent and subagent governance.** Depends on DZ4, DZ5, DZ7.
+**DZ8: create_governed_deep_agent and subagent policy checks.** Depends on DZ4, DZ5, DZ7.
 - Files: `.../deepagents/agent.py`; `.../deepagents/__init__.py`;
   `python/tests/deepagents/agent_test.py`.
 - Adds: `UngovernedSubagentError`;
@@ -636,7 +637,7 @@ parallel with DZ2).
   `invoking_subject` and `parent_span == task call id`, under both `invoke`
   and `ainvoke`; a denied `deepagents.task` never calls the subagent's model;
   a `CompiledSubAgent` raises; the `general-purpose` subagent carries the
-  governance middleware; a user tool without a `ToolSpec` raises; a user tool
+  policy middleware; a user tool without a `ToolSpec` raises; a user tool
   named with the `deepagents.` prefix raises.
 - Test command: `pytest tests/deepagents/agent_test.py -q`.
 
