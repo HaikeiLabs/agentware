@@ -18,7 +18,9 @@ manifest-v4/
 `index.json` entries name each case, describe it, and point at its file with
 a path relative to this directory. The `invalid` section adds a `defect`
 field describing what is wrong; loaders are not required to report the defect
-in any particular form — they only must reject the document.
+in any particular form — they only must reject the document. Where present,
+`server_error_code` records the server HTTP error reason and does not change
+the loader contract.
 
 ## The v4 wire format (normative summary)
 
@@ -56,6 +58,8 @@ Each tool entry:
     `capability` that appears in `required_capabilities`, and `provider_input`
     (bounded JSON, depth ≤ 16, ≤ 256 nodes). Across all operations the set of
     capabilities used must **exactly equal** `required_capabilities`.
+    - Missing `provider_input` and unmatched braces in a resource template
+      are rejected with server error reason `INVALID_ARGUMENT`.
     - An operation may carry a `resource`: `{type, id?, parent?}` where `id`
       and `parent.id` are references (`from: "args"` with a single-segment
       `pointer`, or `from: "context"` with a `field`) that must resolve to a
