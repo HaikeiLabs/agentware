@@ -1,8 +1,9 @@
 # Deep Agents integration (design)
 
-Status: design. DZ1 (extra, package skeleton, caller resolution) is open as its
-own PR; the rest is not implemented. This page is the plan for running
-LangChain Deep Agents (`deepagents`, `create_deep_agent`) under Agentware
+Status: implemented. Start with the
+[example](../python/examples/deepagents_governed.py). Where the code differs from
+this design, see "Differences from the design" below. This page was the plan for
+running LangChain Deep Agents (`deepagents`, `create_deep_agent`) under Agentware
 governance. Every tool call goes through Agentware policy and audit, the
 Agentware guardrails (response validator, step enforcer, error tracker, nudge)
 act on the agent loop, and the agent's tools, built-ins included, are published
@@ -13,6 +14,24 @@ small pull request per task.
 Python only. Go and TypeScript have no Deep Agents counterpart. The v4 support
 added to the Python tool sync (DZ3) has Go and TypeScript counterparts that
 stay on v3 for now (see open questions).
+
+## Differences from the design
+
+- **There are ten built-ins, not nine.** Deep Agents also has `delete`. It is
+  governed as `deepagents.delete`, with operation class `write`.
+- **`write_todos` is not a default tool** in Deep Agents 0.7. Pass
+  `TodoListMiddleware` to offer it. It is then governed like the other built-ins.
+- **Guardrails need a session.** Without a `session_id` on the caller or a
+  LangGraph `thread_id`, they raise `ValueError`.
+- **A tool blocked after repeated errors stays blocked** for that session.
+  `error_window_minutes` does not unblock it.
+- **Subagents are not held to `terminal_tool`.** They share completed steps and
+  errors with the main agent.
+- **`create_governed_deep_agent` refuses more than planned:** tools the model
+  provider runs, user tools named like a built-in, a `SubAgentMiddleware` passed
+  in directly, and a `terminal_tool` the main agent does not have.
+- **`on_deny` is not called for `missing_identity`.** The call is still denied
+  and audited.
 
 ## Decisions
 
