@@ -310,3 +310,16 @@ fn sync_error_kind_is_stable() {
     };
     assert_eq!(error.to_string(), "sync_mode must be replace or merge");
 }
+
+#[test]
+fn model_parameters_are_omitted_from_manifest_and_sync() {
+    let mut tool = spec();
+    tool.parameters = Some(serde_json::from_value(json!({"type": "object"})).unwrap());
+    let bytes = toolspec::marshal_manifest_v4(&[tool.clone()], "replace").expect("marshal");
+    let doc: Value = serde_json::from_slice(&bytes).unwrap();
+    assert!(doc["tools"][0].get("parameters").is_none());
+    let server = start(vec![acknowledged(&json!({}))]);
+    toolsync::sync_specs(&[tool], &config(&server.addr, 1), true).expect("sync");
+    let (_, _, body) = parts(&server.first_request());
+    assert!(body["tools"][0].get("parameters").is_none());
+}

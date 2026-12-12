@@ -142,15 +142,9 @@ impl ToolSpec {
 
     /// Convert to the manifest v4 wire object. Unlike v3, `plan` is carried
     /// verbatim (connector tools), an absent `enabled` is omitted (the
-    /// server default is enabled), and model parameters are rejected — v4
-    /// has no `parameters` field.
+    /// server default is enabled), and model parameters are omitted.
     pub fn to_wire_v4(&self) -> Result<Value, String> {
         self.validate_for_wire()?;
-        if self.parameters.is_some() {
-            return Err(
-                "invalid ToolSpec for manifest v4: parameters are not part of v4; declare them in the plan's args_schema".into(),
-            );
-        }
         let route = self.wire_route()?;
         let mut out = json!({"name":self.name,"description":self.description,"service":self.service,"source":self.source,"operation_class":self.operation_class,"route":route});
         let o = out.as_object_mut().expect("object");
@@ -1303,10 +1297,11 @@ fn validate_plan_v4(
             return Err(manifest_error(CODE_INVALID_PLAN, &op_base));
         }
         used.insert(capability);
-        if let Some(input) = op.get("provider_input") {
-            let mut nodes = 0usize;
-            bounded_value_v4(input, 0, &mut nodes, &format!("{op_base}/provider_input"))?;
-        }
+        let input = op.get("provider_input").ok_or_else(|| {
+            manifest_error(CODE_INVALID_PLAN, format!("{op_base}/provider_input"))
+        })?;
+        let mut nodes = 0usize;
+        bounded_value_v4(input, 0, &mut nodes, &format!("{op_base}/provider_input"))?;
         match op.get("resource") {
             None => {
                 // A resource-less operation needs a literal template.
@@ -1381,9 +1376,13 @@ fn validate_plan_v4(
                 // The template may only use {resource.id} and {parent.id},
                 // and each exactly when the corresponding reference exists.
                 let placeholders = brace_groups(&template);
-                if placeholders
-                    .iter()
-                    .any(|p| *p != "{resource.id}" && *p != "{parent.id}")
+                let remaining = template
+                    .replace("{resource.id}", "")
+                    .replace("{parent.id}", "");
+                if remaining.contains(['{', '}'])
+                    || placeholders
+                        .iter()
+                        .any(|p| *p != "{resource.id}" && *p != "{parent.id}")
                     || placeholders.contains(&"{resource.id}") != res.get("id").is_some()
                     || placeholders.contains(&"{parent.id}") != parent_type.is_some()
                 {

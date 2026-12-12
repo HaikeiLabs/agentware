@@ -181,3 +181,27 @@ fn normalized(specs: &[ToolSpec]) -> Value {
         .collect::<Vec<_>>();
     json!({"tools": tools})
 }
+
+#[test]
+fn connector_operation_requires_provider_input() {
+    let mut doc = read_json(&fixtures_root(), "valid/connector-plan.json");
+    doc["tools"][0]["plan"]["operations"][0]
+        .as_object_mut()
+        .unwrap()
+        .remove("provider_input");
+    let err = toolspec::parse_manifest_v4(&serde_json::to_vec(&doc).unwrap()).unwrap_err();
+    assert_eq!(err.code(), Some(toolspec::CODE_INVALID_PLAN));
+}
+
+#[test]
+fn resource_template_rejects_stray_braces() {
+    for template in [
+        "repos/{parent.id}/issues/{resource.id}/{",
+        "repos/{parent.id}/issues/{resource.id}/}",
+    ] {
+        let mut doc = read_json(&fixtures_root(), "valid/connector-plan.json");
+        doc["tools"][0]["plan"]["operations"][0]["provider_resource_template"] = json!(template);
+        let err = toolspec::parse_manifest_v4(&serde_json::to_vec(&doc).unwrap()).unwrap_err();
+        assert_eq!(err.code(), Some(toolspec::CODE_INVALID_PLAN), "{template}");
+    }
+}
