@@ -95,7 +95,18 @@ class ErrorTracker:
         ]
 
     def is_error_rate_exceeded(self, session_id: str, tool: str) -> bool:
-        return self.get_error_count(session_id, tool) >= self._max_errors_per_tool
+        """Whether the tool's errors inside the window reached the threshold.
+
+        Pruning cannot be relied on here: it runs only when an error is
+        recorded, and a blocked tool records none.
+        """
+        now = datetime.now()
+        recent = sum(
+            1
+            for e in self._errors.get(session_id, [])
+            if e.tool == tool and now - e.timestamp < self._window_duration
+        )
+        return recent >= self._max_errors_per_tool
 
     def reset_session(self, session_id: str) -> None:
         self._errors.pop(session_id, None)

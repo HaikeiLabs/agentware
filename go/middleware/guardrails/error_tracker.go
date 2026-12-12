@@ -113,9 +113,17 @@ func (et *ErrorTracker) GetErrorsByCategory(sessionID string, category ErrorCate
 	return result
 }
 
+// IsErrorRateExceeded reports whether the tool's errors inside the window
+// reached the threshold. Pruning cannot be relied on here: it runs only when an
+// error is recorded, and a blocked tool records none.
 func (et *ErrorTracker) IsErrorRateExceeded(sessionID, tool string) bool {
-	count := et.GetErrorCount(sessionID, tool)
-	return count >= et.maxErrorsPerTool
+	recent := 0
+	for _, err := range et.errors[sessionID] {
+		if err.Tool == tool && time.Since(err.Timestamp) < et.windowDuration {
+			recent++
+		}
+	}
+	return recent >= et.maxErrorsPerTool
 }
 
 func (et *ErrorTracker) ResetSession(sessionID string) {

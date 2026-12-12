@@ -160,10 +160,28 @@ impl ErrorTracker {
             .unwrap_or_default()
     }
 
-    /// Whether a tool's error count reached the threshold (Go
-    /// `IsErrorRateExceeded`).
+    /// Whether a tool's errors inside the window reached the threshold (Go
+    /// `IsErrorRateExceeded`). Pruning cannot be relied on here: it runs only
+    /// when an error is recorded, and a blocked tool records none.
     pub fn is_error_rate_exceeded(&self, session_id: &str, tool: &str) -> bool {
-        self.get_error_count(session_id, tool) as usize >= self.max_errors_per_tool
+        let now = SystemTime::now();
+        let in_window = |err: &&ToolError| {
+            // An error from the future (the clock moved back) is recent.
+            now.duration_since(err.timestamp)
+                .map_or(true, |age| age < self.window_duration)
+        };
+        let recent = self
+            .errors
+            .get(session_id)
+            .map(|errors| {
+                errors
+                    .iter()
+                    .filter(|err| err.tool == tool)
+                    .filter(in_window)
+                    .count()
+            })
+            .unwrap_or(0);
+        recent >= self.max_errors_per_tool
     }
 
     /// Drops all recorded errors for a session (Go `ResetSession`).
@@ -334,5 +352,41 @@ mod tests {
 
         assert_eq!(et.max_errors_per_tool, 10);
         assert_eq!(et.window_duration, Duration::from_secs(10 * 60));
+    }
+
+    fn age_errors(et: &mut ErrorTracker, session_id: &str, by: Duration) {
+        for err in et.errors.get_mut(session_id).expect("session") {
+            err.timestamp -= by;
+        }
+    }
+
+    /// Mirrors go TestErrorTracker_BlockedToolUnblocksAfterTheWindow.
+    #[test]
+    fn blocked_tool_unblocks_after_the_window() {
+        let mut et = ErrorTracker::new();
+        et.set_thresholds(2, Duration::from_secs(5 * 60));
+        let record = |et: &mut ErrorTracker| {
+            et.record_error(
+                "session1",
+                "tool1",
+                Map::new(),
+                "error",
+                ErrorCategory::Unknown,
+            );
+        };
+        record(&mut et);
+        record(&mut et);
+
+        age_errors(&mut et, "session1", Duration::from_secs(4 * 60));
+        assert!(et.should_block_tool("session1", "tool1"));
+
+        age_errors(&mut et, "session1", Duration::from_secs(2 * 60));
+        assert!(!et.should_block_tool("session1", "tool1"));
+
+        // An old error does not count towards the next block.
+        record(&mut et);
+        assert!(!et.should_block_tool("session1", "tool1"));
+        record(&mut et);
+        assert!(et.should_block_tool("session1", "tool1"));
     }
 }
