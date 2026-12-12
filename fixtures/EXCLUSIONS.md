@@ -30,4 +30,3 @@ and `#`.
 | go | `toolspec/manifest-v4/*` | The v4 fixture family lands before any port runs it; the Go runner lands in the follow-up Go v4 PR. | the Go manifest-v4 runner PR |
 | python | `toolspec/manifest-v4/*` | The v4 fixture family lands before any port runs it; the Python runner lands in its own follow-up PR. | the Python manifest-v4 runner PR |
 | typescript | `toolspec/manifest-v4/*` | The v4 fixture family lands before any port runs it; the TypeScript runner lands in its own follow-up PR. | the TypeScript manifest-v4 runner PR |
-| rust | `toolspec/manifest-v4/*` | The v4 fixture family lands before any port runs it; the Rust runner lands in its own follow-up PR. | the Rust manifest-v4 runner PR |

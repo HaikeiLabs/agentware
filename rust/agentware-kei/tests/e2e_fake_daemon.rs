@@ -184,7 +184,7 @@ fn tiny_tool() -> ToolSpec {
         description: "Read a demo record".into(),
         parameters: None,
         service: "demo".into(),
-        source: "e2e-test".into(),
+        source: "e2e_test".into(),
         operation_class: "read".into(),
         route: Route::HarnessExecutor(HarnessExecutor {
             executor: "demo".into(),
@@ -193,6 +193,7 @@ fn tiny_tool() -> ToolSpec {
         required_capabilities: vec![],
         resource_types: vec![],
         enabled: Some(true),
+        plan: None,
     }
 }
 
@@ -280,7 +281,7 @@ fn governed_tool_flow_uses_fake_unix_daemon_and_fails_closed() {
         .iter()
         .find(|r| r.path == "/v1/tools:register")
         .unwrap();
-    assert_eq!(manifest.body["schema"], "kei.tool-manifest/v3");
+    assert_eq!(manifest.body["schema"], "kei.tool-manifest/v4");
     assert_eq!(manifest.body["tools"].as_array().unwrap().len(), 1);
     assert!(
         requests
