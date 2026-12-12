@@ -5,7 +5,6 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from conformance import record
 
 from haikeilabs.agentware.toolspec import (
     ManifestV3Error,
@@ -14,6 +13,7 @@ from haikeilabs.agentware.toolspec import (
     parse_manifest_v3,
     serialize_tool_specs,
 )
+from tests.conformance import record
 
 INDEX = Path(__file__).resolve().parents[2] / "fixtures" / "toolspec" / "manifest-v3" / "index.json"
 

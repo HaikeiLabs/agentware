@@ -13,8 +13,6 @@ from pathlib import Path
 
 import pytest
 
-from conformance import record
-
 from haikeilabs.agentware.toolformat.formatter import (
     AnthropicFormatter,
     DeepSeekFormatter,
@@ -25,6 +23,7 @@ from haikeilabs.agentware.toolformat.formatter import (
 )
 from haikeilabs.agentware.toolformat.harmony import HarmonyFormatter
 from haikeilabs.agentware.tools import Result
+from tests.conformance import record
 
 FIXTURES = Path(__file__).resolve().parents[2] / "fixtures"
 
