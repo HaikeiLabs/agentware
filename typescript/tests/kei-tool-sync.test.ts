@@ -13,7 +13,7 @@ import {
 } from "../src/index.js";
 
 const TOKEN = "kei_rt_unit-canary-token-0123456789";
-const MANIFEST = { schema: "kei.tool-manifest/v3", tools: [{ name: "github.get_issue" }] };
+const MANIFEST = { schema: "kei.tool-manifest/v4", tools: [{ name: "github.get_issue" }] };
 
 function listen(server: Server): Promise<string> {
   return new Promise((resolve) =>
@@ -38,7 +38,7 @@ describe("tool sync through an egress proxy", () => {
     controlPlane = createServer((req, res) => {
       puts.push(`${req.method} ${req.url} ${req.headers.authorization}`);
       req.resume();
-      req.on("end", () => res.writeHead(200, { "Content-Type": "application/json" }).end('{"updated":1}'));
+      req.on("end", () => res.writeHead(200, { "Content-Type": "application/json", "X-Kei-Tool-Manifest-Schema": "kei.tool-manifest/v4", "X-Kei-Supported-Tool-Manifest-Schemas": "kei.tool-manifest/v4" }).end('{"updated":1}'));
     });
     // A minimal CONNECT proxy: records the authority and pipes bytes through.
     proxy = createServer((_req, res) => res.writeHead(405).end());
@@ -172,5 +172,38 @@ describe("selectAuthorizationClient", () => {
 
   it("defaults the client socket path to /run/kei-proxy/runtime.sock", () => {
     expect(new KeiProxySocketAuthorizeClient({ env: {} }).socketPath).toBe("/run/kei-proxy/runtime.sock");
+  });
+});
+
+describe("v4 sync contract", () => {
+  it.each([
+    [{}, "missing acknowledgement"],
+    [{ "X-Kei-Tool-Manifest-Schema": "kei.tool-manifest/v3", "X-Kei-Supported-Tool-Manifest-Schemas": "kei.tool-manifest/v4" }, "wrong schema"],
+    [{ "X-Kei-Tool-Manifest-Schema": "kei.tool-manifest/v4", "X-Kei-Supported-Tool-Manifest-Schemas": "kei.tool-manifest/v3" }, "unsupported schema"],
+  ])("rejects %s (%s) without retry", async (headers) => {
+    let requests = 0;
+    const server = createServer((req, res) => { requests++; req.resume(); res.writeHead(200, headers).end(); });
+    const address = await listen(server);
+    try {
+      const config = new ToolManifestSyncConfig({ controlPlaneUrl: `http://${address}`, token: TOKEN, attempts: 2, env: {} });
+      await expect(syncToolManifest({ schema: "kei.tool-manifest/v4", tools: [{ name: "x" }] }, config)).rejects.toThrow();
+      expect(requests).toBe(1);
+    } finally { await close(server); }
+  });
+  it("sends v4 headers and rejects invalid mode or v3 before a request", async () => {
+    const requests: string[] = [];
+    const server = createServer((req, res) => {
+      requests.push(`${req.headers.accept} ${req.headers["content-type"]}`);
+      req.resume();
+      res.writeHead(200, { "X-Kei-Tool-Manifest-Schema": "kei.tool-manifest/v4", "X-Kei-Supported-Tool-Manifest-Schemas": "kei.tool-manifest/v3, kei.tool-manifest/v4" }).end();
+    });
+    const address = await listen(server);
+    try {
+      const config = new ToolManifestSyncConfig({ controlPlaneUrl: `http://${address}`, token: TOKEN, env: {} });
+      await expect(syncToolManifest({ schema: "kei.tool-manifest/v4", sync_mode: "bogus", tools: [{ name: "x" }] }, config)).rejects.toThrow();
+      await expect(syncToolManifest({ ...MANIFEST, schema: "kei.tool-manifest/v3" }, config)).rejects.toThrow();
+      await syncToolManifest({ schema: "kei.tool-manifest/v4", tools: [{ name: "x" }] }, config);
+      expect(requests).toEqual(["application/vnd.kei.tool-manifest.v4+json application/vnd.kei.tool-manifest.v4+json"]);
+    } finally { await close(server); }
   });
 });

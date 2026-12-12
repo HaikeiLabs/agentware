@@ -7,7 +7,7 @@
  * Kei's policy bundle only allows tools registered in the installation's tool
  * catalog, so a harness registers its tools before it serves:
  * `PUT $KEI_RUNTIME_CONTROL_PLANE_URL/api/v1/runtime/tools` with the
- * `application/vnd.kei.tool-manifest.v3+json` document, authenticated with
+ * `application/vnd.kei.tool-manifest.v4+json` document, authenticated with
  * `KEI_RUNTIME_TOKEN`.
  *
  * - The PUT *replaces* the installation's tools, so a manifest with no tools
@@ -31,11 +31,11 @@ import {
 import { request as httpsRequest } from "node:https";
 import { connect as tlsConnect } from "node:tls";
 import type { Socket } from "node:net";
-import { serializeToolSpecs, type ToolSpec } from "../toolspec/index.js";
+import { serializeToolSpecsV4, type ToolSpec } from "../toolspec/index.js";
 
 export const TOOLS_PATH = "/api/v1/runtime/tools";
-export const TOOL_MANIFEST_V3_MEDIA_TYPE =
-  "application/vnd.kei.tool-manifest.v3+json";
+export const TOOL_MANIFEST_V4_MEDIA_TYPE =
+  "application/vnd.kei.tool-manifest.v4+json";
 export const RUNTIME_CONTROL_PLANE_URL_ENV = "KEI_RUNTIME_CONTROL_PLANE_URL";
 export const EGRESS_PROXY_ENV = "KEI_PROXY_EGRESS_PROXY";
 export const NO_PROXY_ENV = "KEI_PROXY_NO_PROXY";
@@ -201,7 +201,7 @@ export function manifestToolCount(manifest: string | JsonObject): number {
   return Array.isArray(tools) ? tools.length : 0;
 }
 
-/** Register `manifest` (a tool manifest v3, as JSON text or an object) with Kei, replacing its tools. */
+/** Register `manifest` (a tool manifest v4, as JSON text or an object) with Kei, replacing its tools. */
 export async function syncToolManifest(
   manifest: string | JsonObject,
   config: ToolManifestSyncConfig,
@@ -212,6 +212,14 @@ export async function syncToolManifest(
     options.sleep ??
     ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
   const document = parseManifest(manifest);
+  if (document.schema !== "kei.tool-manifest/v4")
+    throw new ToolManifestSyncError("unsupported tool manifest schema");
+  if (
+    document.sync_mode !== undefined &&
+    document.sync_mode !== "replace" &&
+    document.sync_mode !== "merge"
+  )
+    throw new ToolManifestSyncError("sync_mode must be replace or merge");
   const count = Array.isArray(document.tools) ? document.tools.length : 0;
   if (count === 0) {
     if (expectTools) {
@@ -230,8 +238,8 @@ export async function syncToolManifest(
   const body = JSON.stringify(document);
   const headers: OutgoingHttpHeaders = {
     Authorization: `Bearer ${token}`,
-    "Content-Type": TOOL_MANIFEST_V3_MEDIA_TYPE,
-    Accept: TOOL_MANIFEST_V3_MEDIA_TYPE,
+    "Content-Type": TOOL_MANIFEST_V4_MEDIA_TYPE,
+    Accept: TOOL_MANIFEST_V4_MEDIA_TYPE,
     "Content-Length": Buffer.byteLength(body),
   };
   const attempts = Math.max(1, config.attempts);
@@ -240,6 +248,15 @@ export async function syncToolManifest(
     try {
       const response = await put(config, headers, body);
       if (response.status >= 200 && response.status < 300) {
+        if (
+          response.schema !== "kei.tool-manifest/v4" ||
+          !response.supported
+            .split(",")
+            .map((item) => item.trim())
+            .includes("kei.tool-manifest/v4")
+        ) {
+          throw new ToolManifestSyncError("v4 not acknowledged");
+        }
         const counts = parseCounts(response.body);
         const summary =
           Object.keys(counts)
@@ -254,6 +271,7 @@ export async function syncToolManifest(
       }
       last = `HTTP ${response.status}: ${response.body.slice(0, ERROR_BODY_LIMIT)}`;
     } catch (error) {
+      if (error instanceof ToolManifestSyncError) throw error;
       last = `network error: ${errorKind(error)}`;
     }
     last = token ? last.split(token).join("[redacted]") : last;
@@ -274,14 +292,14 @@ export async function syncToolManifest(
   );
 }
 
-/** Serialize and sync typed ToolSpecs using the same v3 request as syncToolManifest. */
+/** Serialize and sync typed ToolSpecs using the same v4 request as syncToolManifest. */
 export function syncToolSpecs(
   specs: readonly ToolSpec[],
   config: ToolManifestSyncConfig,
   options: SyncToolManifestOptions = {},
 ): Promise<ToolManifestSyncResult> {
   return syncToolManifest(
-    JSON.stringify(serializeToolSpecs(specs)),
+    JSON.stringify(serializeToolSpecsV4(specs)),
     config,
     options,
   );
@@ -341,6 +359,8 @@ function errorKind(error: unknown): string {
 interface Answer {
   status: number;
   body: string;
+  schema: string;
+  supported: string;
 }
 
 /** One PUT, direct or through a CONNECT tunnel. No redirects are followed. */
@@ -380,6 +400,10 @@ async function put(
         resolve({
           status: res.statusCode ?? 0,
           body: Buffer.concat(chunks).toString("utf8"),
+          schema: String(res.headers["x-kei-tool-manifest-schema"] ?? ""),
+          supported: String(
+            res.headers["x-kei-supported-tool-manifest-schemas"] ?? "",
+          ),
         }),
       );
       res.on("error", reject);

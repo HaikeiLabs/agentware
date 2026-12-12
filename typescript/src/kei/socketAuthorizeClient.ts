@@ -26,7 +26,7 @@
 import { request as httpRequest, type IncomingMessage } from "node:http";
 import { createInterface } from "node:readline";
 import { KeiProxyAuthorizeClient } from "./authorizeClient.js";
-import type { ToolManifestV3 } from "../toolspec/index.js";
+import type { ToolManifestV4 } from "../toolspec/index.js";
 import {
   KeiProxyAuthorizeError,
   type KeiProxyAuthorizationClient,
@@ -606,7 +606,8 @@ export class KeiProxySocketAuthorizeClient {
   }
 
   /** Register an explicit tool manifest with the runtime over this socket. */
-  async registerToolManifest(manifest: ToolManifestV3): Promise<JsonObject> {
+  async registerToolManifest(manifest: ToolManifestV4): Promise<JsonObject> {
+    if (manifest.schema !== "kei.tool-manifest/v4") throw new Error("unsupported tool manifest schema");
     return jsonObject(
       await this.send("POST", "/v1/tools:register", { body: manifest as unknown as JsonObject }),
     );
