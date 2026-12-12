@@ -28,7 +28,7 @@ cannot drift apart.
 | Socket or CLI selector | `select_authorization_client(source, socket_path=, env=, ...)` | `selectAuthorizationClient(source, { socketPath, env, ... })` | `runtimesocket.SelectAuthorizationClient(source, runtimesocket.SelectOptions{...})` | `evaluator::select_authorization_client(source, &evaluator::SelectOptions { .. })` |
 | CLI fallback | `KeiProxyAuthorizeClient` | `KeiProxyAuthorizeClient` | `evaluator.CLIClient` | `evaluator::CliClient` |
 | Tool sync config | `ToolManifestSyncConfig.from_env(env)` | `ToolManifestSyncConfig.fromEnv(env)` | `toolsync.ConfigFromEnv(env)` | `toolsync::Config::from_env(env)` |
-| Tool sync | `sync_tool_manifest(manifest, config, expect_tools=)` | `await syncToolManifest(manifest, config, { expectTools })` | `toolsync.Sync(ctx, manifest, cfg, expectTools)` / `toolsync.SyncDocument(...)` | `toolsync::sync(manifest, config, expect_tools)` |
+| Tool sync | `sync_tool_manifest(manifest, config, expect_tools=)` (v3 or v4 by the document's `schema`; v4 acknowledged by response headers) | `await syncToolManifest(manifest, config, { expectTools })` | `toolsync.Sync(ctx, manifest, cfg, expectTools)` / `toolsync.SyncDocument(...)` | `toolsync::sync(manifest, config, expect_tools)` |
 | Tool sync error | `ToolManifestSyncError` | `ToolManifestSyncError` | wraps `toolsync.ErrSyncFailed` (+ `ErrEmptyManifest`, `ErrInvalidManifest`, `ErrInvalidConfig`) | `toolsync::SyncError` |
 
 ## The shared contract

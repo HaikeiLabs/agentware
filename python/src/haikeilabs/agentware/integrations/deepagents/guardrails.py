@@ -11,10 +11,11 @@ see calls that policy allowed.
 
 from __future__ import annotations
 
+import copy
 import threading
 import uuid
 from collections.abc import Awaitable, Callable, Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any
 
 from langchain.agents.middleware import AgentMiddleware
@@ -116,6 +117,16 @@ class AgentwareGuardrailsMiddleware(AgentMiddleware):  # type: ignore[misc,type-
         self._errors = ErrorTracker(config.max_errors_per_tool, config.error_window_minutes)
         # Parallel tool calls run on threads and neither guardrail is thread-safe.
         self._lock = threading.Lock()
+
+    def for_subagent(self) -> AgentwareGuardrailsMiddleware:
+        """Return a middleware for a subagent that shares this one's state.
+
+        Completed steps and errors count for both agents. ``terminal_tool`` does
+        not apply: a subagent's answer is not the run's final answer.
+        """
+        shared = copy.copy(self)
+        shared._config = replace(self._config, terminal_tool=None)
+        return shared
 
     def wrap_model_call(
         self,

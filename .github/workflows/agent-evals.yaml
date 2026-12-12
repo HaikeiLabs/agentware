@@ -460,6 +460,10 @@ jobs:
           [[ -n "$KEI_RUNTIME_TOKEN" ]] || { echo "::error::the runtime credential secret is empty" >&2; exit 1; }
           echo "::add-mask::$KEI_RUNTIME_TOKEN"
           export KEI_RUNTIME_TOKEN
+          # The socket authenticates every call with this credential, so the
+          # eval runner must send it too. Hand it over in an owner-only file in
+          # this job's temp directory, not GITHUB_ENV; only the run step reads it.
+          printf '%s' "$KEI_RUNTIME_TOKEN" > "$base/runtime-token"
           if ! out=$(kei-proxy runtime bootstrap 2>/dev/null); then
             echo "::error::kei-proxy runtime bootstrap failed for the Cloudflare evals installation" >&2
             exit 1
@@ -586,6 +590,15 @@ jobs:
         run: |
           shopt -s globstar nullglob
           cd "$GITHUB_WORKSPACE/_eval/repo"
+          # kei-cf-*: the socket's kei-proxy runs as the Cloudflare evals
+          # installation and accepts only its credential, not the one a
+          # runner may set for its own daemon. The kei-proxy step left it in
+          # an owner-only file.
+          cf_token="$RUNNER_TEMP/kei-proxy-cf/runtime-token"
+          if [[ "$PROFILE" == kei-cf-* && -s "$cf_token" ]]; then
+            KEI_RUNTIME_TOKEN=$(<"$cf_token")
+            export KEI_RUNTIME_TOKEN
+          fi
           # Word splitting is the point: EVAL_SUITES is a list of globs.
           # shellcheck disable=SC2206
           suites=( $EVAL_SUITES )

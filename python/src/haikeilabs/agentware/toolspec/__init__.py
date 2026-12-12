@@ -1,4 +1,4 @@
-"""Language-level tool declarations and the runtime manifest v3 serializer."""
+"""Language-level tool declarations and the runtime manifest v3/v4 serializers."""
 
 import json
 from collections.abc import Mapping
@@ -9,6 +9,9 @@ from typing import Any, Protocol
 from haikeilabs.agentware.llm.request import ToolDefinition
 
 MANIFEST_SCHEMA = "kei.tool-manifest/v3"
+MANIFEST_SCHEMA_V4 = "kei.tool-manifest/v4"
+
+_SYNC_MODES = ("replace", "merge")
 
 
 class ManifestV3Error(Exception):
@@ -300,6 +303,22 @@ def serialize_tool_specs(specs: list[ToolSpec]) -> dict[str, Any]:
     return {"schema": MANIFEST_SCHEMA, "tools": [spec.to_wire() for spec in specs]}
 
 
+def serialize_tool_specs_v4(specs: list[ToolSpec], *, sync_mode: str = "replace") -> dict[str, Any]:
+    """Serialize and validate runtime-routed ToolSpecs as a v4 manifest.
+
+    ``sync_mode`` is ``replace`` (the default) or ``merge``; anything else
+    raises :class:`ValueError` before a document is produced. The v4 entry
+    shape is the v3 one; only the document schema and ``sync_mode`` differ.
+    """
+    if sync_mode not in _SYNC_MODES:
+        raise ValueError("sync_mode must be replace or merge")
+    return {
+        "schema": MANIFEST_SCHEMA_V4,
+        "sync_mode": sync_mode,
+        "tools": [spec.to_wire() for spec in specs],
+    }
+
+
 async def register_tool_specs(client: ToolRegistrar, specs: list[ToolSpec]) -> dict[str, Any]:
     """Serialize and register ToolSpecs through the runtime Unix socket client."""
     return await client.register_tools(serialize_tool_specs(specs))
@@ -307,10 +326,12 @@ async def register_tool_specs(client: ToolRegistrar, specs: list[ToolSpec]) -> d
 
 __all__ = [
     "MANIFEST_SCHEMA",
+    "MANIFEST_SCHEMA_V4",
     "ManifestV3Error",
     "ToolSpec",
     "load_manifest_v3",
     "parse_manifest_v3",
     "register_tool_specs",
     "serialize_tool_specs",
+    "serialize_tool_specs_v4",
 ]

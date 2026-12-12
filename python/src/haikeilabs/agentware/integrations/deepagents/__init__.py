@@ -7,6 +7,9 @@ framework half stays optional (the ``deepagents`` extra, Python >= 3.11):
   framework import, always available.
 - ``_policy`` — ``ToolGate`` (decide + audit, fail-closed), deny text, audit
   argument redaction, ``BUILTIN_TOOLS``; no framework import.
+- ``_manifest`` — the ``kei.tool-manifest/v4`` export and sync
+  (``builtin_tool_specs``, ``deepagents_tool_manifest``,
+  ``sync_deepagents_tools``); no framework import.
 - ``governance``, ``guardrails``, ``agent`` — the LangChain middleware and
   ``create_governed_deep_agent``; they need the extra and are imported lazily.
 
@@ -25,6 +28,12 @@ from ._caller import (
     current_delegated,
     delegated,
     resolve_caller,
+)
+from ._manifest import (
+    MAX_MANIFEST_TOOLS,
+    builtin_tool_specs,
+    deepagents_tool_manifest,
+    sync_deepagents_tools,
 )
 from ._policy import (
     BUILTIN_PREFIX,
@@ -50,7 +59,9 @@ __all__ = [
     "CallerSource",
     "GovernanceConfig",
     "GuardrailConfig",
+    "MAX_MANIFEST_TOOLS",
     "MissingCallerError",
+    "builtin_tool_specs",
     "ToolGate",
     "UngovernedSubagentError",
     "call_caller",
@@ -62,6 +73,8 @@ __all__ = [
     "delegated",
     "govern_subagents",
     "resolve_caller",
+    "sync_deepagents_tools",
+    "deepagents_tool_manifest",
 ]
 
 # Names that live in modules which need the deepagents extra.
