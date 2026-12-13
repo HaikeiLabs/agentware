@@ -7,7 +7,9 @@ use std::sync::Arc;
 use serde_json::{Map, Value};
 
 use super::tool::{KeiResourceType, Tool};
-use crate::toolspec::{ConnectorBinding, HarnessExecutor, Route, ToolSpec, marshal_manifest_v4};
+use crate::toolspec::{
+    ConnectorBinding, HarnessExecutor, Route, SYNC_MODE_REPLACE, ToolSpec, marshal_manifest_v4,
+};
 
 /// A registered tool with optional trusted route metadata (Go `ToolRegistry`;
 /// the maps are keyed by tool name).
@@ -83,9 +85,11 @@ impl ToolRegistry {
         schemas
     }
 
-    /// Exports registered tools as a v4 manifest in replace mode (Go
-    /// `ExportKeiToolManifest`). Registered tool names become the manifest
-    /// entries; the one v4 validator rejects invalid registrations.
+    /// Exports the registered tool routes as an indented v4 manifest in
+    /// replace mode, with tools, capabilities and resource types sorted. A
+    /// registration that is not a valid v4 entry is an error, such as a
+    /// connector tool without a plan. To merge instead, build `ToolSpec`
+    /// values and use `toolsync::sync_specs_with_mode`.
     pub fn export_kei_tool_manifest(&self) -> Result<Vec<u8>, String> {
         let mut names: Vec<&String> = self.registrations.keys().collect();
         names.sort();
@@ -107,20 +111,31 @@ impl ToolRegistry {
                 }),
                 _ => return Err("route must contain exactly one branch".into()),
             };
-            let resource_types = match &registration.resource_types {
-                Some(types) => types
-                    .iter()
-                    .map(|resource_type| crate::toolspec::ResourceType {
-                        r#type: resource_type.r#type.clone(),
-                        parent_type: if resource_type.parent_type.is_empty() {
-                            None
-                        } else {
-                            Some(resource_type.parent_type.clone())
-                        },
-                    })
-                    .collect(),
-                None => Vec::new(),
-            };
+            if registration.route.harness_executor.is_some()
+                && (registration.required_capabilities.is_some()
+                    || registration.resource_types.is_some()
+                    || registration.plan.is_some())
+            {
+                return Err("harness route omits connector-only fields".into());
+            }
+            let mut required_capabilities = registration
+                .required_capabilities
+                .clone()
+                .unwrap_or_default();
+            required_capabilities.sort();
+            let mut resource_types = registration.resource_types.clone().unwrap_or_default();
+            resource_types.sort();
+            let resource_types = resource_types
+                .iter()
+                .map(|resource_type| crate::toolspec::ResourceType {
+                    r#type: resource_type.r#type.clone(),
+                    parent_type: if resource_type.parent_type.is_empty() {
+                        None
+                    } else {
+                        Some(resource_type.parent_type.clone())
+                    },
+                })
+                .collect();
             specs.push(ToolSpec {
                 name: name.clone(),
                 description: self
@@ -134,17 +149,16 @@ impl ToolRegistry {
                 source: registration.source.clone(),
                 operation_class: registration.operation_class.clone(),
                 route,
-                required_capabilities: registration
-                    .required_capabilities
-                    .clone()
-                    .unwrap_or_default(),
+                required_capabilities,
                 resource_types,
-                enabled: None,
+                enabled: Some(true),
                 plan: registration.plan.clone(),
             });
         }
-        // Registry exports replace the previously registered set.
-        marshal_manifest_v4(&specs, crate::toolspec::SYNC_MODE_REPLACE)
+        let manifest = marshal_manifest_v4(&specs, SYNC_MODE_REPLACE)?;
+        let document: Value =
+            serde_json::from_slice(&manifest).map_err(|error| error.to_string())?;
+        serde_json::to_vec_pretty(&document).map_err(|error| error.to_string())
     }
 }
 
@@ -280,8 +294,44 @@ mod tests {
                 r#type: "issue".into(),
                 parent_type: "repository".into(),
             }]),
-            plan: None,
+            plan: Some(fixture()["tools"][1]["plan"].clone()),
         }
+    }
+
+    fn harness_registration() -> KeiToolRegistration {
+        KeiToolRegistration {
+            service: "codex".into(),
+            source: "codex".into(),
+            operation_class: "write".into(),
+            route: ToolRoute {
+                connector_binding: None,
+                harness_executor: Some(HarnessExecutorRoute {
+                    executor: "codex".into(),
+                    registration: "codex.shell".into(),
+                }),
+            },
+            ..Default::default()
+        }
+    }
+
+    fn fixture_text() -> String {
+        let fixture_path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .and_then(std::path::Path::parent)
+            .expect("crate lives two levels below the repository root")
+            .join("fixtures/kei/tool-manifest.v4.json");
+        std::fs::read_to_string(&fixture_path).expect("fixture")
+    }
+
+    fn fixture() -> Value {
+        serde_json::from_str(&fixture_text()).expect("fixture JSON")
+    }
+
+    /// Exports one tool, `t`, with this registration.
+    fn export_one(registration: KeiToolRegistration) -> Result<Vec<u8>, String> {
+        let mut registry = ToolRegistry::new();
+        registry.register(plain("t", "T"), Some(registration));
+        registry.export_kei_tool_manifest()
     }
 
     #[test]
@@ -325,25 +375,119 @@ mod tests {
     /// TestExportKeiToolManifestRejectsConnectorWithoutPlan).
     #[test]
     fn export_rejects_connector_without_plan() {
+        assert!(export_one(connector_registration()).is_ok());
+        let error = export_one(KeiToolRegistration {
+            plan: None,
+            ..connector_registration()
+        })
+        .unwrap_err();
+        assert!(error.contains("plan"), "{error}");
+    }
+
+    /// The exported manifest must be byte-identical to the shared fixture.
+    #[test]
+    fn export_matches_shared_fixture_bytes() {
         let mut registry = ToolRegistry::new();
         registry.register(
-            plain("github.read", "Read"),
-            Some(KeiToolRegistration {
-                service: "github".into(),
-                source: "github".into(),
-                operation_class: "read".into(),
-                route: ToolRoute {
-                    connector_binding: Some(ConnectorBindingRoute {
-                        agent_id: "a".into(),
-                        connector_id: "c".into(),
-                    }),
-                    harness_executor: None,
-                },
-                required_capabilities: Some(vec!["read".into()]),
-                ..Default::default()
-            }),
+            plain(
+                "github.get_issue",
+                "Fetch an issue from a GitHub repository",
+            ),
+            Some(connector_registration()),
         );
-        assert!(registry.export_kei_tool_manifest().is_err());
+        registry.register(
+            plain("codex.shell", "Run a local harness action"),
+            Some(harness_registration()),
+        );
+        let manifest = registry.export_kei_tool_manifest().expect("export");
+        assert_eq!(
+            String::from_utf8(manifest).unwrap().trim(),
+            fixture_text().trim(),
+            "serialized manifest differs from shared fixture"
+        );
+    }
+
+    /// Registering a connector route keeps the local dispatch handler and
+    /// exports only the connector branch.
+    #[test]
+    fn connector_route_wins_over_local_dispatch() {
+        let mut registry = ToolRegistry::new();
+        registry.register(plain("codex.shell", "Shell"), Some(harness_registration()));
+        registry.register(
+            plain("github.get_issue", "Get issue"),
+            Some(connector_registration()),
+        );
+        let manifest: Value =
+            serde_json::from_slice(&registry.export_kei_tool_manifest().unwrap()).unwrap();
+        assert!(registry.get("github.get_issue").is_some());
+
+        let harness = &manifest["tools"][0];
+        assert!(harness.get("required_capabilities").is_none());
+        assert!(harness.get("resource_types").is_none());
+        assert!(harness.get("plan").is_none());
+
+        let connector = &manifest["tools"][1];
+        assert!(connector["route"].get("harness_executor").is_none());
+        assert!(connector["route"].get("connector_binding").is_some());
+    }
+
+    /// An empty parent type is omitted from the manifest.
+    #[test]
+    fn export_omits_empty_parent_type() {
+        let mut registration = connector_registration();
+        registration.resource_types.as_mut().unwrap()[0].parent_type = String::new();
+        let operation = &mut registration.plan.as_mut().unwrap()["operations"][0];
+        operation["resource"]
+            .as_object_mut()
+            .unwrap()
+            .remove("parent");
+        operation["provider_resource_template"] = json!("issues/{resource.id}");
+        let manifest: Value = serde_json::from_slice(&export_one(registration).unwrap()).unwrap();
+        assert_eq!(
+            manifest["tools"][0]["resource_types"],
+            json!([{"type": "issue"}])
+        );
+    }
+
+    /// Connector-only fields on a harness route are an error, even empty
+    /// ones: dropping them would hide a wrong registration.
+    #[test]
+    fn export_rejects_harness_route_with_connector_fields() {
+        let connector = connector_registration();
+        for registration in [
+            KeiToolRegistration {
+                required_capabilities: Some(vec!["cap".into()]),
+                ..harness_registration()
+            },
+            KeiToolRegistration {
+                required_capabilities: Some(vec![]),
+                ..harness_registration()
+            },
+            KeiToolRegistration {
+                resource_types: Some(vec![]),
+                ..harness_registration()
+            },
+            KeiToolRegistration {
+                plan: connector.plan.clone(),
+                ..harness_registration()
+            },
+        ] {
+            let error = export_one(registration.clone()).expect_err("connector-only field");
+            assert_eq!(
+                error, "harness route omits connector-only fields",
+                "{registration:?}"
+            );
+        }
+    }
+
+    /// v4 allows an empty description, so a tool without one still exports.
+    #[test]
+    fn export_accepts_an_empty_description() {
+        let mut registry = ToolRegistry::new();
+        registry.register(plain("codex.shell", ""), Some(harness_registration()));
+        let manifest = registry.export_kei_tool_manifest().expect("export");
+        let specs = crate::toolspec::parse_manifest_v4(&manifest).expect("parse");
+        assert_eq!(specs[0].description, "");
     }
 
     /// The plan round-trips through the export (Go TestExportConnectorPlan):
@@ -440,25 +584,17 @@ mod tests {
 
     #[test]
     fn export_rejects_connector_route_without_agent_id() {
-        let mut registry = ToolRegistry::new();
-        registry.register(
-            plain("github.read", "Read"),
-            Some(KeiToolRegistration {
-                service: "github".into(),
-                source: "github".into(),
-                operation_class: "read".into(),
-                route: ToolRoute {
-                    connector_binding: Some(ConnectorBindingRoute {
-                        agent_id: String::new(),
-                        connector_id: "binding-1".into(),
-                    }),
-                    harness_executor: None,
-                },
-                required_capabilities: Some(vec!["issue.read".into()]),
-                ..Default::default()
-            }),
-        );
-        assert!(registry.export_kei_tool_manifest().is_err());
+        for agent_id in ["", "  "] {
+            let mut registration = connector_registration();
+            registration
+                .route
+                .connector_binding
+                .as_mut()
+                .unwrap()
+                .agent_id = agent_id.into();
+            let error = export_one(registration).unwrap_err();
+            assert!(error.contains("agent_id"), "{error}");
+        }
     }
 
     #[test]
@@ -522,49 +658,22 @@ mod tests {
 
     #[test]
     fn export_rejects_invalid_operation_class() {
-        let mut registry = ToolRegistry::new();
-        registry.register(
-            plain("t", "T"),
-            Some(KeiToolRegistration {
-                service: "s".into(),
-                source: "s".into(),
-                operation_class: "admin".into(),
-                route: ToolRoute {
-                    connector_binding: None,
-                    harness_executor: Some(HarnessExecutorRoute {
-                        executor: "e".into(),
-                        registration: "r".into(),
-                    }),
-                },
-                ..Default::default()
-            }),
-        );
-        let error = registry.export_kei_tool_manifest().unwrap_err();
-        assert!(!error.is_empty());
+        let error = export_one(KeiToolRegistration {
+            operation_class: "admin".into(),
+            ..harness_registration()
+        })
+        .unwrap_err();
+        assert!(error.contains("operation_class"), "{error}");
     }
 
     #[test]
     fn export_rejects_empty_capability() {
-        let mut registry = ToolRegistry::new();
-        registry.register(
-            plain("t", "T"),
-            Some(KeiToolRegistration {
-                service: "s".into(),
-                source: "s".into(),
-                operation_class: "read".into(),
-                route: ToolRoute {
-                    connector_binding: Some(ConnectorBindingRoute {
-                        agent_id: "a".into(),
-                        connector_id: "c".into(),
-                    }),
-                    harness_executor: None,
-                },
-                required_capabilities: Some(vec!["  ".into()]),
-                ..Default::default()
-            }),
-        );
-        let error = registry.export_kei_tool_manifest().unwrap_err();
-        assert!(!error.is_empty());
+        let error = export_one(KeiToolRegistration {
+            required_capabilities: Some(vec!["issue.read".into(), "  ".into()]),
+            ..connector_registration()
+        })
+        .unwrap_err();
+        assert!(error.contains("required_capabilities"), "{error}");
     }
 
     #[test]

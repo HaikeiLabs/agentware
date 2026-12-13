@@ -1,8 +1,7 @@
 //! Typed Kei tool-manifest/v3 and v4 definitions, serialization and loading.
 //!
-//! v4 is the default and only sync format; the v3 parser/serializer remain
-//! for reading existing documents and are deprecated (see
-//! `parse_manifest_v3`).
+//! v4 is the default and the only format the sync helpers send. The v3 parser
+//! and serializer remain for existing documents and are deprecated.
 use serde_json::{Map, Value, json};
 use std::path::Path;
 
@@ -57,11 +56,11 @@ pub struct ResourceType {
 }
 
 impl ToolSpec {
-    /// Runtime checks shared by the v3 and v4 wire serializers.
+    /// Runtime checks shared by the v3 and v4 wire serializers. v3 also needs
+    /// a description; v4 allows an empty one.
     fn validate_for_wire(&self) -> Result<(), String> {
         for (field, value) in [
             ("name", &self.name),
-            ("description", &self.description),
             ("service", &self.service),
             ("source", &self.source),
         ] {
@@ -109,7 +108,11 @@ impl ToolSpec {
     }
 
     /// Convert to the manifest v3 wire object. Model parameters are omitted.
+    #[deprecated(note = "kei.tool-manifest/v3 is deprecated; use `to_wire_v4`")]
     pub fn to_wire(&self) -> Result<Value, String> {
+        if self.description.is_empty() {
+            return Err("invalid ToolSpec: description is required".into());
+        }
         self.validate_for_wire()?;
         let route = self.wire_route()?;
         let mut out = json!({"name":self.name,"description":self.description,"service":self.service,"source":self.source,"operation_class":self.operation_class,"route":route,"enabled":self.enabled.unwrap_or(true)});
@@ -141,16 +144,15 @@ impl ToolSpec {
     }
 
     /// Convert to the manifest v4 wire object. Unlike v3, `plan` is carried
-    /// verbatim (connector tools), an absent `enabled` is omitted (the
-    /// server default is enabled), and model parameters are omitted.
+    /// verbatim and an absent `enabled` is omitted (the server default is
+    /// enabled). Model parameters are omitted. The entry is checked by the
+    /// rules `parse_manifest_v4` applies, so whatever is returned loads again.
     pub fn to_wire_v4(&self) -> Result<Value, String> {
         self.validate_for_wire()?;
         let route = self.wire_route()?;
-        let mut out = json!({"name":self.name,"description":self.description,"service":self.service,"source":self.source,"operation_class":self.operation_class,"route":route});
+        // Key order follows the shared fixture, fixtures/kei/tool-manifest.v4.json.
+        let mut out = json!({"name":self.name,"service":self.service,"source":self.source,"operation_class":self.operation_class,"route":route});
         let o = out.as_object_mut().expect("object");
-        if let Some(enabled) = self.enabled {
-            o.insert("enabled".into(), json!(enabled));
-        }
         if let Route::ConnectorBinding(_) = self.route {
             o.insert(
                 "required_capabilities".into(),
@@ -173,25 +175,35 @@ impl ToolSpec {
                     ),
                 );
             }
-            if let Some(plan) = &self.plan {
-                o.insert("plan".into(), plan.clone());
-            }
         }
+        o.insert("description".into(), json!(self.description));
+        if let Some(enabled) = self.enabled {
+            o.insert("enabled".into(), json!(enabled));
+        }
+        if let Some(plan) = &self.plan {
+            o.insert("plan".into(), plan.clone());
+        }
+        // The entry stands alone here, so drop its index from the path.
+        decode_tool_v4(&out, 0).map_err(|error| {
+            let path = error.path().unwrap_or_default();
+            format!(
+                "invalid ToolSpec: {} at {}",
+                error.code().unwrap_or_default(),
+                path.strip_prefix("/tools/0").unwrap_or(path)
+            )
+        })?;
         Ok(out)
     }
 }
 /// Convert one spec to the v3 wire format.
-///
-/// Deprecated: v2/v3 are sunset and kei.tool-manifest/v4 is the only sync
-/// format; use `ToolSpec::to_wire_v4` via `marshal_manifest_v4`. Kept until
-/// the v3 removal.
+#[deprecated(note = "kei.tool-manifest/v3 is deprecated; use `ToolSpec::to_wire_v4`")]
+#[allow(deprecated)]
 pub fn marshal_tool_v3(spec: &ToolSpec) -> Result<Vec<u8>, String> {
     serde_json::to_vec(&spec.to_wire()?).map_err(|e| e.to_string())
 }
 /// Serialize specs as a kei.tool-manifest/v3 document.
-///
-/// Deprecated: v2/v3 are sunset and kei.tool-manifest/v4 is the only sync
-/// format; use `marshal_manifest_v4`. Kept until the v3 removal.
+#[deprecated(note = "kei.tool-manifest/v3 is deprecated; use `marshal_manifest_v4`")]
+#[allow(deprecated)]
 pub fn marshal_manifest_v3(specs: &[ToolSpec]) -> Result<Vec<u8>, String> {
     let mut tools = Vec::with_capacity(specs.len());
     for (i, spec) in specs.iter().enumerate() {
@@ -210,10 +222,8 @@ pub fn marshal_manifest_v3(specs: &[ToolSpec]) -> Result<Vec<u8>, String> {
 /// `parse_manifest_v4` — one validator, so an invalid ToolSpec fails here
 /// rather than at the server.
 pub fn marshal_manifest_v4(specs: &[ToolSpec], sync_mode: &str) -> Result<Vec<u8>, String> {
-    if sync_mode != SYNC_MODE_REPLACE && sync_mode != SYNC_MODE_MERGE {
-        return Err(format!(
-            "invalid sync_mode: must be {SYNC_MODE_REPLACE} or {SYNC_MODE_MERGE}"
-        ));
+    if !is_sync_mode(sync_mode) {
+        return Err(SYNC_MODE_RULE.into());
     }
     let mut tools = Vec::with_capacity(specs.len());
     for (i, spec) in specs.iter().enumerate() {
@@ -228,7 +238,7 @@ pub fn marshal_manifest_v4(specs: &[ToolSpec], sync_mode: &str) -> Result<Vec<u8
     Ok(data)
 }
 
-/// A rejected kei.tool-manifest/v3 document. `code()` is one of the `CODE_*`
+/// A rejected tool manifest document. `code()` is one of the `CODE_*`
 /// contract codes; `path()` is a JSON pointer to the offending field and is
 /// diagnostic only. The message never echoes field values.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -252,16 +262,16 @@ impl ManifestRejection {
 impl std::fmt::Display for ManifestRejection {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         if self.path.is_empty() {
-            write!(f, "tool manifest v3: {}", self.code)
+            write!(f, "tool manifest: {}", self.code)
         } else {
-            write!(f, "tool manifest v3: {} at {}", self.code, self.path)
+            write!(f, "tool manifest: {} at {}", self.code, self.path)
         }
     }
 }
 
-/// A kei.tool-manifest/v3 loading failure: a rejected document carrying the
-/// contract code, or an I/O failure reading the file in `load_manifest_v3`
-/// (the ordinary I/O error, not a manifest rejection).
+/// A manifest loading failure: a rejected document carrying the contract code,
+/// or an I/O failure reading the file in `load_manifest_v3` or
+/// `load_manifest_v4` (the ordinary I/O error, not a manifest rejection).
 #[derive(Debug)]
 pub enum ManifestError {
     /// The document violates the loader contract.
@@ -317,9 +327,8 @@ fn manifest_error(code: &'static str, path: impl Into<String>) -> ManifestError 
 /// Load and validate a kei.tool-manifest/v3 file, returning the tools in file
 /// order. An error reading the file is the ordinary I/O error, not a manifest
 /// rejection.
-///
-/// Deprecated: v2/v3 are sunset and kei.tool-manifest/v4 is the only sync
-/// format; use `load_manifest_v4`. Kept until the v3 removal.
+#[deprecated(note = "kei.tool-manifest/v3 is deprecated; use `load_manifest_v4`")]
+#[allow(deprecated)]
 pub fn load_manifest_v3(path: impl AsRef<Path>) -> Result<Vec<ToolSpec>, ManifestError> {
     let data = std::fs::read(path.as_ref()).map_err(ManifestError::Io)?;
     parse_manifest_v3(&data)
@@ -328,9 +337,7 @@ pub fn load_manifest_v3(path: impl AsRef<Path>) -> Result<Vec<ToolSpec>, Manifes
 /// Parse and validate a kei.tool-manifest/v3 document, returning the tools in
 /// file order. A rejected document is a `ManifestError::Invalid` carrying the
 /// contract code.
-///
-/// Deprecated: v2/v3 are sunset and kei.tool-manifest/v4 is the only sync
-/// format; use `parse_manifest_v4`. Kept until the v3 removal.
+#[deprecated(note = "kei.tool-manifest/v3 is deprecated; use `parse_manifest_v4`")]
 pub fn parse_manifest_v3(data: &[u8]) -> Result<Vec<ToolSpec>, ManifestError> {
     let doc: Value =
         serde_json::from_slice(data).map_err(|_| manifest_error(CODE_INVALID_JSON, ""))?;
@@ -811,6 +818,11 @@ pub const MANIFEST_SCHEMA_V4: &str = "kei.tool-manifest/v4";
 /// request is sent.
 pub const SYNC_MODE_REPLACE: &str = "replace";
 pub const SYNC_MODE_MERGE: &str = "merge";
+pub(crate) const SYNC_MODE_RULE: &str = "sync_mode must be replace or merge";
+
+pub(crate) fn is_sync_mode(mode: &str) -> bool {
+    mode == SYNC_MODE_REPLACE || mode == SYNC_MODE_MERGE
+}
 
 /// Additional error codes for a rejected v4 manifest, per the loader contract
 /// in `fixtures/toolspec/manifest-v4/README.md`.
@@ -848,6 +860,7 @@ const MAX_SOURCE_LEN: usize = 64;
 const MAX_SERVICE_LEN: usize = 64;
 const MAX_DESCRIPTION_LEN: usize = 1024;
 const MAX_SCHEMA_PROPERTIES: usize = 64;
+const MAX_SCHEMA_ITEMS: u64 = 256;
 const MAX_OPERATIONS: usize = 32;
 const MAX_SCHEMA_DEPTH: usize = 16;
 const MAX_BOUND_NODES: usize = 256;
@@ -869,6 +882,25 @@ pub fn load_manifest_v4(path: impl AsRef<Path>) -> Result<Vec<ToolSpec>, Manifes
 pub fn parse_manifest_v4(data: &[u8]) -> Result<Vec<ToolSpec>, ManifestError> {
     let doc: Value =
         serde_json::from_slice(data).map_err(|_| manifest_error(CODE_INVALID_JSON, ""))?;
+    let tools_list = document_tools_v4(&doc)?;
+    let mut specs = Vec::with_capacity(tools_list.len());
+    let mut seen = std::collections::HashSet::with_capacity(tools_list.len());
+    for (i, raw) in tools_list.iter().enumerate() {
+        let spec = decode_tool_v4(raw, i)?;
+        if !seen.insert(spec.name.clone()) {
+            return Err(manifest_error(
+                CODE_DUPLICATE_TOOL_NAME,
+                tool_pointer(i, &["name"]),
+            ));
+        }
+        specs.push(spec);
+    }
+    Ok(specs)
+}
+
+/// Check everything in a v4 document except its tool entries, and return
+/// those. Shared with the linter.
+pub(crate) fn document_tools_v4(doc: &Value) -> Result<&Vec<Value>, ManifestError> {
     let obj = doc
         .as_object()
         .ok_or_else(|| manifest_error(CODE_INVALID_TYPE, ""))?;
@@ -885,9 +917,8 @@ pub fn parse_manifest_v4(data: &[u8]) -> Result<Vec<ToolSpec>, ManifestError> {
         _ => return Err(manifest_error(CODE_UNSUPPORTED_SCHEMA, "/schema")),
     }
     if let Some(mode) = obj.get("sync_mode") {
-        match mode.as_str() {
-            Some(SYNC_MODE_REPLACE) | Some(SYNC_MODE_MERGE) => {}
-            _ => return Err(manifest_error(CODE_INVALID_SYNC_MODE, "/sync_mode")),
+        if !mode.as_str().is_some_and(is_sync_mode) {
+            return Err(manifest_error(CODE_INVALID_SYNC_MODE, "/sync_mode"));
         }
     }
     let tools_list = match obj.get("tools") {
@@ -899,23 +930,11 @@ pub fn parse_manifest_v4(data: &[u8]) -> Result<Vec<ToolSpec>, ManifestError> {
     if tools_list.len() > MAX_TOOLS {
         return Err(manifest_error(CODE_TOO_MANY_TOOLS, "/tools"));
     }
-    let mut specs = Vec::with_capacity(tools_list.len());
-    let mut seen = std::collections::HashSet::with_capacity(tools_list.len());
-    for (i, raw) in tools_list.iter().enumerate() {
-        let spec = decode_tool_v4(raw, i)?;
-        if !seen.insert(spec.name.clone()) {
-            return Err(manifest_error(
-                CODE_DUPLICATE_TOOL_NAME,
-                tool_pointer(i, &["name"]),
-            ));
-        }
-        specs.push(spec);
-    }
-    Ok(specs)
+    Ok(tools_list)
 }
 
-/// Decode and validate one v4 tool entry, in one pass.
-fn decode_tool_v4(raw: &Value, index: usize) -> Result<ToolSpec, ManifestError> {
+/// Decode and validate one v4 tool entry, in one pass. Shared with the linter.
+pub(crate) fn decode_tool_v4(raw: &Value, index: usize) -> Result<ToolSpec, ManifestError> {
     let obj = raw
         .as_object()
         .ok_or_else(|| manifest_error(CODE_INVALID_TYPE, tool_pointer(index, &[])))?;
@@ -1201,7 +1220,7 @@ fn validate_plan_v4(
         return Err(manifest_error(CODE_INVALID_ROUTE, &caps_path));
     }
     for (j, capability) in caps.iter().enumerate() {
-        if capability.is_empty() || caps[..j].contains(capability) {
+        if capability.trim().is_empty() || caps[..j].contains(capability) {
             return Err(manifest_error(
                 CODE_INVALID_PLAN,
                 format!("{caps_path}/{j}"),
@@ -1282,7 +1301,7 @@ fn validate_plan_v4(
             if !OPERATION_FIELDS.contains(&key.as_str()) {
                 return Err(manifest_error(
                     CODE_UNKNOWN_FIELD,
-                    tool_pointer(index, &["plan", "operations", key.as_str()]),
+                    tool_pointer(index, &["plan", "operations", &j.to_string(), key.as_str()]),
                 ));
             }
         }
@@ -1448,9 +1467,9 @@ fn validate_schema_node_v4(value: &Value, path: &str, depth: usize) -> Result<()
         Some("array") => {
             let max_items = obj
                 .get("maxItems")
-                .and_then(Value::as_f64)
+                .and_then(Value::as_u64)
                 .ok_or_else(|| manifest_error(CODE_INVALID_PLAN, format!("{path}/maxItems")))?;
-            if !(0.0..=256.0).contains(&max_items) {
+            if max_items > MAX_SCHEMA_ITEMS {
                 return Err(manifest_error(
                     CODE_INVALID_PLAN,
                     format!("{path}/maxItems"),

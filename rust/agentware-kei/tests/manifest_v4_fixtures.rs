@@ -3,7 +3,7 @@
 //! (the loader contract) and records passing cases for the equal-coverage
 //! gate, see `docs/testing.md`.
 
-use haikeilabs_agentware::toolspec::{self, Route, ToolSpec};
+use haikeilabs_agentware::toolspec::{self, HarnessExecutor, Route, ToolSpec};
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 
@@ -135,53 +135,6 @@ fn run_invalid_case(root: &Path, case: &Value) -> Result<(), String> {
     Ok(())
 }
 
-/// Unused today but kept next to the v3 helper: renders loaded specs in the
-/// README's normalized expected form. The v4 fixtures have no expected files;
-/// this keeps the shape in one place if they gain them.
-#[allow(dead_code)]
-fn normalized(specs: &[ToolSpec]) -> Value {
-    let tools = specs
-        .iter()
-        .map(|spec| {
-            let route = match &spec.route {
-                Route::HarnessExecutor(he) => json!({
-                    "harness_executor": {
-                        "executor": he.executor,
-                        "registration": he.registration,
-                    }
-                }),
-                Route::ConnectorBinding(cb) => json!({
-                    "connector_binding": {
-                        "agent_id": cb.agent_id,
-                        "connector_id": cb.connector_id,
-                    }
-                }),
-            };
-            let resource_types: Vec<Value> = spec
-                .resource_types
-                .iter()
-                .map(|rt| match &rt.parent_type {
-                    Some(parent) => json!({"type": rt.r#type, "parent_type": parent}),
-                    None => json!({"type": rt.r#type}),
-                })
-                .collect();
-            json!({
-                "name": spec.name,
-                "description": spec.description,
-                "service": spec.service,
-                "source": spec.source,
-                "operation_class": spec.operation_class,
-                "route": route,
-                "required_capabilities": spec.required_capabilities,
-                "resource_types": resource_types,
-                "plan": spec.plan.clone(),
-                "enabled": spec.enabled.unwrap_or(true),
-            })
-        })
-        .collect::<Vec<_>>();
-    json!({"tools": tools})
-}
-
 #[test]
 fn connector_operation_requires_provider_input() {
     let mut doc = read_json(&fixtures_root(), "valid/connector-plan.json");
@@ -204,4 +157,61 @@ fn resource_template_rejects_stray_braces() {
         let err = toolspec::parse_manifest_v4(&serde_json::to_vec(&doc).unwrap()).unwrap_err();
         assert_eq!(err.code(), Some(toolspec::CODE_INVALID_PLAN), "{template}");
     }
+}
+
+/// `maxItems` is an integer between 0 and 256.
+#[test]
+fn array_schemas_need_an_integer_max_items() {
+    for (max_items, accepted) in [
+        (json!(0), true),
+        (json!(256), true),
+        (json!(257), false),
+        (json!(-1), false),
+        (json!(1.5), false),
+        (json!(true), false),
+    ] {
+        let mut doc = read_json(&fixtures_root(), "valid/connector-plan.json");
+        doc["tools"][0]["plan"]["args_schema"]["properties"]["labels"] =
+            json!({"type": "array", "maxItems": max_items, "items": {"type": "string"}});
+        let parsed = toolspec::parse_manifest_v4(&serde_json::to_vec(&doc).unwrap());
+        assert_eq!(parsed.is_ok(), accepted, "maxItems {max_items}");
+    }
+}
+
+/// A v4 rejection must not be reported as a v3 one.
+#[test]
+fn v4_rejection_message_does_not_name_v3() {
+    let error = toolspec::parse_manifest_v4(b"[]").unwrap_err();
+    assert_eq!(error.to_string(), "tool manifest: invalid_type");
+}
+
+/// A harness spec with a plan is rejected, not sent without the plan.
+#[test]
+fn marshal_rejects_a_harness_spec_with_a_plan() {
+    let connector = toolspec::load_manifest_v4(fixtures_root().join("valid/connector-plan.json"))
+        .expect("fixture")
+        .remove(0);
+    let harness = ToolSpec {
+        route: Route::HarnessExecutor(HarnessExecutor {
+            executor: "demo".into(),
+            registration: "demo.read".into(),
+        }),
+        required_capabilities: vec![],
+        resource_types: vec![],
+        ..connector.clone()
+    };
+    for error in [
+        toolspec::marshal_manifest_v4(std::slice::from_ref(&harness), toolspec::SYNC_MODE_REPLACE)
+            .unwrap_err(),
+        harness.to_wire_v4().unwrap_err(),
+    ] {
+        assert!(error.contains("plan"), "{error}");
+    }
+
+    // to_wire_v4 applies the loader's rules too, so its output always loads.
+    let unplanned = ToolSpec {
+        plan: None,
+        ..connector
+    };
+    assert!(unplanned.to_wire_v4().unwrap_err().contains("plan"));
 }

@@ -3,6 +3,9 @@
 //! (the loader contract) and records passing cases for the equal-coverage
 //! gate, see `docs/testing.md`.
 
+// The v3 API is deprecated but still supported.
+#![allow(deprecated)]
+
 use haikeilabs_agentware::toolspec::{self, Route, ToolSpec};
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};

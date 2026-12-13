@@ -1,9 +1,14 @@
-//! Runtime tool registration with Kei. Sends kei.tool-manifest/v4 — the
-//! only format.
+//! Runtime tool registration with Kei. Sends kei.tool-manifest/v4, the only
+//! format.
+//!
+//! A sync in `replace` mode, the default, removes the installation's tools
+//! that are not in the manifest. `merge` keeps them: see
+//! [`sync_specs_with_mode`] and [`register_with_mode`].
 use crate::{
     runtimesocket::{Client, SocketError},
     toolspec::{
-        MANIFEST_SCHEMA_V4, SYNC_MODE_MERGE, SYNC_MODE_REPLACE, ToolSpec, marshal_manifest_v4,
+        MANIFEST_SCHEMA_V4, SYNC_MODE_REPLACE, SYNC_MODE_RULE, ToolSpec, is_sync_mode,
+        marshal_manifest_v4,
     },
 };
 use serde_json::{Map, Value};
@@ -46,25 +51,53 @@ fn failure(kind: &'static str, message: impl Into<String>) -> SyncError {
     }
 }
 
-/// Validate, serialize and send one non-empty v4 manifest through kei-proxy.
+/// Validate, serialize and send one non-empty v4 manifest through kei-proxy in
+/// `replace` mode: the installation's tools that are not in `specs` are
+/// removed. Use [`register_with_mode`] to keep them.
 pub fn register(client: &Client, specs: &[ToolSpec]) -> Result<(), RegisterError> {
+    register_with_mode(client, specs, SYNC_MODE_REPLACE)
+}
+
+/// [`register`] with an explicit sync mode: `SYNC_MODE_REPLACE` or
+/// `SYNC_MODE_MERGE`. Any other mode is an error before anything is sent.
+pub fn register_with_mode(
+    client: &Client,
+    specs: &[ToolSpec],
+    sync_mode: &str,
+) -> Result<(), RegisterError> {
     if specs.is_empty() {
         return Err(RegisterError::EmptyManifest);
     }
-    let manifest =
-        marshal_manifest_v4(specs, SYNC_MODE_REPLACE).map_err(RegisterError::InvalidManifest)?;
+    let manifest = marshal_manifest_v4(specs, sync_mode).map_err(RegisterError::InvalidManifest)?;
     client.send_tools(&manifest).map_err(RegisterError::Socket)
 }
 
-/// Register typed ToolSpecs, serialized as manifest v4. Sends exactly what
-/// `sync` sends for the same manifest; specs that cannot serialize are an
-/// `invalid_manifest` error before anything is sent.
+/// Register typed ToolSpecs, serialized as manifest v4 in `replace` mode: the
+/// installation's tools that are not in `specs` are removed. Use
+/// [`sync_specs_with_mode`] to keep them. Sends exactly what `sync` sends for
+/// the same manifest; specs that cannot serialize are an `invalid_manifest`
+/// error before anything is sent.
 pub fn sync_specs(
     specs: &[ToolSpec],
     config: &Config,
     expect_tools: bool,
 ) -> Result<SyncResult, SyncError> {
-    let manifest = marshal_manifest_v4(specs, SYNC_MODE_REPLACE)
+    sync_specs_with_mode(specs, config, expect_tools, SYNC_MODE_REPLACE)
+}
+
+/// [`sync_specs`] with an explicit sync mode: `SYNC_MODE_REPLACE` or
+/// `SYNC_MODE_MERGE`. Any other mode is an `invalid_sync_mode` error before
+/// anything is sent.
+pub fn sync_specs_with_mode(
+    specs: &[ToolSpec],
+    config: &Config,
+    expect_tools: bool,
+    sync_mode: &str,
+) -> Result<SyncResult, SyncError> {
+    if !is_sync_mode(sync_mode) {
+        return Err(failure("invalid_sync_mode", SYNC_MODE_RULE));
+    }
+    let manifest = marshal_manifest_v4(specs, sync_mode)
         .map_err(|error| failure("invalid_manifest", error))?;
     let text = String::from_utf8(manifest)
         .map_err(|_| failure("invalid_manifest", "the tool manifest is not UTF-8"))?;
@@ -240,14 +273,8 @@ pub fn sync(
     }
     // sync_mode is validated before any request is sent.
     if let Some(mode) = value.get("sync_mode") {
-        match mode.as_str() {
-            Some(SYNC_MODE_REPLACE) | Some(SYNC_MODE_MERGE) => {}
-            _ => {
-                return Err(failure(
-                    "invalid_sync_mode",
-                    format!("sync_mode must be {SYNC_MODE_REPLACE} or {SYNC_MODE_MERGE}"),
-                ));
-            }
+        if !mode.as_str().is_some_and(is_sync_mode) {
+            return Err(failure("invalid_sync_mode", SYNC_MODE_RULE));
         }
     }
     let body = serde_json::to_vec(&value)

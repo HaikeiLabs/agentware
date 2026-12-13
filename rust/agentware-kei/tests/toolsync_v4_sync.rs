@@ -323,3 +323,44 @@ fn model_parameters_are_omitted_from_manifest_and_sync() {
     let (_, _, body) = parts(&server.first_request());
     assert!(body["tools"][0].get("parameters").is_none());
 }
+
+/// The caller's sync mode is what goes on the wire; merge keeps catalog tools
+/// that are not in the manifest.
+#[test]
+fn sync_specs_with_mode_sends_the_callers_mode() {
+    for mode in [toolspec::SYNC_MODE_REPLACE, toolspec::SYNC_MODE_MERGE] {
+        let server = start(vec![acknowledged(&json!({}))]);
+        toolsync::sync_specs_with_mode(&[spec()], &config(&server.addr, 1), true, mode)
+            .expect("acknowledged");
+        let (_, _, body) = parts(&server.first_request());
+        assert_eq!(body["schema"], toolspec::MANIFEST_SCHEMA_V4);
+        assert_eq!(body["sync_mode"], mode);
+        assert_eq!(body["tools"][0]["name"], "demo.read");
+    }
+}
+
+/// A mode typo must not fall back to replace, which removes tools.
+#[test]
+fn sync_specs_with_mode_rejects_a_bad_mode_before_any_request() {
+    let server = start(vec![]);
+    for mode in ["", "upsert", "Merge"] {
+        let error = toolsync::sync_specs_with_mode(&[spec()], &config(&server.addr, 1), true, mode)
+            .expect_err("bad mode");
+        assert_eq!(error.kind, "invalid_sync_mode", "{mode:?}");
+    }
+    assert_eq!(server.request_count(), 0, "no request may be sent");
+}
+
+/// Merge does not relax the empty-manifest rule.
+#[test]
+fn sync_specs_with_mode_never_sends_an_empty_manifest() {
+    let server = start(vec![]);
+    let config = config(&server.addr, 1);
+    let error = toolsync::sync_specs_with_mode(&[], &config, true, toolspec::SYNC_MODE_MERGE)
+        .expect_err("tools were expected");
+    assert_eq!(error.kind, "empty_manifest");
+    let skipped = toolsync::sync_specs_with_mode(&[], &config, false, toolspec::SYNC_MODE_MERGE)
+        .expect("nothing to send");
+    assert!(!skipped.sent);
+    assert_eq!(server.request_count(), 0, "no request may be sent");
+}
