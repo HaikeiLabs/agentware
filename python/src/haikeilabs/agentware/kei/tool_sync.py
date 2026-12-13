@@ -256,7 +256,7 @@ def sync_tool_specs(
     specs: Sequence[ToolSpec],
     config: ToolManifestSyncConfig,
     *,
-    schema: Literal["v3", "v4"] = "v3",
+    schema: Literal["v3", "v4"] = "v4",
     expect_tools: bool | None = None,
     transport: httpx.BaseTransport | None = None,
     sleep: Callable[[float], Any] = time.sleep,
@@ -268,10 +268,9 @@ def sync_tool_specs(
 
     Args:
         specs: The typed tool declarations, in registration order.
-        schema: ``"v3"`` (the default) or ``"v4"``. v4 serializes through
+        schema: ``"v4"`` (the default) or ``"v3"``. v4 serializes through
             :func:`~haikeilabs.agentware.toolspec.serialize_tool_specs_v4`
-            with ``sync_mode="replace"``; the default keeps every existing
-            caller on v3, byte for byte.
+            with ``sync_mode="replace"``; the default produces a v4 document.
         config, expect_tools, transport, sleep: As in :func:`sync_tool_manifest`.
 
     Raises:
@@ -300,14 +299,15 @@ def sync_manifest_path(
     transport: httpx.BaseTransport | None = None,
     sleep: Callable[[float], Any] = time.sleep,
 ) -> ToolManifestSyncResult:
-    """Load a kei.tool-manifest/v3 file and register its tools (replace mode).
+    """Load a kei.tool-manifest/v4 file and register its tools (replace mode).
 
-    The file is parsed with :func:`load_manifest_v3` and the typed specs are
-    re-serialized, so what is sent is the marshalled form of what was loaded:
-    a bad document raises :class:`ManifestV3Error` and nothing is sent.
+    The file is parsed with :func:`load_manifest_v3` (which accepts both v3
+    and v4 documents) and the typed specs are re-serialized as v4, so what is
+    sent is the marshalled form of what was loaded: a bad document raises
+    :class:`ManifestV3Error` and nothing is sent.
 
     Args:
-        path: Path to the ``application/vnd.kei.tool-manifest.v3+json`` file.
+        path: Path to the ``application/vnd.kei.tool-manifest.v4+json`` file.
         config, expect_tools, transport, sleep: As in :func:`sync_tool_manifest`.
 
     Raises:

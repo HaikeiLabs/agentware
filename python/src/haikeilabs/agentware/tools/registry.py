@@ -59,10 +59,14 @@ class ToolRegistry:
             if (schema := schema_of(tool)) is not None
         }
 
-    def export_kei_tool_manifest(self, *, version: int = 3) -> str:
-        """Export explicitly registered v3 tool routes (the sole manifest format)."""
-        if version != 3:
-            raise ValueError("only manifest v3 is supported")
+    def export_kei_tool_manifest(self, *, version: int = 4) -> str:
+        """Export explicitly registered tool routes as a v4 manifest.
+
+        v4 is the default. Passing ``version=3`` is no longer supported;
+        any value other than 4 raises :class:`ValueError`.
+        """
+        if version != 4:
+            raise ValueError("only manifest v4 is supported")
         entries = []
         for name in sorted(self._registrations):
             registration = self._registrations[name]
@@ -87,7 +91,7 @@ class ToolRegistry:
                 entry["operations"] = sorted(registration["operations"])
             entries.append(entry)
         return json.dumps(
-            {"schema": "kei.tool-manifest/v3", "tools": entries},
+            {"schema": "kei.tool-manifest/v4", "sync_mode": "replace", "tools": entries},
             indent=2,
             ensure_ascii=False,
         )

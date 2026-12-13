@@ -12,7 +12,7 @@ from haikeilabs.agentware.toolspec import (
     ToolSpec,
     load_manifest_v3,
     parse_manifest_v3,
-    serialize_tool_specs,
+    serialize_tool_specs_v3,
 )
 
 INDEX = Path(__file__).resolve().parents[2] / "fixtures" / "toolspec" / "manifest-v3" / "index.json"
@@ -43,9 +43,9 @@ def test_manifest_v3_loader_walks_every_fixture_case() -> None:
         expected = json.loads((INDEX.parent / case["expected"]).read_text())
         specs = load_manifest_v3(input_path)
         assert [_normalized(spec) for spec in specs] == expected["tools"], case["name"]
-        # Canonical round-trip: the existing marshaller reproduces the canonical file.
+        # Canonical round-trip: the v3 marshaller reproduces the canonical file.
         canonical = json.loads((INDEX.parent / case["canonical"]).read_text())
-        assert serialize_tool_specs(specs) == canonical, case["name"]
+        assert serialize_tool_specs_v3(specs) == canonical, case["name"]
         record("toolspec/manifest-v3/index.json", "valid", case["name"])
 
     for case in index["invalid"]:

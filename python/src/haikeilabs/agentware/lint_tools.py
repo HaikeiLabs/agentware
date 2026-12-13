@@ -1,4 +1,4 @@
-"""Shared rules for validating Kei tool manifest v3 exports."""
+"""Shared rules for validating Kei tool manifest v4 exports."""
 
 import json
 import re
@@ -13,14 +13,14 @@ _RETIRED = {"allow", "approval", "approval_id", "approval_required", "requires_a
 
 
 def lint_manifest(raw: str) -> list[str]:
-    """Return deterministic diagnostics for a v3 manifest string."""
+    """Return deterministic diagnostics for a v4 manifest string."""
     errors: list[str] = []
     try:
         manifest = json.loads(raw)
     except json.JSONDecodeError as exc:
         return [f"invalid JSON: {exc.msg}"]
-    if not isinstance(manifest, dict) or manifest.get("schema") != "kei.tool-manifest/v3":
-        return ["schema must be kei.tool-manifest/v3"]
+    if not isinstance(manifest, dict) or manifest.get("schema") != "kei.tool-manifest/v4":
+        return ["schema must be kei.tool-manifest/v4"]
     tools = manifest.get("tools")
     if not isinstance(tools, list):
         return ["tools must be an array"]

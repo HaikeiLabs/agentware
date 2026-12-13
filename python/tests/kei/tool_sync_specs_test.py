@@ -34,7 +34,14 @@ class Recorder:
 
     def __call__(self, request: httpx.Request) -> httpx.Response:
         self.requests.append(request)
-        return httpx.Response(200, json=COUNTS)
+        return httpx.Response(
+            200,
+            json=COUNTS,
+            headers={
+                "X-Kei-Tool-Manifest-Schema": "kei.tool-manifest/v4",
+                "X-Kei-Supported-Tool-Manifest-Schemas": "kei.tool-manifest/v3, kei.tool-manifest/v4",
+            },
+        )
 
     @property
     def transport(self) -> httpx.MockTransport:

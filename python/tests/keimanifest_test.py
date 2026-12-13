@@ -153,7 +153,7 @@ class FixtureHarnessTool(BaseTool):
 
 def fixture_path() -> str:
     return os.path.join(
-        os.path.dirname(__file__), "..", "..", "fixtures", "kei", "tool-manifest.v3.json"
+        os.path.dirname(__file__), "..", "..", "fixtures", "kei", "tool-manifest.v4.json"
     )
 
 
@@ -164,15 +164,31 @@ def load_fixture() -> dict:
 
 def test_export_matches_fixture():
     registry = ToolRegistry()
-    registry.register(GovernedAddTool(), {
-        "service": "github", "source": "github", "operation_class": "read",
-        "route": {"connector_binding": {"agent_id": "11111111-1111-4111-8111-111111111111", "connector_id": "22222222-2222-4222-8222-222222222222"}},
-        "required_capabilities": ["issue.read"], "resource_types": [{"type": "issue", "parent_type": "repository"}],
-    })
-    registry.register(FixtureHarnessTool(), {
-        "service": "codex", "source": "codex", "operation_class": "write",
-        "route": {"harness_executor": {"executor": "codex", "registration": "codex.shell"}},
-    })
+    registry.register(
+        GovernedAddTool(),
+        {
+            "service": "github",
+            "source": "github",
+            "operation_class": "read",
+            "route": {
+                "connector_binding": {
+                    "agent_id": "11111111-1111-4111-8111-111111111111",
+                    "connector_id": "22222222-2222-4222-8222-222222222222",
+                }
+            },
+            "required_capabilities": ["issue.read"],
+            "resource_types": [{"type": "issue", "parent_type": "repository"}],
+        },
+    )
+    registry.register(
+        FixtureHarnessTool(),
+        {
+            "service": "codex",
+            "source": "codex",
+            "operation_class": "write",
+            "route": {"harness_executor": {"executor": "codex", "registration": "codex.shell"}},
+        },
+    )
 
     manifest_str = registry.export_kei_tool_manifest()
     manifest = json.loads(manifest_str)
@@ -203,7 +219,7 @@ def test_v3_connector_route_wins_over_local_dispatch_handler():
             "resource_types": [{"type": "issue", "parent_type": "repository"}],
         },
     )
-    entries = json.loads(registry.export_kei_tool_manifest(version=3))["tools"]
+    entries = json.loads(registry.export_kei_tool_manifest())["tools"]
     assert entries[0]["name"] == "github.get_issue"
     assert isinstance(
         registry.get("github.get_issue")[0], GovernedAddTool
@@ -232,7 +248,7 @@ def test_v3_connector_route_requires_agent_identity():
         },
     )
     try:
-        registry.export_kei_tool_manifest(version=3)
+        registry.export_kei_tool_manifest()
     except ValueError as exc:
         assert "connector route" in str(exc)
     else:
@@ -251,7 +267,7 @@ def test_v3_export_rejects_empty_service_or_source():
         },
     )
     try:
-        registry.export_kei_tool_manifest(version=3)
+        registry.export_kei_tool_manifest()
     except ValueError as exc:
         assert "service and source" in str(exc)
     else:
@@ -262,7 +278,7 @@ def test_export_empty_registry():
     registry = ToolRegistry()
     manifest_str = registry.export_kei_tool_manifest()
     manifest = json.loads(manifest_str)
-    assert manifest == {"schema": "kei.tool-manifest/v3", "tools": []}, (
+    assert manifest == {"schema": "kei.tool-manifest/v4", "sync_mode": "replace", "tools": []}, (
         f"Expected empty tools, got {manifest}"
     )
 
@@ -272,7 +288,7 @@ def test_export_only_governed_tools():
     registry.register(UngovernedEchoTool())
     manifest_str = registry.export_kei_tool_manifest()
     manifest = json.loads(manifest_str)
-    assert manifest == {"schema": "kei.tool-manifest/v3", "tools": []}, (
+    assert manifest == {"schema": "kei.tool-manifest/v4", "sync_mode": "replace", "tools": []}, (
         "Ungoverned tools should not appear in manifest"
     )
 
@@ -312,7 +328,12 @@ def test_manifest_exports_operations():
             "service": "github",
             "source": "github",
             "operation_class": "read",
-            "route": {"connector_binding": {"agent_id": "11111111-1111-4111-8111-111111111111", "connector_id": "22222222-2222-4222-8222-222222222222"}},
+            "route": {
+                "connector_binding": {
+                    "agent_id": "11111111-1111-4111-8111-111111111111",
+                    "connector_id": "22222222-2222-4222-8222-222222222222",
+                }
+            },
             "required_capabilities": ["issue.read"],
             "operations": ["github.issues.get", "github.issues.list"],
         },
@@ -342,13 +363,18 @@ def test_manifest_rejects_invalid_operations_entry():
                 "service": "github",
                 "source": "github",
                 "operation_class": "read",
-                "route": {"connector_binding": {"agent_id": "11111111-1111-4111-8111-111111111111", "connector_id": "22222222-2222-4222-8222-222222222222"}},
+                "route": {
+                    "connector_binding": {
+                        "agent_id": "11111111-1111-4111-8111-111111111111",
+                        "connector_id": "22222222-2222-4222-8222-222222222222",
+                    }
+                },
                 "required_capabilities": ["issue.read"],
                 "operations": [bad],
             },
         )
         try:
-            registry.export_kei_tool_manifest(version=3)
+            registry.export_kei_tool_manifest()
         except ValueError as exc:
             assert "operations" in str(exc)
         else:
