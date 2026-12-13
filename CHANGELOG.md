@@ -5,15 +5,75 @@ one shared version across npm, PyPI, Go and crates.io.
 
 ## Unreleased
 
+## [0.21.0] - 2026-12-12
+
+### Breaking changes
+
+`kei.tool-manifest/v4` is now the default tool manifest in all four SDKs: export, serialize, sync, socket registration and lint. See `docs/tool-manifest-versions.md`. v4 needs a control plane that acknowledges it and, for registration over the runtime socket, kei-proxy 0.8.0 or later.
+
+All languages:
+
+- Connector tools need a `plan`: exporting or serializing a `connector_binding` tool without one is an error before anything is sent. Harness tools must not carry `plan`, `required_capabilities` or `resource_types`.
+- Names are stricter. A tool name must match `^[a-z0-9_]+(\.[a-z0-9_]+)*$` and a `source` must match `^[a-z][a-z0-9_]{0,63}$`, so `my-harness` becomes `my_harness`. A changed `source` is a changed registration value: check anything that refers to the old one.
+- The default `sync_mode`, `replace`, removes this installation's registered tools that are not in the manifest, as v3 always did. Use `merge` to keep them.
+- The HTTP sync of a v4 manifest succeeds only if the response headers acknowledge v4. Otherwise it fails at once, with no retry and no fallback to v3.
+
+Python:
+
+- `serialize_tool_specs`, `sync_tool_specs`, `register_tool_specs` and `ToolRegistry.export_kei_tool_manifest()` produce v4. For v3, call `serialize_tool_specs_v3` or `sync_tool_specs(..., schema="v3")`, which refuses `sync_mode="merge"`.
+- `export_kei_tool_manifest(version=3)` and `operations` on a registry registration raise `ValueError`. Declare operations in the plan.
+- `sync_manifest_path` and `lint_manifest` accept v4 documents only. `lint_manifest` applies every rule the v4 loader applies, so a manifest that passed an earlier linter can fail now.
+
+TypeScript:
+
+- `serializeToolSpecs`, `syncToolSpecs`, `registerToolSpecs` and `ToolRegistry.exportKeiToolManifest()` produce v4, and `exportKeiToolManifest(3)` throws. For v3, pass the result of `serializeManifestV3` to `syncToolManifest` or the socket client's `registerToolManifest`.
+- `operations` is gone from `KeiToolRegistration`, and a registration that still has it is refused. Declare operations in the plan.
+- The `KeiToolManifestV3` type is removed. Use `ToolManifestV4`, or `ToolManifestV3` for legacy documents.
+
+Go:
+
+- `ExportKeiToolManifest`, `toolsync.SyncSpecs` and `toolsync.SocketRegistrar` produce v4. For v3, pass the result of `toolspec.MarshalManifestV3` to `toolsync.Sync` or the socket client's `SendTools`.
+- Removed from `tools`: `ManifestVersion`, `ManifestV3`, the version argument of `ExportKeiToolManifest`, and `KeiToolRegistration.Operations` (declare operations in the plan).
+- `toolsync.ManifestMediaType` is now the v4 media type. The v3 one is `ManifestMediaTypeV3`.
+- `toolsync.Sync` refuses a non-empty manifest whose `schema` is missing or is not v3 or v4, and one with an invalid `sync_mode`.
+- `ToolSpec`, `KeiToolRegistration`, `toolsync.Config` and `toolsync.SocketRegistrar` have new fields, so unkeyed struct literals no longer compile. Specs from `calltemplate.ToToolSpecs` have no plan: set one before registering them.
+
+Rust:
+
+- `ToolRegistry::export_kei_tool_manifest`, `toolsync::sync_specs` and `toolsync::register` produce v4, and `toolsync::MANIFEST_MEDIA_TYPE` is the v4 media type.
+- `ToolSpec` and `KeiToolRegistration` have a new public `plan` field, which struct literals must set (`None` for harness tools).
+- Removed: `tools::ManifestVersion`, `tools::MANIFEST_V3` and the version argument of `export_kei_tool_manifest`.
+- `toolsync::sync` and the linter accept v4 only. To register a v3 manifest over the runtime socket, pass the result of `marshal_manifest_v3` to `Client::send_tools`. There is no v3 HTTP sync or registry export.
+- Manifest error messages start with `tool manifest:` instead of `tool manifest v3:`. The error codes are unchanged.
+
+Custom operation clients:
+
+- The operation runners now name the connector on authorize (see Fixed). A custom Python `OperationSocketClient` must accept `connector_id` and `capability` on `authorize`, and a custom Go or TypeScript client must forward the new fields.
+
 ### Added
 
-- Go: the operation runner executes Snowflake queries. For a SQL operation (`database.query.run`) over the database connector's `snowflake_key_pair` connection (kind `key_pair_jwt`, engine `snowflake`), the runner authorizes and releases as usual. The released credential is the `key_pair` document (`account`, `user`, `role`, `warehouse`, `database`, `private_key`); the runner parses it, mints the key-pair JWT harness-side, and hands the call closure a `connection.SQL` built with kei-connector-contracts `connection.NewSnowflakeSQL` (SQL API v2). When the platform sends no base URL, it comes from the account (`https://<account>.snowflakecomputing.com`). A malformed key pair fails before any provider call with a fixed error that never echoes the credential. SQL over a DSN is still `unsupported_connection`. New in `connectors/snowflake`: `ParseKeyPair`, `KeyPair.AccountURL`, `KeyPair.JWT` and `KeyPair.TokenSource` (reuses the JWT until five minutes before expiry); a `KeyPair` never formats its key. Python and TypeScript follow. The connector contracts Go pin moves to v0.22.0.
+- v4 manifest loaders and serializers in every language, which validate the whole document including connector plans: Python `parse_manifest_v4`, `load_manifest_v4` and `serialize_tool_specs_v4`; TypeScript `parseManifestV4`, `loadManifestV4` and `serializeToolSpecsV4`; Go `toolspec.ParseManifestV4`, `LoadManifestV4` and `MarshalManifestV4`; Rust `parse_manifest_v4`, `load_manifest_v4` and `marshal_manifest_v4`. Shared fixtures in `fixtures/toolspec/manifest-v4` run in all four.
+- `merge` sync mode for tool specs: Python `sync_mode="merge"` on `sync_tool_specs` and `register_tool_specs`; TypeScript `{ syncMode: "merge" }` on `syncToolSpecs` and `registerToolSpecs`; Go `SyncMode: toolspec.SyncModeMerge` on `toolsync.Config` and `toolsync.SocketRegistrar`; Rust `sync_specs_with_mode` and `register_with_mode` with `SYNC_MODE_MERGE`. The registry export always writes `replace`.
+- Python: LangChain Deep Agents integration, `haikeilabs.agentware.integrations.deepagents`, with the new extra `haikeilabs-agentware[deepagents]` (Python 3.11 or later, `deepagents>=0.7.1,<0.8`). See `docs/deepagents-integration.md` and `python/examples/deepagents_governed.py`.
+  - `create_governed_deep_agent` builds an agent whose tool calls, and those of its subagents, each get a policy decision and an audit record. Subagent calls keep the human `invoking_subject` and record the delegation. It refuses what it cannot govern: precompiled or remote subagents (`UngovernedSubagentError`), tools with no `ToolSpec`, and tools the model provider runs. `govern_subagents` does the subagent part alone.
+  - `AgentwareToolMiddleware` with `GovernanceConfig` governs one agent's tool calls. It fails closed: a missing evaluator is refused at construction, and a missing identity or an evaluator error denies the call. Built-in tools are named `deepagents.<name>` in policy, and file contents are hashed in audit records.
+  - `AgentwareGuardrailsMiddleware` with `GuardrailConfig` adds the step enforcer, error tracker, response validator and nudges to the agent loop.
+  - `deepagents_tool_manifest` and `sync_deepagents_tools` publish the built-in tools and your own specs as a v4 manifest.
+- Python: the runtime socket client opens service-principal sessions, so a headless bot can act as a Kei service principal instead of a user. Pass `KeiProxyServicePrincipalIdentity(name=...)` or `(id=...)` to `open_session`, or `service_principal=` to `KeiProxySocketAuthorizationClient` or `select_authorization_client`, which also reads `KEI_SERVICE_PRINCIPAL_NAME` or `KEI_SERVICE_PRINCIPAL_ID`. It needs the runtime socket and never falls back to the `kei-proxy authorize` subprocess. Go, TypeScript and Rust do not have this yet.
+- The operation runners (Go, Python, TypeScript) execute Snowflake queries. For a SQL operation (`database.query.run`) over the database connector's `snowflake_key_pair` connection, the runner authorizes and releases as usual, parses the released key pair, mints a short-lived JWT in the harness, and hands the call a Snowflake SQL API connection. When the platform sends no base URL, it comes from the account. A malformed key pair fails before any provider call with an error that never contains the credential. SQL over a DSN is still `unsupported_connection`. Go's `connectors/snowflake` adds `ParseKeyPair`, `KeyPair.AccountURL`, `KeyPair.JWT` and `KeyPair.TokenSource`. The connector contracts pin moves to 0.22.0 in all three.
 - Python evals: the runner retries a model request rate limited with HTTP 429. It waits for the server's `Retry-After`, otherwise for an exponential backoff with full jitter (at most 60 seconds per wait), and gives up after 6 requests in all. Only 429 is retried: every other status, including the other 4xx, and every transport error fails at once, as before. The HTTP clients raise `ModelHTTPError` (a `RuntimeError` with the same `HTTP <status>: <body>` message) carrying `status` and `retry_after`. The benchmark counts retries in the additive v1 fields `results[].retries` and `results[].cases[].retries`.
+
+### Deprecated
+
+- The v3 manifest functions in every language. Use the v4 ones. In Python, `parse_manifest_v3`, `load_manifest_v3`, `serialize_tool_specs_v3` and `ToolSpec.to_wire` now emit a `DeprecationWarning`. `sync_tool_specs(..., schema="v3")` is deprecated too, without a warning.
 
 ### Fixed
 
-- TypeScript: `@haikeilabs/agentware` no longer depends on `minimatch`. The package declared it but never imported it, and the pinned 10.2.3 is affected by GHSA-g3hv-75wg-m249 and GHSA-c859-jr93-m5j4, which are fixed only in 11.x (Node 20 or later, while the package supports Node 18). The development lockfile also moves `cross-spawn` to 7.1.2 (GHSA-ghv9-86vm-4v8m, GHSA-m6qr-m48x-3xhh, GHSA-w3gc-668g-rf8f) and `@typescript-eslint` to 8.75, which brings `minimatch` 11.0.12. The pi SDK runtime example moves to `@earendil-works/pi-coding-agent` 1.8.0, which pins the patched `cross-spawn` and `minimatch`.
 - The operation runners (Go, Python, TypeScript) name the connector on authorize for a call without tool arguments: the same connector ID, capability and resource that the credential release sends. A permit that names a connector can now match a harness-executed tool; before, it never did, because authorize sent no connector. With tool arguments nothing changes: kei-proxy derives the connector from the registered plan. The Go and TypeScript socket clients accept the target on authorize as Python already did (Go `AuthorizeRequest.ConnectorID` and `Capability`, TypeScript `connectorId` and `capability`), and refuse an incomplete one before any request (Go `ErrInvalidAuthorize`). A custom Python `OperationSocketClient` must accept `connector_id` and `capability` on `authorize`, and a custom Go or TypeScript client must forward the new fields.
+- Python and TypeScript: the operation runners send the fixed headers that the connector contract declares. Notion operations failed without the required `Notion-Version` header.
+- Guardrails (all languages): a tool blocked after repeated errors is offered again once those errors leave the error window (5 minutes by default). Before, it stayed blocked for the rest of the session. `get_error_count` still counts every stored error.
+- Python: the response validator no longer raises `TypeError` on a plain answer that contains JSON whose `name` is an object or a list.
+- TypeScript: `@haikeilabs/agentware` no longer depends on `minimatch`. The package declared it but never imported it, and the pinned 10.2.3 is affected by GHSA-g3hv-75wg-m249 and GHSA-c859-jr93-m5j4, which are fixed only in 11.x (Node 20 or later, while the package supports Node 18). The development lockfile also moves `cross-spawn` to 7.1.2 (GHSA-ghv9-86vm-4v8m, GHSA-m6qr-m48x-3xhh, GHSA-w3gc-668g-rf8f) and `@typescript-eslint` to 8.75, which brings `minimatch` 11.0.12. The pi SDK runtime example moves to `@earendil-works/pi-coding-agent` 1.8.0, which pins the patched `cross-spawn` and `minimatch`.
 
 ## [0.20.0] - 2026-12-03
 
