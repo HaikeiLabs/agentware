@@ -91,11 +91,12 @@ profiles:
   # Workers AI picks the reasoning level for both models (it cannot be turned
   # off for GLM-5.3), so no thinking switch is sent.
   kei-cf-glm-5.3:
-    # Workers AI allows GLM-5.3 20 requests a minute per account: keep few
-    # requests in flight. The runner retries HTTP 429.
+    # Workers AI allows GLM-5.3 20 requests a minute per account: one eval at
+    # a time, and CI runs this profile in a single job (EVAL_SERIAL_PROFILES).
+    # The runner retries HTTP 429.
     backend: kei
     kei_model_profile: cf-glm-5.3
-    concurrency: 2
+    concurrency: 1
     temperature: 0
     seed: 42
   kei-cf-qwen3.8-27b:
