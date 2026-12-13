@@ -39,7 +39,7 @@ from haikeilabs.agentware.toolspec import (
     ManifestV3Error,
     ToolSpec,
     parse_manifest_v3,
-    serialize_tool_specs,
+    serialize_tool_specs_v3,
 )
 
 FIXTURES = Path(__file__).resolve().parents[2] / "fixtures"
@@ -200,7 +200,7 @@ def test_v3_documents_fail_closed_and_round_trip(data):
         specs = parse_manifest_v3(data)
     except ManifestV3Error:
         return
-    reparsed = parse_manifest_v3(json.dumps(serialize_tool_specs(specs)))
+    reparsed = parse_manifest_v3(json.dumps(serialize_tool_specs_v3(specs)))
     assert _strip_parameters(reparsed) == _strip_parameters(specs)
 
 

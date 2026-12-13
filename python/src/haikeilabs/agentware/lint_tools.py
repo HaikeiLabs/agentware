@@ -1,10 +1,12 @@
-"""Shared rules for validating Kei tool manifest v3 exports."""
+"""Shared rules for validating Kei tool manifest v4 exports."""
 
 import json
 import re
 import sys
 from pathlib import Path
 from typing import Any
+
+from haikeilabs.agentware.toolspec import ManifestV3Error, _v4_validate_route
 
 _ROOT = Path(__file__).resolve().parents[4]  # src/haikeilabs/agentware/ -> repo root
 _CAPABILITIES = json.loads((_ROOT / "fixtures/kei/connector-capabilities.v0.5.0.json").read_text())
@@ -13,14 +15,14 @@ _RETIRED = {"allow", "approval", "approval_id", "approval_required", "requires_a
 
 
 def lint_manifest(raw: str) -> list[str]:
-    """Return deterministic diagnostics for a v3 manifest string."""
+    """Return deterministic diagnostics for a v4 manifest string."""
     errors: list[str] = []
     try:
         manifest = json.loads(raw)
     except json.JSONDecodeError as exc:
         return [f"invalid JSON: {exc.msg}"]
-    if not isinstance(manifest, dict) or manifest.get("schema") != "kei.tool-manifest/v3":
-        return ["schema must be kei.tool-manifest/v3"]
+    if not isinstance(manifest, dict) or manifest.get("schema") != "kei.tool-manifest/v4":
+        return ["schema must be kei.tool-manifest/v4"]
     tools = manifest.get("tools")
     if not isinstance(tools, list):
         return ["tools must be an array"]
@@ -43,6 +45,12 @@ def lint_manifest(raw: str) -> list[str]:
         harness = route.get("harness_executor") if isinstance(route, dict) else None
         if (isinstance(connector, dict)) == (isinstance(harness, dict)):
             errors.append(f"{prefix} route must contain exactly one route kind")
+        else:
+            # The loader's own route rules, including the connector plan.
+            try:
+                _v4_validate_route(prefix, tool)
+            except ManifestV3Error as exc:
+                errors.append(f"{prefix} {exc}")
         if isinstance(connector, dict) and (not connector.get("agent_id") or not connector.get("connector_id")):
             errors.append(f"{prefix} connector_binding requires agent_id and connector_id")
         if isinstance(harness, dict) and (not harness.get("executor") or not harness.get("registration")):
