@@ -1,3 +1,6 @@
+import pytest
+
+
 
 from haikeilabs.agentware.middleware.guardrails.nudge import NudgeKind
 from haikeilabs.agentware.middleware.guardrails.response_validator import (
@@ -211,3 +214,16 @@ class TestResponseValidator:
         result = rv.validate_text_response(text)
         assert result.needs_retry is False
         assert result.tool_calls == [ToolCall("tool1", {"a": "x"})]
+
+    @pytest.mark.parametrize(
+        "answer", ['The record is {"name": {"first": "Ada"}}.', '{"tool": ["tool1"]}']
+    )
+    def test_json_data_in_a_plain_answer_is_not_a_tool_call(self, answer):
+        result = ResponseValidator(["tool1"]).validate_text_response(answer)
+        assert result.tool_calls == []
+        assert result.needs_retry is True
+
+    def test_name_is_used_when_tool_is_not_a_string(self):
+        rv = ResponseValidator(["tool1"])
+        result = rv.validate_text_response('{"tool": {"id": 1}, "name": "tool1"}')
+        assert result.tool_calls == [ToolCall("tool1", {})]

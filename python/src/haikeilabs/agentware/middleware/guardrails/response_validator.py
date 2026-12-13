@@ -157,11 +157,11 @@ class ResponseValidator:
         except json.JSONDecodeError:
             return None
 
-        tool_name = data.get("tool") or data.get("name")
-        if not tool_name:
-            return None
-
-        if tool_name not in self.tool_names:
+        # Plain JSON data can hold anything under these keys, e.g. an object
+        # under "name"; only a string can name a tool.
+        candidates = (data.get("tool"), data.get("name"))
+        tool_name = next((n for n in candidates if isinstance(n, str) and n), None)
+        if tool_name is None or tool_name not in self.tool_names:
             return None
 
         args = data.get("args") or data.get("arguments") or {}

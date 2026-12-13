@@ -147,6 +147,12 @@ env:
   # glm-5.3-flash at 2). A suite with more runs than this is split by
   # repeats across shards.
   EVAL_SHARD_RUNS: "30"
+  # Profiles whose endpoint has a low per-account request limit. scope gives
+  # each one a single job with every selected suite at all repeats, so its
+  # requests never overlap across shards; its model profile sets concurrency 1
+  # (one eval at a time). Workers AI allows GLM-5.3 20 requests a minute per
+  # account, and parallel shards ran into it (HTTP 429 after the retries).
+  EVAL_SERIAL_PROFILES: '["kei-cf-glm-5.3"]'
 
 jobs:
   # Picks the suites to run from the pull request's diff: mode=changed runs the
@@ -170,6 +176,7 @@ jobs:
       suites: ${{ steps.select.outputs.suites }}
       reason: ${{ steps.select.outputs.reason }}
       shards: ${{ steps.select.outputs.shards }}
+      profile_shards: ${{ steps.select.outputs.profile_shards }}
       matrix: ${{ steps.select.outputs.matrix }}
     steps:
       # Full history for the merge base; no pull request code runs here.
@@ -213,6 +220,7 @@ jobs:
               core.setOutput('suites', '');
               core.setOutput('reason', 'evals:tuning is set');
               core.setOutput('shards', '0');
+              core.setOutput('profile_shards', '{}');
               core.setOutput('matrix', JSON.stringify({ include: [] }));
               core.info('mode=tuning: the evals:tuning label is set, so no suite runs');
               return;
@@ -332,15 +340,26 @@ jobs:
               [p, p.startsWith('kei-cf-') ? process.env.CF_EVAL_RUNNER
                 : p.startsWith('kei-') ? 'kei-agent-evals-kei'
                 : `kei-agent-evals${p === 'qwen3.8-27b' ? '-qwen' : ''}`]));
-            const include = bins.flatMap((b, i) => profiles.map((profile) => ({
-              profile, shard: i + 1, shards, repeats: b.repeats, suites: b.suites.sort().join(' '),
-              runner: profileRunner[profile] || 'kei-agent-evals' })));
+            // A serial profile (EVAL_SERIAL_PROFILES) gets one job: every
+            // selected suite at all repeats.
+            const serial = new Set(JSON.parse(process.env.EVAL_SERIAL_PROFILES || '[]'));
+            const runnerOf = (profile) => profileRunner[profile] || 'kei-agent-evals';
+            const include = [
+              ...bins.flatMap((b, i) => profiles.filter((p) => !serial.has(p)).map((profile) => ({
+                profile, shard: i + 1, shards, repeats: b.repeats, suites: b.suites.sort().join(' '),
+                runner: runnerOf(profile) }))),
+              ...(bins.length ? profiles.filter((p) => serial.has(p)).map((profile) => ({
+                profile, shard: 1, shards: 1, repeats, suites: [...selected].sort().join(' '),
+                runner: runnerOf(profile) })) : []),
+            ];
+            const profileShards = Object.fromEntries(profiles.map((p) => [p, serial.has(p) ? 1 : shards]));
 
             const suites = selected.join(' ');
             core.setOutput('mode', mode);
             core.setOutput('suites', suites);
             core.setOutput('reason', reason);
             core.setOutput('shards', String(shards));
+            core.setOutput('profile_shards', JSON.stringify(profileShards));
             core.setOutput('matrix', JSON.stringify({ include }));
             core.info(`${changed.length} changed file(s); mode=${mode} (${reason}); ${total} run(s) at ${repeats} repeat(s) `
               + `in ${shards} shard(s): ${bins.map((b, i) => `${i + 1}=${b.load}x${b.repeats}r`).join(' ')}; suites: ${suites || '(none)'}`);
@@ -788,6 +807,7 @@ jobs:
           SCOPE_SUITES: ${{ needs.scope.outputs.suites }}
           SCOPE_REASON: ${{ needs.scope.outputs.reason }}
           SCOPE_SHARDS: ${{ needs.scope.outputs.shards }}
+          SCOPE_PROFILE_SHARDS: ${{ needs.scope.outputs.profile_shards }}
           # A nightly sweep runs this repository's own code, like a same-repository pull request.
           SAME_REPO: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
           PROFILES: ${{ env.EVAL_PROFILES }}
@@ -876,8 +896,19 @@ jobs:
               // incomplete (the job timed out, was cancelled or failed early), or any other
               // status.json value, which fails as well;
               // status[profile] = unreachable when every shard was, else ok.
-              const shardCount = Math.max(1, Number(process.env.SCOPE_SHARDS) || 1);
-              const shardIds = Array.from({ length: shardCount }, (_, i) => i + 1);
+              const defaultShards = Math.max(1, Number(process.env.SCOPE_SHARDS) || 1);
+              // Shards per profile: a serial profile ran as one job.
+              let profileShards = {};
+              try {
+                profileShards = JSON.parse(process.env.SCOPE_PROFILE_SHARDS || '{}') ?? {};
+              } catch {
+                profileShards = {};
+              }
+              const shardCountOf = (p) => {
+                const n = Number(profileShards[p]);
+                return Number.isInteger(n) && n >= 1 ? n : defaultShards;
+              };
+              const shardIdsOf = (p) => Array.from({ length: shardCountOf(p) }, (_, i) => i + 1);
               const cells = {};
               // problems fail the check; notes are the same findings on a
               // report-only profile, shown but never failing.
@@ -885,7 +916,7 @@ jobs:
               const notes = [];
               const flag = (profile, message) => (reportOnly.has(profile) ? notes : problems).push(message);
               const status = Object.fromEntries(profiles.map((p) => [p, 'missing']));
-              const shardStatus = Object.fromEntries(profiles.map((p) => [p, Object.fromEntries(shardIds.map((k) => [k, 'missing']))]));
+              const shardStatus = Object.fromEntries(profiles.map((p) => [p, Object.fromEntries(shardIdsOf(p).map((k) => [k, 'missing']))]));
               const shardMessage = Object.fromEntries(profiles.map((p) => [p, {}]));
               if (scopeResult !== 'success') problems.push(`suite selection did not complete (${safe(scopeResult)}), so nothing was scored`);
               if (tuning) problems.push('evals:tuning is set: remove the label to run the gate before merge');
@@ -893,7 +924,7 @@ jobs:
               if (scored && profiles.every((p) => reportOnly.has(p))) problems.push('no gating profile: every profile is report-only');
               for (const profile of scored ? profiles : []) {
                 const files = [];
-                for (const k of shardIds) {
+                for (const k of shardIdsOf(profile)) {
                   const dir = path.join(process.env.RESULTS_DIR, `agent-evals-${kind}-${profile}-shard-${k}`);
                   const shardFiles = walk(dir);
                   const statusFile = shardFiles.find((f) => path.basename(f) === 'status.json' && path.dirname(f) === dir);
@@ -904,7 +935,7 @@ jobs:
                   }
                   files.push(...shardFiles);
                 }
-                status[profile] = shardIds.every((k) => shardStatus[profile][k] === 'unreachable') ? 'unreachable' : 'ok';
+                status[profile] = shardIdsOf(profile).every((k) => shardStatus[profile][k] === 'unreachable') ? 'unreachable' : 'ok';
                 for (const f of files.filter((f) => path.basename(f) === 'benchmark.json')) {
                   // EV-C1 §5 only.
                   const doc = readJson(f);
@@ -932,7 +963,8 @@ jobs:
               }
 
               for (const profile of scored ? profiles : []) {
-                for (const k of shardIds) {
+                const shardCount = shardCountOf(profile);
+                for (const k of shardIdsOf(profile)) {
                   const st = shardStatus[profile][k];
                   const who = shardCount > 1 ? `\`${safe(profile)}\` shard ${k}/${shardCount}` : `\`${safe(profile)}\``;
                   const msg = shardMessage[profile][k];
