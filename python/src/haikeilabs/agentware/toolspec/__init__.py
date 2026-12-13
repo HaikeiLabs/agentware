@@ -115,11 +115,19 @@ class ToolSpec:
     def to_wire_v4(self) -> dict[str, Any]:
         """Validate runtime metadata and return this tool's manifest v4 entry.
 
-        The v4 entry shape is the v3 one plus an optional ``plan`` field.
+        The v4 entry is the v3 one plus ``plan``, which a connector_binding
+        route requires and a harness_executor route must not carry. The entry
+        is checked by the rules :func:`parse_manifest_v4` applies, so whatever
+        is returned loads again; a violation raises :class:`ValueError`, as a
+        missing field does in :meth:`to_wire`.
         """
         wire = self.to_wire()
         if self.plan is not None:
             wire["plan"] = self.plan
+        try:
+            _v4_validate_tool("tool", wire, set())
+        except ManifestV3Error as exc:
+            raise ValueError(f"tool {self.name!r}: {exc}") from exc
         return wire
 
 
@@ -343,7 +351,7 @@ def _v4_schema(value: Any, depth: int = 0) -> None:
             _v4_schema(child, depth + 1)
     elif schema_type == "array":
         max_items = s.get("maxItems")
-        if not isinstance(max_items, int) or max_items < 0 or max_items > _V4_MAX_ITEMS:
+        if type(max_items) is not int or not 0 <= max_items <= _V4_MAX_ITEMS:  # bool is an int
             raise _fail("invalid_type", "invalid maxItems")
         _v4_schema(s.get("items"), depth + 1)
     elif schema_type in ("string", "number", "integer", "boolean", "null"):
@@ -398,6 +406,8 @@ def _v4_reference(value: Any, args_schema: dict[str, Any], context_schema: dict[
 
 def _v4_validate_plan(tool: dict[str, Any]) -> None:
     """Validate the plan block of a connector-bound tool."""
+    if "plan" not in tool:
+        raise _fail("missing_field", "plan is required on a connector_binding route")
     caps = _v4_strings(tool.get("required_capabilities"))
     plan = _v4_obj(tool.get("plan"))
     _v4_fields(plan, {"args_schema", "context_schema", "operations"})
@@ -478,6 +488,8 @@ def _v4_validate_plan(tool: dict[str, Any]) -> None:
             parent = _v4_obj(resource["parent"])
             _v4_fields(parent, {"type", "id"})
             parent_type = _v4_str(parent.get("type"))
+            if "id" not in parent:
+                raise _fail("missing_field", "resource parent id is required")
             _v4_reference(parent["id"], args_schema, context_schema)
 
         # Resource type must be declared in resource_types.
@@ -504,43 +516,17 @@ def _v4_validate_plan(tool: dict[str, Any]) -> None:
         raise _fail("invalid_type", "resource_types declared without resource operations")
 
 
-def _v4_validate_tool(index: int, tool: Any, seen_names: set[str]) -> None:
-    """Validate one v4 tool entry."""
-    t = _v4_obj(tool)
-    _v4_fields(t, _V4_TOOL_FIELDS)
+def _v4_validate_route(where: str, t: dict[str, Any]) -> None:
+    """Validate a tool's route and the fields that route requires or forbids.
 
-    name = _v4_str(t.get("name"))
-    if len(name) > _V4_MAX_NAME_LEN or not _NAME_PATTERN.fullmatch(name):
-        raise _fail("invalid_type", f"tools[{index}].name is invalid")
-    if name in seen_names:
-        raise _fail("duplicate_tool_name", f"tools[{index}] repeats a tool name")
-    seen_names.add(name)
-
-    source = _v4_str(t.get("source"))
-    if not _SOURCE_PATTERN.fullmatch(source):
-        raise _fail("invalid_type", f"tools[{index}].source is invalid")
-
-    service = _v4_str(t.get("service"))
-    if len(service) > _V4_MAX_SERVICE_LEN or any(c.isspace() for c in service):
-        raise _fail("invalid_type", f"tools[{index}].service is invalid")
-
-    description = t.get("description")
-    if not isinstance(description, str) or len(description) > _V4_MAX_DESC_LEN:
-        raise _fail("invalid_type", f"tools[{index}].description is invalid")
-
-    op_class = t.get("operation_class")
-    if op_class not in ("read", "write"):
-        raise _fail(
-            "invalid_operation_class", f"tools[{index}].operation_class must be read or write"
-        )
-
-    if "enabled" in t and not isinstance(t["enabled"], bool):
-        raise _fail("invalid_type", f"tools[{index}].enabled must be a boolean")
-
+    A connector_binding route requires a valid ``plan``; a harness_executor
+    route must not carry ``plan``, ``required_capabilities`` or
+    ``resource_types``.
+    """
     route = _v4_obj(t.get("route"))
     _v4_fields(route, {"harness_executor", "connector_binding"})
     if len(route) != 1:
-        raise _fail("invalid_route", f"tools[{index}].route must contain exactly one branch")
+        raise _fail("invalid_route", f"{where}.route must contain exactly one branch")
 
     if "harness_executor" in route:
         harness = _v4_obj(route["harness_executor"])
@@ -556,6 +542,40 @@ def _v4_validate_tool(index: int, tool: Any, seen_names: set[str]) -> None:
         _v4_str(binding.get("agent_id"))
         _v4_str(binding.get("connector_id"))
         _v4_validate_plan(t)
+
+
+def _v4_validate_tool(where: str, tool: Any, seen_names: set[str]) -> None:
+    """Validate one v4 tool entry; ``where`` names it in errors."""
+    t = _v4_obj(tool)
+    _v4_fields(t, _V4_TOOL_FIELDS)
+
+    name = _v4_str(t.get("name"))
+    if len(name) > _V4_MAX_NAME_LEN or not _NAME_PATTERN.fullmatch(name):
+        raise _fail("invalid_type", f"{where}.name is invalid")
+    if name in seen_names:
+        raise _fail("duplicate_tool_name", f"{where} repeats a tool name")
+    seen_names.add(name)
+
+    source = _v4_str(t.get("source"))
+    if not _SOURCE_PATTERN.fullmatch(source):
+        raise _fail("invalid_type", f"{where}.source is invalid")
+
+    service = _v4_str(t.get("service"))
+    if len(service) > _V4_MAX_SERVICE_LEN or any(c.isspace() for c in service):
+        raise _fail("invalid_type", f"{where}.service is invalid")
+
+    description = t.get("description")
+    if not isinstance(description, str) or len(description) > _V4_MAX_DESC_LEN:
+        raise _fail("invalid_type", f"{where}.description is invalid")
+
+    op_class = t.get("operation_class")
+    if op_class not in ("read", "write"):
+        raise _fail("invalid_operation_class", f"{where}.operation_class must be read or write")
+
+    if "enabled" in t and not isinstance(t["enabled"], bool):
+        raise _fail("invalid_type", f"{where}.enabled must be a boolean")
+
+    _v4_validate_route(where, t)
 
 
 def parse_manifest_v4(data: bytes | str) -> list[ToolSpec]:
@@ -574,8 +594,7 @@ def parse_manifest_v4(data: bytes | str) -> list[ToolSpec]:
     _v4_fields(document, {"schema", "sync_mode", "tools"})
     if document.get("schema") != MANIFEST_SCHEMA_V4:
         raise _fail("unsupported_schema", f"the manifest schema is not {MANIFEST_SCHEMA_V4}")
-    sync_mode = document.get("sync_mode")
-    if sync_mode is not None and sync_mode not in _SYNC_MODES:
+    if document.get("sync_mode", "replace") not in _SYNC_MODES:
         raise _fail("invalid_type", "sync_mode must be replace or merge")
     tools = document.get("tools")
     if not isinstance(tools, list):
@@ -585,7 +604,7 @@ def parse_manifest_v4(data: bytes | str) -> list[ToolSpec]:
     seen_names: set[str] = set()
     specs: list[ToolSpec] = []
     for index, tool in enumerate(tools):
-        _v4_validate_tool(index, tool, seen_names)
+        _v4_validate_tool(f"tools[{index}]", tool, seen_names)
         # Build a ToolSpec from the validated entry.
         t = tool if isinstance(tool, dict) else {}
         route = t.get("route", {})

@@ -288,9 +288,20 @@ when the control plane acknowledges v4 through the
 `X-Kei-Tool-Manifest-Schema` / `X-Kei-Supported-Tool-Manifest-Schemas`
 response headers; otherwise the sync raises `ToolManifestSyncError`
 ("v4 not acknowledged") — it is not retried and never falls back to v3.
-Typed specs serialize through `serialize_tool_specs_v4(specs, *,
-sync_mode="replace")`, and `sync_tool_specs(..., schema="v4")` sends the v4
-document; the default keeps every existing caller on v3, byte for byte.
+
+Typed specs serialize as v4 by default: `serialize_tool_specs(specs, *,
+sync_mode="replace")`, `sync_tool_specs(specs, config, sync_mode=...)` and
+`ToolRegistry.export_kei_tool_manifest()`. `replace` removes catalog tools
+that are not in the manifest; `merge` keeps them. `sync_manifest_path` accepts
+v4 files only and sends the file's own `sync_mode` (`replace` when it has
+none). For v3, use `serialize_tool_specs_v3` or
+`sync_tool_specs(..., schema="v3")`, which always replaces.
+
+In v4 every `connector_binding` tool needs a `plan`, and a `harness_executor`
+tool must not carry `plan`, `required_capabilities` or `resource_types`. Set
+the plan with `ToolSpec(plan=...)` or the `plan` key of a registry registration. A
+tool that breaks these rules raises `ValueError` before anything is sent. See
+[Tool manifest v2, v3 and v4](../tool-manifest-versions.md) for a full plan.
 
 For the fail-closed design principles — the decision table,
 `KEI_PROXY_DISABLED` as fail-closed (never an allow switch), protected tool calls vs

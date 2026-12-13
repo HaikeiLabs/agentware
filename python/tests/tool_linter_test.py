@@ -38,3 +38,15 @@ def test_linter_rejects_unsupported_schema():
     assert lint_manifest('{"schema":"unsupported","tools":[]}') == [
         "schema must be kei.tool-manifest/v4"
     ]
+
+
+def test_linter_reports_a_connector_tool_without_a_plan():
+    path = os.path.join(
+        os.path.dirname(__file__),
+        *("..", "..", "fixtures", "toolspec", "manifest-v4", "valid", "connector-plan.json"),
+    )
+    manifest = json.load(open(path, encoding="utf-8"))
+    assert lint_manifest(json.dumps(manifest)) == []
+    del manifest["tools"][0]["plan"]
+    (error,) = lint_manifest(json.dumps(manifest))
+    assert error.startswith("tools[0]") and "plan is required" in error

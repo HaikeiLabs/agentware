@@ -6,6 +6,7 @@ and conformance.py do.
 
 import json
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -48,3 +49,65 @@ def test_parse_accepts_str_and_bytes() -> None:
 def test_load_of_a_missing_file_raises_file_not_found() -> None:
     with pytest.raises(FileNotFoundError):
         load_manifest_v4(INDEX.parent / "valid" / "does-not-exist.json")
+
+
+def connector_document() -> dict[str, Any]:
+    document: dict[str, Any] = json.loads(
+        (INDEX.parent / "valid" / "connector-plan.json").read_text()
+    )
+    return document
+
+
+def test_a_resource_parent_without_an_id_is_a_manifest_error() -> None:
+    document = connector_document()
+    del document["tools"][0]["plan"]["operations"][0]["resource"]["parent"]["id"]
+    with pytest.raises(ManifestV3Error) as caught:
+        parse_manifest_v4(json.dumps(document))
+    assert caught.value.code == "missing_field"
+
+
+def member_paths(value: Any, prefix: tuple[Any, ...] = ()) -> list[tuple[Any, ...]]:
+    """Every object-member path in ``value``, outermost first."""
+    items = value.items() if isinstance(value, dict) else enumerate(value)
+    paths: list[tuple[Any, ...]] = []
+    for key, child in items:
+        if isinstance(value, dict):
+            paths.append((*prefix, key))
+        if isinstance(child, (dict, list)):
+            paths.extend(member_paths(child, (*prefix, key)))
+    return paths
+
+
+@pytest.mark.parametrize(
+    "path", member_paths(connector_document()), ids=lambda p: ".".join(map(str, p))
+)
+def test_deleting_or_retyping_any_member_never_escapes_as_another_error(
+    path: tuple[Any, ...],
+) -> None:
+    """Whatever is missing or mistyped, the loader answers or raises ManifestV3Error."""
+    missing = object()
+    for replacement in (missing, None, True, 1, "x", [], [1], {}):
+        document = connector_document()
+        target: Any = document
+        for key in path[:-1]:
+            target = target[key]
+        if replacement is missing:
+            del target[path[-1]]
+        else:
+            target[path[-1]] = replacement
+        try:
+            parse_manifest_v4(json.dumps(document))
+        except ManifestV3Error:
+            pass
+
+
+@pytest.mark.parametrize("max_items", [True, False])
+def test_a_boolean_max_items_is_rejected(max_items: bool) -> None:
+    document = connector_document()
+    document["tools"][0]["plan"]["args_schema"]["properties"]["labels"] = {
+        "type": "array",
+        "maxItems": max_items,
+        "items": {"type": "string"},
+    }
+    with pytest.raises(ManifestV3Error, match="maxItems"):
+        parse_manifest_v4(json.dumps(document))
