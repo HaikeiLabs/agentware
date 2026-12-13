@@ -290,12 +290,15 @@ response headers; otherwise the sync raises `ToolManifestSyncError`
 ("v4 not acknowledged") — it is not retried and never falls back to v3.
 
 Typed specs serialize as v4 by default: `serialize_tool_specs(specs, *,
-sync_mode="replace")`, `sync_tool_specs(specs, config, sync_mode=...)` and
-`ToolRegistry.export_kei_tool_manifest()`. `replace` removes catalog tools
-that are not in the manifest; `merge` keeps them. `sync_manifest_path` accepts
-v4 files only and sends the file's own `sync_mode` (`replace` when it has
-none). For v3, use `serialize_tool_specs_v3` or
-`sync_tool_specs(..., schema="v3")`, which always replaces.
+sync_mode="replace")`, `sync_tool_specs(specs, config, sync_mode=...)`,
+`register_tool_specs(client, specs, sync_mode=...)` (through the kei-proxy
+socket) and `ToolRegistry.export_kei_tool_manifest()`. `replace` removes
+catalog tools that are not in the manifest; `merge` keeps them.
+`sync_manifest_path` accepts v4 files only and sends the file's own `sync_mode`
+(`replace` when it has none). The v3 functions (`load_manifest_v3`,
+`parse_manifest_v3`, `serialize_tool_specs_v3` and `ToolSpec.to_wire`) are
+deprecated and raise a `DeprecationWarning`. `sync_tool_specs(...,
+schema="v3")` is deprecated too, and always replaces.
 
 In v4 every `connector_binding` tool needs a `plan`, and a `harness_executor`
 tool must not carry `plan`, `required_capabilities` or `resource_types`. Set

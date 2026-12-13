@@ -1,10 +1,14 @@
 """Shared ToolSpec contract fixture replay."""
 
 import json
+import warnings
+from collections.abc import Callable
 from pathlib import Path
 
+import httpx
 import pytest
 
+from haikeilabs.agentware.kei import KeiProxySocketAuthorizeClient
 from haikeilabs.agentware.toolformat import (
     AnthropicFormatter,
     DeepSeekFormatter,
@@ -15,8 +19,11 @@ from haikeilabs.agentware.toolformat import (
 )
 from haikeilabs.agentware.toolspec import (
     ToolSpec,
+    load_manifest_v3,
     load_manifest_v4,
+    parse_manifest_v3,
     parse_manifest_v4,
+    register_tool_specs,
     serialize_tool_specs,
     serialize_tool_specs_v3,
 )
@@ -140,3 +147,70 @@ def test_to_wire_v4_rejects_connector_fields_on_a_harness_route(
 def test_serialized_v4_manifests_load_again(path: Path) -> None:
     specs = load_manifest_v4(path)
     assert parse_manifest_v4(json.dumps(serialize_tool_specs(specs))) == specs
+
+
+def recording_socket_client() -> tuple[KeiProxySocketAuthorizeClient, list[httpx.Request]]:
+    """The real socket client over a recording transport, so tests see the wire."""
+    requests: list[httpx.Request] = []
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        requests.append(request)
+        return httpx.Response(200, json={"registered": 1})
+
+    env = {"KEI_RUNTIME_SOCKET_PATH": "/run/kei/runtime.sock", "KEI_RUNTIME_TOKEN": "token"}
+    client = KeiProxySocketAuthorizeClient(env=env, transport=httpx.MockTransport(handle))
+    return client, requests
+
+
+@pytest.mark.parametrize(
+    ("options", "expected"),
+    [({}, "replace"), ({"sync_mode": "replace"}, "replace"), ({"sync_mode": "merge"}, "merge")],
+)
+async def test_register_tool_specs_sends_the_sync_mode(
+    options: dict[str, str], expected: str
+) -> None:
+    client, requests = recording_socket_client()
+    specs = load_manifest_v4(V4_VALID / "minimal.json")
+    await register_tool_specs(client, specs, **options)
+    (request,) = requests
+    assert request.url.path == "/v1/tools:register"
+    manifest = json.loads(request.content)
+    assert manifest == serialize_tool_specs(specs, sync_mode=expected)
+    assert manifest["sync_mode"] == expected
+
+
+async def test_register_tool_specs_refuses_an_unknown_sync_mode_before_sending() -> None:
+    client, requests = recording_socket_client()
+    with pytest.raises(ValueError, match="sync_mode must be replace or merge"):
+        await register_tool_specs(
+            client, load_manifest_v4(V4_VALID / "minimal.json"), sync_mode="upsert"
+        )
+    assert requests == []
+
+
+V3_FILE = FIXTURE.parents[1] / "kei" / "tool-manifest.v3.json"
+
+
+@pytest.mark.parametrize(
+    ("call", "replacement"),
+    [
+        (lambda spec: load_manifest_v3(V3_FILE), "load_manifest_v4"),
+        (lambda spec: parse_manifest_v3(V3_FILE.read_bytes()), "parse_manifest_v4"),
+        (lambda spec: serialize_tool_specs_v3([spec]), "serialize_tool_specs"),
+        (lambda spec: spec.to_wire(), "to_wire_v4"),
+    ],
+    ids=["load_manifest_v3", "parse_manifest_v3", "serialize_tool_specs_v3", "to_wire"],
+)
+def test_v3_functions_are_deprecated(call: Callable[[ToolSpec], object], replacement: str) -> None:
+    (spec,) = load_manifest_v4(V4_VALID / "minimal.json")
+    with pytest.warns(DeprecationWarning, match=rf"use {replacement}\b") as caught:
+        call(spec)
+    assert len(caught) == 1
+    assert caught[0].filename == __file__  # points at the caller
+
+
+def test_v4_functions_do_not_warn() -> None:
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", DeprecationWarning)
+        specs = load_manifest_v4(V4_VALID / "connector-plan.json")
+        parse_manifest_v4(json.dumps(serialize_tool_specs(specs)))

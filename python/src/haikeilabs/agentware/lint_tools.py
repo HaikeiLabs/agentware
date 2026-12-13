@@ -6,7 +6,7 @@ import sys
 from pathlib import Path
 from typing import Any
 
-from haikeilabs.agentware.toolspec import ManifestV3Error, _v4_validate_route
+from haikeilabs.agentware.toolspec import ManifestV3Error, _v4_validate_tool, parse_manifest_v4
 
 _ROOT = Path(__file__).resolve().parents[4]  # src/haikeilabs/agentware/ -> repo root
 _CAPABILITIES = json.loads((_ROOT / "fixtures/kei/connector-capabilities.v0.5.0.json").read_text())
@@ -15,7 +15,12 @@ _RETIRED = {"allow", "approval", "approval_id", "approval_required", "requires_a
 
 
 def lint_manifest(raw: str) -> list[str]:
-    """Return deterministic diagnostics for a v4 manifest string."""
+    """Return deterministic diagnostics for a v4 manifest string.
+
+    It applies every rule :func:`~haikeilabs.agentware.toolspec.parse_manifest_v4`
+    applies, so a manifest that lints clean loads, and also checks sort order,
+    declared capabilities and retired fields.
+    """
     errors: list[str] = []
     try:
         manifest = json.loads(raw)
@@ -32,6 +37,12 @@ def lint_manifest(raw: str) -> list[str]:
         if not isinstance(tool, dict):
             errors.append(f"{prefix} must be an object")
             continue
+        # The loader's own rules for one tool, so every invalid tool is
+        # reported and not only the first. Repeated names are checked below.
+        try:
+            _v4_validate_tool(prefix, tool, set())
+        except ManifestV3Error as exc:
+            errors.append(f"{prefix} {exc}")
         name = tool.get("name")
         if isinstance(name, str):
             if name in seen:
@@ -45,12 +56,6 @@ def lint_manifest(raw: str) -> list[str]:
         harness = route.get("harness_executor") if isinstance(route, dict) else None
         if (isinstance(connector, dict)) == (isinstance(harness, dict)):
             errors.append(f"{prefix} route must contain exactly one route kind")
-        else:
-            # The loader's own route rules, including the connector plan.
-            try:
-                _v4_validate_route(prefix, tool)
-            except ManifestV3Error as exc:
-                errors.append(f"{prefix} {exc}")
         if isinstance(connector, dict) and (not connector.get("agent_id") or not connector.get("connector_id")):
             errors.append(f"{prefix} connector_binding requires agent_id and connector_id")
         if isinstance(harness, dict) and (not harness.get("executor") or not harness.get("registration")):
@@ -93,9 +98,15 @@ def lint_manifest(raw: str) -> list[str]:
             errors.append(f"{prefix} operation_class must be read or write")
         if _has_retired_field(tool):
             errors.append(f"{prefix} contains allow or a retired approval field")
-    names = [item.get("name", "") for item in tools if isinstance(item, dict)]
+    names = [str(item.get("name", "")) for item in tools if isinstance(item, dict)]
     if names != sorted(names):
         errors.append("tools are not sorted by name")
+    if not errors:
+        # The document-level rules: sync_mode, unknown fields, the tool limit.
+        try:
+            parse_manifest_v4(raw)
+        except ManifestV3Error as exc:
+            errors.append(str(exc))
     return sorted(errors)
 
 

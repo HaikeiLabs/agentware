@@ -20,8 +20,9 @@ both `sync_mode` values and examples.
 
 ## Check a manifest file
 
-The linters check the v4 rules, the sort order and the capability names of
-known connectors. Run one from the root of this repository:
+The linters apply every rule of the SDKs' v4 loaders, so a file that passes also
+loads. They also check the sort order and the capability names of known
+connectors. Run one from the root of this repository:
 
 ```bash
 (cd go && go run ./cmd/lint-tools ../fixtures/kei/tool-manifest.v4.json)
@@ -32,12 +33,9 @@ PYTHONPATH=python/src python -m haikeilabs.agentware.lint_tools fixtures/kei/too
 The output has `valid` and a list of `errors`. Rust has no command; call
 `tools::lint::lint_kei_tool_manifest`.
 
-The Python linter checks routes and plans, but not every field. For example, it
-passes a tool without a `description`. Load the file with `load_manifest_v4` to
-apply all the rules.
-
 ## v3 functions
 
 The SDKs still have functions that read or write `kei.tool-manifest/v3`, so you
-can load old files. They are deprecated. Do not use them to register tools; see
+can load old files. They are deprecated, and the Python ones raise a
+`DeprecationWarning`. Do not use them to register tools; see
 [Move a v2 or v3 manifest to v4](tool-manifest-v3.md).
