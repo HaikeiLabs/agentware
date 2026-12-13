@@ -1,18 +1,19 @@
 """Tool registry and deterministic Kei tool-manifest exporters."""
 
 import json
-import re
 from typing import Any, TypedDict
+
+from haikeilabs.agentware.toolspec import ToolSpec, serialize_tool_specs
 
 from .tool import schema_of
 
-# Operation ids in the optional operations array: at least three lowercase
-# segments separated by dots, e.g. github.issues.get.
-_OPERATIONS_ENTRY = re.compile(r"^[a-z0-9_]+(\.[a-z0-9_]+){2,}$")
-
 
 class KeiToolRegistration(TypedDict, total=False):
-    """Trusted route metadata attached to the registry dispatch entry."""
+    """Trusted route metadata attached to the registry dispatch entry.
+
+    ``plan`` is the bounded execution plan of a connector tool: required on a
+    ``connector_binding`` route, not allowed on a ``harness_executor`` route.
+    """
 
     service: str
     source: str
@@ -20,7 +21,7 @@ class KeiToolRegistration(TypedDict, total=False):
     route: dict[str, dict[str, str]]
     required_capabilities: list[str]
     resource_types: list[dict[str, str]]
-    operations: list[str]
+    plan: dict[str, Any]
 
 
 class ToolRegistry:
@@ -59,43 +60,48 @@ class ToolRegistry:
             if (schema := schema_of(tool)) is not None
         }
 
-    def export_kei_tool_manifest(self, *, version: int = 3) -> str:
-        """Export explicitly registered v3 tool routes (the sole manifest format)."""
-        if version != 3:
-            raise ValueError("only manifest v3 is supported")
-        entries = []
+    def export_kei_tool_manifest(self, *, version: int = 4) -> str:
+        """Export explicitly registered tool routes as a v4 manifest.
+
+        v4 is the default. Passing ``version=3`` is no longer supported;
+        any value other than 4 raises :class:`ValueError`, and so does a
+        registration that is not a valid v4 entry, such as a connector tool
+        without a ``plan``.
+        """
+        if version != 4:
+            raise ValueError("only manifest v4 is supported")
+        specs = []
         for name in sorted(self._registrations):
             registration = self._registrations[name]
             self._validate_registration(registration)
-            entry: dict[str, Any] = {
-                "name": name,
-                "service": registration["service"],
-                "source": registration["source"],
-                "operation_class": registration["operation_class"],
-                "route": registration["route"],
-                "description": self._tools[name].description,
-                "enabled": True,
-            }
-            if "connector_binding" in registration["route"]:
-                entry["required_capabilities"] = sorted(registration["required_capabilities"])
-                if registration.get("resource_types"):
-                    entry["resource_types"] = sorted(
-                        (dict(item) for item in registration["resource_types"]),
+            capabilities = registration.get("required_capabilities")
+            resource_types = registration.get("resource_types")
+            specs.append(
+                ToolSpec(
+                    name=name,
+                    description=self._tools[name].description,
+                    service=registration["service"],
+                    source=registration["source"],
+                    operation_class=registration["operation_class"],
+                    route=registration["route"],
+                    required_capabilities=sorted(capabilities) if capabilities else None,
+                    resource_types=sorted(
+                        (dict(item) for item in resource_types),
                         key=lambda item: (item["type"], item.get("parent_type", "")),
                     )
-            if registration.get("operations"):
-                entry["operations"] = sorted(registration["operations"])
-            entries.append(entry)
-        return json.dumps(
-            {"schema": "kei.tool-manifest/v3", "tools": entries},
-            indent=2,
-            ensure_ascii=False,
-        )
+                    if resource_types
+                    else None,
+                    plan=registration.get("plan"),
+                )
+            )
+        return json.dumps(serialize_tool_specs(specs), indent=2, ensure_ascii=False)
 
     @staticmethod
     def _validate_registration(value: KeiToolRegistration) -> None:
         if not value.get("service", "").strip() or not value.get("source", "").strip():
-            raise ValueError("v3 registration requires non-empty service and source")
+            raise ValueError("registration requires non-empty service and source")
+        if "operations" in value:
+            raise ValueError("operations is not a v4 field: declare them in the connector plan")
         if value.get("operation_class") not in ("read", "write"):
             raise ValueError("invalid operation_class")
         route = value.get("route") or {}
@@ -112,9 +118,6 @@ class ToolRegistry:
                 or any(not item.strip() for item in caps)
             ):
                 raise ValueError("connector route requires binding and non-empty capabilities")
-            for item in value.get("operations", ()):
-                if not _OPERATIONS_ENTRY.fullmatch(item):
-                    raise ValueError(f"invalid operations entry: {item!r}")
             return
         if (
             harness is None
