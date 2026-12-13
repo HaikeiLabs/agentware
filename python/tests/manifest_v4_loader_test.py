@@ -8,13 +8,13 @@ import json
 from pathlib import Path
 
 import pytest
-from conformance import record
 
 from haikeilabs.agentware.toolspec import (
     ManifestV3Error,
     load_manifest_v4,
     parse_manifest_v4,
 )
+from tests.conformance import record
 
 INDEX = Path(__file__).resolve().parents[2] / "fixtures" / "toolspec" / "manifest-v4" / "index.json"
 

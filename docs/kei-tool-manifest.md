@@ -16,6 +16,9 @@ registrars send this definition through `POST /v1/tools:register` over the
 runtime socket. The HTTP sync helpers accept JSON text or an object, send it as
 a whole manifest, and leave schema validation to the proxy.
 
+v3 is deprecated in favor of v4. See
+[Tool manifest v2, v3 and v4](tool-manifest-versions.md) for the differences.
+
 ## Validate the shared fixture
 
 ```bash
