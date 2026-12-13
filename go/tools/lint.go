@@ -2,30 +2,36 @@ package tools
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"regexp"
 	"sort"
 	"strings"
+
+	"github.com/haikeilabs/agentware/go/toolspec"
 )
 
 type lintManifest struct {
-	Schema string           `json:"schema"`
-	Tools  []map[string]any `json:"tools"`
+	Schema string            `json:"schema"`
+	Tools  []json.RawMessage `json:"tools"`
 }
 
 var resourceIdentifier = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9_.-]*$`)
 var retiredKeys = map[string]bool{"allow": true, "approval": true, "approval_id": true, "approval_required": true, "requires_approval": true}
 
-// LintKeiToolManifest returns the v3 manifest rule diagnostics in stable order.
+// LintKeiToolManifest returns the manifest rule diagnostics in stable order. A
+// v4 manifest is also checked by the rules of toolspec.ParseManifestV4, so one
+// that lints clean loads. The deprecated v3 manifest keeps its v3 rules.
 func LintKeiToolManifest(raw []byte, capabilityFile string) []string {
 	var manifest lintManifest
 	if err := json.Unmarshal(raw, &manifest); err != nil {
 		return []string{"invalid JSON: " + err.Error()}
 	}
-	if manifest.Schema != "kei.tool-manifest/v3" {
-		return []string{"schema must be kei.tool-manifest/v3"}
+	v4 := manifest.Schema == toolspec.ManifestSchemaV4
+	if !v4 && manifest.Schema != toolspec.ManifestSchemaV3 {
+		return []string{"schema must be " + toolspec.ManifestSchemaV4 + " (or the deprecated " + toolspec.ManifestSchemaV3 + ")"}
 	}
 	var caps map[string][]string
 	if capabilityFile == "" {
@@ -44,8 +50,18 @@ func LintKeiToolManifest(raw []byte, capabilityFile string) []string {
 	var errors []string
 	seen := map[string]bool{}
 	names := make([]string, 0, len(manifest.Tools))
-	for i, tool := range manifest.Tools {
+	for i, rawTool := range manifest.Tools {
 		prefix := fmt.Sprintf("tools[%d]", i)
+		var tool map[string]any
+		if err := json.Unmarshal(rawTool, &tool); err != nil || tool == nil {
+			errors = append(errors, prefix+" must be an object")
+			continue
+		}
+		if v4 {
+			if err := loadV4Tool(rawTool); err != nil {
+				errors = append(errors, prefix+" "+err.Error())
+			}
+		}
 		name, _ := tool["name"].(string)
 		names = append(names, name)
 		if seen[name] {
@@ -115,9 +131,30 @@ func LintKeiToolManifest(raw []byte, capabilityFile string) []string {
 	if !sort.StringsAreSorted(names) {
 		errors = append(errors, "tools are not sorted by name")
 	}
+	if v4 && len(errors) == 0 {
+		// The document-level rules: sync_mode, unknown fields, the tool limit.
+		if _, err := toolspec.ParseManifestV4(raw); err != nil {
+			errors = append(errors, err.Error())
+		}
+	}
 	sort.Strings(errors)
 	return errors
 }
+
+// loadV4Tool applies the v4 loader's rules to one tool entry, so the linter
+// reports every invalid tool and not only the first.
+func loadV4Tool(tool json.RawMessage) error {
+	doc, err := json.Marshal(map[string]any{"schema": toolspec.ManifestSchemaV4, "tools": []json.RawMessage{tool}})
+	if err != nil {
+		return err
+	}
+	_, err = toolspec.ParseManifestV4(doc)
+	if rule := errors.Unwrap(err); rule != nil {
+		return rule // without the loader's own tool index, always 0 here
+	}
+	return err
+}
+
 func contains(values []string, target string) bool {
 	for _, value := range values {
 		if value == target {

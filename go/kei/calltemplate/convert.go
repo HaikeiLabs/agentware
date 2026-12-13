@@ -24,7 +24,11 @@ import (
 // ToToolSpecs converts validated templates to []toolspec.ToolSpec for
 // one-shot manifest registration through toolsync.SocketRegistrar.
 //
-// Each template becomes a connector-bound tool with the given agentID.
+// Each template becomes a connector-bound tool with the given agentID. A
+// template has no execution plan, and manifest v4 requires one on a connector
+// tool, so set Plan on each spec before handing them to the registrar. Without
+// plans, the specs still serialize with toolspec.MarshalManifestV3.
+//
 // A missing name, permission, or binding.connector_id is a startup error
 // — no entries are skipped.
 func ToToolSpecs(templates []Template, agentID string) ([]toolspec.ToolSpec, error) {
