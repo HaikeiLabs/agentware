@@ -238,8 +238,13 @@ Each language client uses `KEI_RUNTIME_SOCKET_PATH` (or its default socket
 path) and `KEI_RUNTIME_TOKEN` from its process environment. Keep the token out
 of code, arguments, and logs.
 
-As an alternative, maintain a `tools.json` manifest and sync it with the CLI.
-With `kei-cli` 0.1.33 or later, run:
+As an alternative, keep a `tools.json` manifest in the
+[`kei.tool-manifest/v4` format](../tool-manifest-versions.md) and sync it with
+the CLI. This needs `kei` 0.8.0 or later.
+
+> **Warning:** by default a sync replaces. Every tool this runtime
+> installation registered that is not in the file is removed. To keep them,
+> set `"sync_mode": "merge"` in the file.
 
 ```sh
 kei harness sync --harness custom --manifest tools.json

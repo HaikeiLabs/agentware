@@ -1,108 +1,50 @@
-# Tool manifest v2, v3 and v4
+# Tool manifest format (v4)
 
-A harness tells Kei which tools it has by registering a tool manifest. With
-Agentware you build `ToolSpec` values and register them over the kei-proxy
-runtime socket (`POST /v1/tools:register`); see
-[runtime setup](getting-started/runtime-setup.md#register-tools-over-the-runtime-socket).
-You can also sync a file with `kei harness sync --manifest tools.json`.
+A tool manifest is a JSON document that tells Kei which tools your harness
+has. Kei needs it before you can write a policy for a tool. The format is
+`kei.tool-manifest/v4`.
 
-Kei accepts three versions: `kei.tool-manifest/v2`, `kei.tool-manifest/v3`
-and `kei.tool-manifest/v4`. Build new harnesses on v4. v2 and v3 are
-deprecated and will be removed.
+`kei.tool-manifest/v2` and `kei.tool-manifest/v3` were sunset on 2026-12-11.
+Send v4. If you still have an older file, see
+[Move a v2 or v3 manifest to v4](tool-manifest-v3.md).
 
-A manifest is metadata. It creates no policy and grants nothing. It carries no
-credentials and no customer data.
+A manifest is metadata. It creates no policy and grants nothing. Keep
+credentials and customer data out of it.
 
-## Fields
+## Before you sync: replace or merge
 
-Every version rejects unknown fields. An unknown field, at the top level or
-in a tool, rejects the whole manifest. All versions allow at most
-256 tools and a 1 MiB body. Tool names must be unique and match
-`^[a-z0-9_]+(\.[a-z0-9_]+)*$`.
+`sync_mode` decides what happens to tools you registered earlier and did not
+list this time.
 
-Top level:
-
-| Field | v2 | v3 | v4 |
-| -- | -- | -- | -- |
-| `schema` | Required | Required | Required |
-| `tools` | Required (may be `[]`) | Required (may be `[]`) | Required (may be `[]`) |
-| `sync_mode` | Rejected | Rejected | Optional: `replace` (default) or `merge` |
-
-Each tool:
-
-| Field | v2 | v3 | v4 |
-| -- | -- | -- | -- |
-| `name` | Required | Required | Required |
-| `source` | Required | Required, `^[a-z][a-z0-9_]{0,63}$` | Required, `^[a-z][a-z0-9_]{0,63}$` |
-| `operation_class` | Required, any value | Required, `read` or `write` | Required, `read` or `write` |
-| `service` | Optional | Required | Required |
-| `description` | Optional, 1024 bytes max | Optional, 1024 bytes max | Optional, 1024 bytes max |
-| `enabled` | Optional, default `true` | Optional, default `true` | Optional, default `true` |
-| `route` | Rejected | Required, one branch | Required, one branch |
-| `required_capabilities` | Optional | Connector: required, non-empty. Harness: must be absent | Connector: required, non-empty. Harness: must be absent |
-| `resource_types` | Optional | Connector: optional, non-empty if present. Harness: must be absent | Connector: required when an operation names a resource, otherwise absent. Harness: must be absent |
-| `plan` | Rejected | Rejected | Connector: required. Harness: must be absent |
-
-A v4 `plan` has `args_schema`, `context_schema` and 1 to 32 `operations`.
-Both schemas are closed JSON Schema objects (`additionalProperties: false`).
-Each operation has an `id`, a `capability`, an optional `resource`, a
-`provider_resource_template` and `provider_input`. The operation capabilities
-must match `required_capabilities` exactly. Kei checks the full rules at
-sync.
-
-## Routes
-
-A route says who runs the tool. It has exactly one branch.
-
-| Route | Fields | What Kei can do |
+| `sync_mode` | Tools in the manifest | Tools not in the manifest |
 | -- | -- | -- |
-| `harness_executor` | `executor`, `registration` | Allow or deny the call by tool name. The harness runs the tool itself. kei-proxy releases no credential for it. |
-| `connector_binding` | `agent_id`, `connector_id` | Write rules per connector operation and resource, and let kei-proxy release the connector's credential for an allowed call. |
+| `replace` (the default) | Added or updated | **Removed**, if this installation registered them |
+| `merge` | Added or updated | Kept |
 
-The operation-level part needs v4. The `plan` is what maps a call to a
-connector operation, its capability and its resource. A v3 connector route
-names the connector but has no plan, so Kei cannot scope it by operation.
+If you leave `sync_mode` out, you get `replace`. A manifest that lists one
+tool then removes every other tool this installation registered. Use `merge`
+when you send only some of your tools, or when several programs share one
+runtime installation.
 
-At sync, Kei checks each `connector_binding` route
-is valid: the agent must be assigned to the
-calling runtime installation, and the connector must exist in the same
-workspace. A failed check rejects the whole sync.
+Neither mode touches tools that another installation or an administrator
+registered.
 
-A route is metadata. Registering a tool creates no policy and grants nothing.
+### Choose merge in an SDK
 
-## Negotiation
+Every SDK uses `replace` unless you ask for `merge`:
 
-The client names the version in the `Accept` header:
+| SDK | Through the kei-proxy socket | Straight to Kei over HTTPS |
+| -- | -- | -- |
+| Python | `await client.register_tools(serialize_tool_specs(specs, sync_mode="merge"))` | `sync_tool_specs(specs, config, sync_mode="merge")` |
+| Go | `toolsync.SocketRegistrar` with `SyncMode: toolspec.SyncModeMerge` | `toolsync.SyncSpecs` with `Config.SyncMode` set to `toolspec.SyncModeMerge` |
+| Rust | `toolsync::register_with_mode(client, specs, SYNC_MODE_MERGE)` | `toolsync::sync_specs_with_mode(specs, config, expect_tools, SYNC_MODE_MERGE)` |
+| TypeScript | `registerToolSpecs(specs, client, { syncMode: "merge" })` | `syncToolSpecs(specs, config, { syncMode: "merge" })` |
 
-| Version | `Accept` |
-| -- | -- |
-| v2 | `application/vnd.kei.tool-manifest.v2+json` |
-| v3 | `application/vnd.kei.tool-manifest.v3+json` |
-| v4 | `application/vnd.kei.tool-manifest.v4+json` |
+Python's `register_tool_specs` and the registry exporters always write
+`replace`. A manifest file or document you send yourself keeps its own
+`sync_mode`. Go refuses one that disagrees with a `Config.SyncMode` you set.
 
-The server applies these rules in order:
-
-1. An `Accept` that names none of the three types is `406`. Two exceptions:
-   `application/json` and `*/*` are read as "no version named".
-2. With no version named, only a v2 body is accepted. A v3 or v4 body is
-   `400` with `explicit Accept negotiation is required for v3`. The message
-   says v3 for v4 bodies too.
-3. With a version named, the body's `schema` must be the same version.
-   Otherwise the answer is `400` with
-   `tool manifest protocol does not match request body`.
-
-Every response carries `X-Kei-Supported-Tool-Manifest-Schemas`:
-`kei.tool-manifest/v2, kei.tool-manifest/v3, kei.tool-manifest/v4`. A
-successful sync also carries `X-Kei-Tool-Manifest-Schema` with the schema the
-server decoded. These headers are sent for every version, not only v4. A v4
-client should check that `X-Kei-Tool-Manifest-Schema` is
-`kei.tool-manifest/v4` before it trusts the result.
-
-## Example
-
-A bot that runs its own tools registers them as `harness_executor` tools.
-`"sync_mode": "merge"` updates only the listed tools and keeps the others the
-installation registered before:
+## Example: a tool your harness runs
 
 ```json
 {
@@ -110,54 +52,15 @@ installation registered before:
   "sync_mode": "merge",
   "tools": [
     {
-      "name": "deepagents.read_file",
-      "service": "deepagents",
-      "source": "example_bot",
-      "operation_class": "read",
-      "description": "Read a file from the agent filesystem backend.",
-      "route": {
-        "harness_executor": {
-          "executor": "example-bot",
-          "registration": "deepagents.read_file"
-        }
-      }
-    },
-    {
-      "name": "deepagents.write_file",
-      "service": "deepagents",
-      "source": "example_bot",
-      "operation_class": "write",
-      "description": "Write a file in the agent filesystem backend; payload is hashed in audit records.",
-      "route": {
-        "harness_executor": {
-          "executor": "example-bot",
-          "registration": "deepagents.write_file"
-        }
-      }
-    },
-    {
       "name": "reddit.search",
       "service": "reddit",
       "source": "example_bot",
       "operation_class": "read",
-      "description": "Search an allowlisted subreddit for posts that match a query.",
+      "description": "Search a subreddit for posts that match a query.",
       "route": {
         "harness_executor": {
           "executor": "example-bot",
           "registration": "reddit.search"
-        }
-      }
-    },
-    {
-      "name": "send_discord_message",
-      "service": "discord",
-      "source": "example_bot",
-      "operation_class": "write",
-      "description": "Post a message to the configured Discord channel.",
-      "route": {
-        "harness_executor": {
-          "executor": "example-bot",
-          "registration": "send_discord_message"
         }
       }
     }
@@ -165,8 +68,68 @@ installation registered before:
 }
 ```
 
-A v4 `connector_binding` tool also carries capabilities, resource types and a
-plan. For example:
+## Ways to send it
+
+- From code: build `ToolSpec` values and register them over the kei-proxy
+  socket. See
+  [runtime setup](getting-started/runtime-setup.md#register-tools-over-the-runtime-socket).
+- From a file: `kei harness sync --harness custom --manifest tools.json`. This
+  needs `kei` 0.8.0 or later.
+
+## Fields
+
+Unknown fields are rejected, at the top level and in a tool. One invalid tool
+rejects the whole manifest. A manifest holds at most 256 tools and 1 MiB.
+
+Top level:
+
+| Field | Rule |
+| -- | -- |
+| `schema` | Required. `kei.tool-manifest/v4` |
+| `tools` | Required. Through the API, an empty list with `replace` removes all of this installation's tools. The kei-proxy socket refuses an empty list, and the SDKs' sync functions never send one |
+| `sync_mode` | Optional. `replace` (default) or `merge` |
+
+Each tool:
+
+| Field | Rule |
+| -- | -- |
+| `name` | Required and unique. 128 characters at most, matching `^[a-z0-9_]+(\.[a-z0-9_]+)*$` |
+| `service` | Required. 64 characters at most, no spaces |
+| `source` | Required. Matches `^[a-z][a-z0-9_]{0,63}$`: a lowercase letter first, then lowercase letters, digits and `_`. No hyphens or dots |
+| `operation_class` | Required. `read` or `write` |
+| `route` | Required. Exactly one of the two routes below |
+| `description` | 1024 bytes at most. The SDKs' v4 loaders reject a tool without a description. Kei accepts the tool |
+| `enabled` | Optional. Default `true` |
+| `required_capabilities` | `connector_binding` only, where it is required |
+| `resource_types` | `connector_binding` only. Required when an operation names a resource; otherwise leave it out |
+| `plan` | Required for `connector_binding`. Not allowed for `harness_executor` |
+
+## Routes
+
+A route says who runs the tool.
+
+| Route | Fields | What Kei can do |
+| -- | -- | -- |
+| `harness_executor` | `executor`, `registration` | Allow or deny the call by tool name. Your harness runs the tool. kei-proxy releases no credential for it. |
+| `connector_binding` | `agent_id`, `connector_id` | Apply rules to each connector operation and resource, and let kei-proxy release the connector's credential for an allowed call. |
+
+For a `connector_binding` route, both IDs are UUIDs. The agent must be
+assigned to the runtime installation that syncs, and the connector must be in
+the same workspace. Otherwise the whole sync is rejected.
+
+## Example: a connector tool with a plan
+
+The `plan` maps a call to a connector operation, its capability and its
+resource. It has:
+
+- `args_schema` and `context_schema`: JSON Schema objects with
+  `"additionalProperties": false`.
+- `operations`: 1 to 32 entries. Each has an `id`, a `capability`, a
+  `provider_resource_template`, a `provider_input` and, if it acts on a
+  resource, a `resource`.
+
+The capabilities used by the operations must be exactly the ones in
+`required_capabilities`.
 
 ```json
 {
@@ -177,6 +140,7 @@ plan. For example:
       "service": "github",
       "source": "github",
       "operation_class": "read",
+      "description": "Read one GitHub issue.",
       "route": {
         "connector_binding": {
           "agent_id": "00000000-0000-0000-0000-000000000001",
@@ -219,25 +183,12 @@ plan. For example:
 }
 ```
 
-## What each harness sends today
+## If you call the API yourself
 
-| Harness | Version |
-| -- | -- |
-| Claude Code, Codex, OpenCode, Cursor | No manifest yet. `kei harness sync` writes Kei policy into their native permission config. v4 registration is planned. |
-| Pi | v4 |
-| Open WebUI (`openwebui-kei`) | v3. Moving to v4. |
-| Agentware SDKs (Go, Python, TypeScript) | Python: v4 by default. Go and TypeScript: v3 by default, v4 follows. |
-| `kei harness sync --manifest` | Older CLI releases send v2 only. A fix that negotiates v2, v3 and v4 is in progress. |
+The SDKs, the `kei` CLI and kei-proxy do this for you. For
+`PUT /api/v1/runtime/tools`:
 
-## Deprecation
-
-v2 and v3 are deprecated. The plan:
-
-1. **Deprecate.** v2 and v3 sync responses will carry `Deprecation` and
-   `Sunset` headers. Nothing breaks.
-2. **Move producers to v4.** The Agentware SDKs default to v4. v3 stays
-   available behind an explicit option until removal.
-3. **Remove.** After the sunset date, Kei rejects v2 and v3.
-
-If you write a harness today, send v4 and check the
-`X-Kei-Tool-Manifest-Schema` response header.
+1. Send `Accept: application/vnd.kei.tool-manifest.v4+json`. Without it, a v4
+   manifest is rejected.
+2. After a success, check that the `X-Kei-Tool-Manifest-Schema` response
+   header is `kei.tool-manifest/v4`. If it is not, treat the sync as failed.
