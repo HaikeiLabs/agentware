@@ -71,7 +71,7 @@ Top level:
 | Field | Rule |
 | -- | -- |
 | `schema` | Required. `kei.tool-manifest/v4` |
-| `tools` | Required. With `replace`, an empty list removes all of this installation's tools |
+| `tools` | Required. Through the API, an empty list with `replace` removes all of this installation's tools. The kei-proxy socket refuses an empty list, and the Python SDK never sends one |
 | `sync_mode` | Optional. `replace` (default) or `merge` |
 
 Each tool:
