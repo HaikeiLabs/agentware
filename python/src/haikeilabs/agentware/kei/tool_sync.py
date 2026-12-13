@@ -49,8 +49,8 @@ from haikeilabs.agentware.toolspec import (
     MANIFEST_SCHEMA,
     MANIFEST_SCHEMA_V4,
     ToolSpec,
-    load_manifest_v3,
-    serialize_tool_specs,
+    parse_manifest_v4,
+    serialize_tool_specs_v3,
     serialize_tool_specs_v4,
 )
 
@@ -256,33 +256,40 @@ def sync_tool_specs(
     specs: Sequence[ToolSpec],
     config: ToolManifestSyncConfig,
     *,
-    schema: Literal["v3", "v4"] = "v3",
+    schema: Literal["v3", "v4"] = "v4",
+    sync_mode: str = "replace",
     expect_tools: bool | None = None,
     transport: httpx.BaseTransport | None = None,
     sleep: Callable[[float], Any] = time.sleep,
 ) -> ToolManifestSyncResult:
-    """Serialize typed specs and register them with Kei (replace mode).
+    """Serialize typed specs and register them with Kei.
 
     Sends exactly what :func:`sync_tool_manifest` sends for the same
     manifest, so the str/Mapping callers keep their behaviour.
 
     Args:
         specs: The typed tool declarations, in registration order.
-        schema: ``"v3"`` (the default) or ``"v4"``. v4 serializes through
-            :func:`~haikeilabs.agentware.toolspec.serialize_tool_specs_v4`
-            with ``sync_mode="replace"``; the default keeps every existing
-            caller on v3, byte for byte.
+        schema: ``"v4"`` (the default) or ``"v3"``. v4 serializes through
+            :func:`~haikeilabs.agentware.toolspec.serialize_tool_specs_v4`.
+        sync_mode: ``"replace"`` (the default) removes catalog tools that are
+            not in ``specs``; ``"merge"`` keeps them and needs v4, because a
+            v3 sync always replaces.
         config, expect_tools, transport, sleep: As in :func:`sync_tool_manifest`.
 
     Raises:
-        ValueError: A spec lacks the runtime routing metadata ``to_wire``
-            requires (checked before anything is sent).
+        ValueError: A spec lacks the runtime routing metadata the schema
+            requires (for v4, a ``plan`` on every connector tool), or
+            ``sync_mode`` is invalid (checked before anything is sent).
         ToolManifestSyncError: As in :func:`sync_tool_manifest`.
     """
     if schema == "v4":
-        document = serialize_tool_specs_v4(list(specs))
+        document = serialize_tool_specs_v4(list(specs), sync_mode=sync_mode)
     else:
-        document = serialize_tool_specs(list(specs))
+        if sync_mode not in _SYNC_MODES:
+            raise ValueError("sync_mode must be replace or merge")
+        if sync_mode == "merge":
+            raise ValueError("sync_mode merge requires schema v4: a v3 sync always replaces")
+        document = serialize_tool_specs_v3(list(specs))
     return sync_tool_manifest(
         document,
         config,
@@ -300,14 +307,17 @@ def sync_manifest_path(
     transport: httpx.BaseTransport | None = None,
     sleep: Callable[[float], Any] = time.sleep,
 ) -> ToolManifestSyncResult:
-    """Load a kei.tool-manifest/v3 file and register its tools (replace mode).
+    """Load a kei.tool-manifest/v4 file and register its tools.
 
-    The file is parsed with :func:`load_manifest_v3` and the typed specs are
-    re-serialized, so what is sent is the marshalled form of what was loaded:
-    a bad document raises :class:`ManifestV3Error` and nothing is sent.
+    Only v4 documents are accepted. The file is parsed with
+    :func:`~haikeilabs.agentware.toolspec.parse_manifest_v4` and the typed
+    specs are re-serialized as v4, so what is sent is the marshalled form of
+    what was loaded: a bad document raises :class:`ManifestV3Error` and
+    nothing is sent. The file's own ``sync_mode`` is sent; a file without one
+    is sent as ``replace``, the v4 default.
 
     Args:
-        path: Path to the ``application/vnd.kei.tool-manifest.v3+json`` file.
+        path: Path to the ``application/vnd.kei.tool-manifest.v4+json`` file.
         config, expect_tools, transport, sleep: As in :func:`sync_tool_manifest`.
 
     Raises:
@@ -315,9 +325,13 @@ def sync_manifest_path(
         OSError: The file is missing or unreadable.
         ToolManifestSyncError: As in :func:`sync_tool_manifest`.
     """
+    data = Path(path).read_bytes()
+    specs = parse_manifest_v4(data)
     return sync_tool_specs(
-        load_manifest_v3(path),
+        specs,
         config,
+        # parse_manifest_v4 has already checked the document and its sync_mode.
+        sync_mode=json.loads(data).get("sync_mode", "replace"),
         expect_tools=expect_tools,
         transport=transport,
         sleep=sleep,

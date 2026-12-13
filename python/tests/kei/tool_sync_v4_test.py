@@ -272,12 +272,13 @@ def test_serialize_tool_specs_v4_validates_the_specs_like_v3() -> None:
         serialize_tool_specs_v4([spec])
 
 
-def test_sync_tool_specs_defaults_to_v3_byte_for_byte() -> None:
-    rec_default = Recorder(acked("kei.tool-manifest/v3"))
+def test_sync_tool_specs_defaults_to_v4() -> None:
+    """sync_tool_specs now defaults to v4."""
+    rec_default = Recorder(v4_ok())
     result = sync_tool_specs(v4_specs(), config(), transport=rec_default.transport)
     assert result.sent
     (req,) = rec_default.requests
-    assert req.headers["Content-Type"] == TOOL_MANIFEST_V3_MEDIA_TYPE
+    assert req.headers["Content-Type"] == TOOL_MANIFEST_V4_MEDIA_TYPE
     assert json.loads(req.content) == serialize_tool_specs(v4_specs())
 
 

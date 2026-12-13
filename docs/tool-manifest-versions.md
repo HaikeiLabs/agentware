@@ -226,7 +226,7 @@ plan. For example:
 | Claude Code, Codex, OpenCode, Cursor | No manifest yet. `kei harness sync` writes Kei policy into their native permission config. v4 registration is planned. |
 | Pi | v4 |
 | Open WebUI (`openwebui-kei`) | v3. Moving to v4. |
-| Agentware SDKs (Go, Python, TypeScript) | v3 by default. Python v4 is in progress; the others follow. |
+| Agentware SDKs (Go, Python, TypeScript) | Python: v4 by default. Go and TypeScript: v3 by default, v4 follows. |
 | `kei harness sync --manifest` | Older CLI releases send v2 only. A fix that negotiates v2, v3 and v4 is in progress. |
 
 ## Deprecation

@@ -13,7 +13,13 @@ from haikeilabs.agentware.toolformat import (
     OpenAIFormatter,
     QwenFormatter,
 )
-from haikeilabs.agentware.toolspec import ToolSpec, serialize_tool_specs
+from haikeilabs.agentware.toolspec import (
+    ToolSpec,
+    load_manifest_v4,
+    parse_manifest_v4,
+    serialize_tool_specs,
+    serialize_tool_specs_v3,
+)
 from tests.conformance import record
 
 FIXTURE = Path(__file__).resolve().parents[2] / "fixtures" / "toolspec" / "cases.v1.json"
@@ -35,7 +41,7 @@ def test_cases_v1_replay_wire_and_json_toolformat() -> None:
     for case in cases:
         spec = ToolSpec.from_dict(case["spec"])
         if "expected_wire" in case:
-            assert serialize_tool_specs([spec])["tools"][0] == case["expected_wire"]
+            assert serialize_tool_specs_v3([spec])["tools"][0] == case["expected_wire"]
         if "expected_toolformat" in case:
             for flavor, expected in case["expected_toolformat"].items():
                 default_comparison = (
@@ -100,3 +106,37 @@ def test_serializer_requires_explicit_wire_metadata(field_name: str, message: st
     spec = ToolSpec(**values)
     with pytest.raises(ValueError, match=f"^{message}$"):
         serialize_tool_specs([spec])
+
+
+V4_VALID = FIXTURE.parent / "manifest-v4" / "valid"
+
+
+def test_to_wire_v4_rejects_a_connector_tool_without_a_plan() -> None:
+    (spec,) = load_manifest_v4(V4_VALID / "connector-plan.json")
+    spec.plan = None
+    with pytest.raises(ValueError, match="github.get_issue.*plan is required"):
+        spec.to_wire_v4()
+    assert "plan" not in spec.to_wire()  # v3 has no plan, so v3 still serializes
+
+
+@pytest.mark.parametrize(
+    ("field_name", "value"),
+    [
+        ("plan", {"operations": []}),
+        ("required_capabilities", ["issue.read"]),
+        ("resource_types", [{"type": "issue"}]),
+    ],
+)
+def test_to_wire_v4_rejects_connector_fields_on_a_harness_route(
+    field_name: str, value: object
+) -> None:
+    (spec,) = load_manifest_v4(V4_VALID / "minimal.json")
+    setattr(spec, field_name, value)
+    with pytest.raises(ValueError, match=f"harness route must not carry {field_name}"):
+        spec.to_wire_v4()
+
+
+@pytest.mark.parametrize("path", sorted(V4_VALID.glob("*.json")), ids=lambda path: path.stem)
+def test_serialized_v4_manifests_load_again(path: Path) -> None:
+    specs = load_manifest_v4(path)
+    assert parse_manifest_v4(json.dumps(serialize_tool_specs(specs))) == specs
