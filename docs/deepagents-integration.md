@@ -11,9 +11,7 @@ to Kei in a `kei.tool-manifest/v4` manifest so the policy platform can discover
 them and recommend policies. The task breakdown at the end is sized for one
 small pull request per task.
 
-Python only. Go and TypeScript have no Deep Agents counterpart. The v4 support
-added to the Python tool sync (DZ3) has Go and TypeScript counterparts that
-stay on v3 for now (see open questions).
+Python only. Go and TypeScript have no Deep Agents counterpart.
 
 ## Differences from the design
 
@@ -282,9 +280,10 @@ one `kei.tool-manifest/v4` document with every tool the agent can call:
 - **Checks before anything is sent** (`deepagents_tool_manifest` raises
   `ValueError`): every name matches `^[a-z0-9_]+(\.[a-z0-9_]+)*$`; no user
   name starts with `deepagents.`; no duplicates; at most 256 tools.
-- **`sync_mode`** defaults to `replace`, the semantics `tool_sync.py` already
-  uses for v3: the catalog converges on exactly this agent's tools. A harness
-  that shares one installation with other tool sources passes `merge`.
+- **`sync_mode`** defaults to `replace`: every tool this installation
+  registered that is not in this agent's manifest is removed. A harness that
+  shares one installation with other tool sources passes `merge`, which never
+  removes a tool.
 - **Sync.** `sync_deepagents_tools(user_specs, config, *, sync_mode="replace", expect_tools=True)`
   builds the document and calls `kei.tool_sync.sync_tool_manifest` with it.
   It runs at harness startup, before the agent serves. A
@@ -301,26 +300,20 @@ one `kei.tool-manifest/v4` document with every tool the agent can call:
 
 ### v4 support in `kei/tool_sync.py` (DZ3)
 
-`sync_tool_manifest` today sends every document with the v3 media type. It
-gains v4 the way kei-proxy's own runtime sync does it:
+`sync_tool_manifest` sends a `kei.tool-manifest/v4` document the way
+kei-proxy's own runtime sync does:
 
-- The schema of the document selects the media type:
-  `application/vnd.kei.tool-manifest.v3+json` or the new
+- The `Accept` media type is
   `TOOL_MANIFEST_V4_MEDIA_TYPE = "application/vnd.kei.tool-manifest.v4+json"`.
-  Any other schema raises `ToolManifestSyncError` before anything is sent.
-- A v4 document's `sync_mode`, when present, must be `replace` or `merge`. A
-  v3 document must not carry one. Both checks run before the PUT.
-- A 2xx answer to a v4 PUT counts only when the control plane acknowledges v4:
-  the `X-Kei-Tool-Manifest-Schema` response header equals
-  `kei.tool-manifest/v4` and `X-Kei-Supported-Tool-Manifest-Schemas` lists
-  it. Otherwise the sync raises `ToolManifestSyncError` ("v4 not
-  acknowledged") and is not retried. It never falls back to v3, because a
-  catalog that does not understand v4 might have read the document as
-  something else.
-- `toolspec` gains `serialize_tool_specs_v4(specs, *, sync_mode="replace")`
-  next to `serialize_tool_specs`, and `sync_tool_specs` gains a keyword-only
-  `schema="v3"` parameter. The default keeps every existing caller on v3,
-  byte for byte.
+  An unknown schema raises `ToolManifestSyncError` before anything is sent.
+- `sync_mode`, when present, must be `replace` or `merge`. This is checked
+  before the PUT.
+- A 2xx answer counts only when the control plane acknowledges v4: the
+  `X-Kei-Tool-Manifest-Schema` response header equals `kei.tool-manifest/v4`
+  and `X-Kei-Supported-Tool-Manifest-Schemas` lists it. Otherwise the sync
+  raises `ToolManifestSyncError` ("v4 not acknowledged") and is not retried.
+- `serialize_tool_specs_v4(specs, *, sync_mode="replace")` in `toolspec`
+  builds the document from `ToolSpec` values.
 
 ## Subagents and delegation
 
@@ -471,9 +464,8 @@ Everything runs offline. No network, no API keys, no model server.
 - **Manifest and sync:** the v4 document is checked as data (names, routes,
   `operation_class`, `sync_mode`, refusals). The sync runs against an
   `httpx.MockTransport`, as `tests/kei/tool_sync_test.py` already does:
-  the media type follows the schema, v4 needs both acknowledgment headers, a
-  missing acknowledgment raises without retrying, and the existing v3 tests
-  pass unchanged.
+  the request names the v4 media type, v4 needs both acknowledgment headers,
+  and a missing acknowledgment raises without retrying.
 - **Commands** (from `python/`): `pip install -e ".[dev,deepagents]"`, then
   `pytest tests/deepagents -q`, `ruff check src/`, `mypy src/`.
 - **CI:** the Python workflow installs only `.[dev]`, so tests that need the
@@ -554,17 +546,14 @@ parallel with DZ2).
   `python/tests/kei/tool_sync_v4_test.py`.
 - Adds: `TOOL_MANIFEST_V4_MEDIA_TYPE`; `MANIFEST_SCHEMA_V4 = "kei.tool-manifest/v4"`
   in `toolspec`; `serialize_tool_specs_v4(specs, *, sync_mode="replace") -> dict`;
-  a keyword-only `schema: Literal["v3", "v4"] = "v3"` on `sync_tool_specs`;
-  in `sync_tool_manifest`, the media type chosen by the document's schema,
-  the `sync_mode` checks, and the v4 acknowledgment check (see "v4 support in
-  `kei/tool_sync.py`"). The v3 path sends exactly what it sends today.
+  in `sync_tool_manifest`, the v4 media type, the `sync_mode` checks, and the
+  v4 acknowledgment check (see "v4 support in `kei/tool_sync.py`").
 - Tests (`httpx.MockTransport`, no extra needed): v4 PUT carries the v4
   media type and the document unchanged; a missing or wrong
   `X-Kei-Tool-Manifest-Schema` or `X-Kei-Supported-Tool-Manifest-Schemas`
   raises after one attempt; a bad `sync_mode` and an unknown schema raise
-  before any request; a v3 document with `sync_mode` raises; `merge` is sent
-  as given; an empty v4 manifest is refused like v3; the token never appears
-  in an error. `pytest tests/kei/tool_sync_test.py tests/kei/tool_sync_specs_test.py`
+  before any request; `merge` is sent as given; an empty manifest is refused
+  when tools are expected; the token never appears in an error. `pytest tests/kei/tool_sync_test.py tests/kei/tool_sync_specs_test.py`
   still passes unchanged.
 - Test command: `pytest tests/kei/tool_sync_v4_test.py tests/kei/tool_sync_test.py tests/kei/tool_sync_specs_test.py -q`.
 
@@ -671,6 +660,3 @@ and DZ5 → DZ6 → DZ7 (after DZ2), then DZ8, then DZ9.
    first consumer, or is one of them needed?
 5. **Version range.** Pin `deepagents>=0.7.1,<0.8`, and accept that the extra
    needs Python 3.11 while the core package supports 3.10?
-6. **Tool sync v4 in Go and TypeScript.** DZ3 adds v4 to the Python sync only.
-   Go `toolsync.Sync` and TypeScript `syncToolManifest` stay on v3. Should
-   they get the same change as follow-up work?

@@ -1,23 +1,20 @@
-# Tool manifest v3 connector route contract
+# Move a v2 or v3 tool manifest to v4
 
-V3 connector routes require explicit `agent_id` and `connector_id` values:
+`kei.tool-manifest/v2` and `kei.tool-manifest/v3` were sunset on 2026-12-11.
+Send `kei.tool-manifest/v4`. The
+[format page](tool-manifest-versions.md) has every field and two examples.
 
-```json
-{
-  "route": {
-    "connector_binding": {
-      "agent_id": "<agent UUID>",
-      "connector_id": "<connector UUID>"
-    }
-  },
-  "required_capabilities": ["issue.read"]
-}
-```
-
-At sync, Kei uses only the authenticated runtime installation, organization, and workspace scope. It requires the named agent to be assigned to that installation and the named connector to exist in the same workspace. It does not use a default agent, the caller's identity, or any-agent lookup. Missing, malformed, or unassigned routes are rejected before persistence.
-
-Harness-native routes remain `{ "harness_executor": { "executor": "...", "registration": "..." } }` and omit connector-only fields, including `required_capabilities` and `resource_types`. Rejection is fail-closed and occurs before tool sync writes.
-
-The shared wire example is `fixtures/kei/tool-manifest.v3.json` in the Agentware SDK repository. The catalog persists route metadata, but this registration is not itself a grant; policy enforcement and provider execution remain separate boundaries.
-
-v3 is deprecated. New harnesses should send v4; see [Tool manifest v2, v3 and v4](tool-manifest-versions.md).
+1. Set `schema` to `kei.tool-manifest/v4`.
+2. From v2 only: give every tool a `service` and a `route`, and set
+   `operation_class` to `read` or `write`.
+3. For each `harness_executor` tool, remove `required_capabilities` and
+   `resource_types` if they are there. Do not add a `plan`.
+4. For each `connector_binding` tool, add a `plan`. v4 rejects a connector
+   tool without one. Keep `resource_types` only if an operation in the plan
+   names a resource.
+5. Choose `sync_mode`. v2 and v3 always replaced the whole set, and v4 does
+   the same if you leave the field out: every tool this installation
+   registered that is not in the file is removed. Set `"sync_mode": "merge"`
+   to keep them.
+6. If you call the API yourself, send
+   `Accept: application/vnd.kei.tool-manifest.v4+json`.
