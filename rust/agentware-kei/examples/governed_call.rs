@@ -122,6 +122,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             required_capabilities: vec![],
             resource_types: vec![],
             enabled: Some(true),
+            plan: None,
         }],
     )?;
     println!("tool manifest synced: 1 tool");

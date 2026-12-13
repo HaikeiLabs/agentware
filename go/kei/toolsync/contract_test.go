@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/haikeilabs/agentware/go/kei/evaluator"
+	"github.com/haikeilabs/agentware/go/toolspec"
 )
 
 // fixtureDir holds the cross-language fixtures. They live at the repository
@@ -75,7 +76,8 @@ func TestConstantsMatchContract(t *testing.T) {
 		got, want any
 	}{
 		{"path", ToolsPath, ts.Path},
-		{"media_type", ManifestMediaType, ts.MediaType},
+		{"media_type (v3)", ManifestMediaTypeV3, ts.MediaType},
+		{"media_type (v4)", ManifestMediaType, strings.Replace(ts.MediaType, ".v3+", ".v4+", 1)},
 		{"control_plane_url_env", ControlPlaneURLEnv, ts.ControlPlaneURLEnv},
 		{"token_env", evaluator.RuntimeTokenEnv, ts.TokenEnv},
 		{"egress_proxy_env", EgressProxyEnv, ts.EgressProxyEnv},
@@ -150,7 +152,14 @@ type seenRequest struct {
 	body         []byte
 }
 
+// TestSyncContractCases runs the shared cases as written (v3, which needs no
+// acknowledgment headers) and again as v4, which does.
 func TestSyncContractCases(t *testing.T) {
+	t.Run("v3", func(t *testing.T) { runSyncContractCases(t, toolspec.ManifestSchemaV3, ManifestMediaTypeV3) })
+	t.Run("v4", func(t *testing.T) { runSyncContractCases(t, toolspec.ManifestSchemaV4, ManifestMediaType) })
+}
+
+func runSyncContractCases(t *testing.T, schema, mediaType string) {
 	var f syncFixture
 	loadFixture(t, "tool-sync-cases.json", &f)
 	if f.ContractVersion != 1 || len(f.SyncCases) == 0 {
@@ -171,6 +180,9 @@ func TestSyncContractCases(t *testing.T) {
 				if i >= len(tc.Responses) {
 					w.WriteHeader(http.StatusTeapot)
 					return
+				}
+				if schema == toolspec.ManifestSchemaV4 {
+					acknowledgeV4(w)
 				}
 				resp := tc.Responses[i]
 				switch {
@@ -210,13 +222,15 @@ func TestSyncContractCases(t *testing.T) {
 				manifest any
 			)
 			if tc.ManifestText != nil {
-				_ = json.Unmarshal([]byte(*tc.ManifestText), &manifest)
-				result, err = Sync(context.Background(), []byte(*tc.ManifestText), cfg, tc.ExpectTools)
+				text := strings.ReplaceAll(*tc.ManifestText, toolspec.ManifestSchemaV3, schema)
+				_ = json.Unmarshal([]byte(text), &manifest)
+				result, err = Sync(context.Background(), []byte(text), cfg, tc.ExpectTools)
 			} else {
 				var doc map[string]any
 				if e := json.Unmarshal(tc.Manifest, &doc); e != nil {
 					t.Fatalf("manifest: %v", e)
 				}
+				doc["schema"] = schema
 				manifest = doc
 				result, err = SyncDocument(context.Background(), doc, cfg, tc.ExpectTools)
 			}
@@ -255,6 +269,9 @@ func TestSyncContractCases(t *testing.T) {
 					t.Errorf("request %d: %s %s", i, r.method, r.path)
 				}
 				for k, v := range f.ExpectedRequest.Headers {
+					if k == "Accept" || k == "Content-Type" {
+						v = mediaType
+					}
 					if got := r.header.Get(k); got != v {
 						t.Errorf("request %d header %s = %q, want %q", i, k, got, v)
 					}

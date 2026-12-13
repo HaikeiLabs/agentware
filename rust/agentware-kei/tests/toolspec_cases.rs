@@ -4,6 +4,9 @@
 //! passing cases for the equal-coverage gate (`scripts/conformance/gate.py`,
 //! see `docs/testing.md`).
 
+// The v3 API is deprecated but still supported.
+#![allow(deprecated)]
+
 use haikeilabs_agentware::toolformat::{
     AnthropicFormatter, DeepSeekFormatter, Formatter, GLMFormatter, GenericFormatter,
     OpenAIFormatter, ToolDef,
