@@ -922,7 +922,7 @@ class TestProfiles:
             "kei-bedrock-qwen3-coder": ("qwen3-coder-480b", ModelBackend.OPENAI, 2, None),
             "kei-glm-5.3-flash": ("glm-5.3-flash", ModelBackend.VLLM, 2, True),
             "kei-qwen3.8-27b": ("qwen3.8-27b", ModelBackend.LLAMACPP, 1, True),
-            "kei-cf-glm-5.3": ("cf-glm-5.3", ModelBackend.OPENAI, 2, None),
+            "kei-cf-glm-5.3": ("cf-glm-5.3", ModelBackend.OPENAI, 1, None),
             "kei-cf-qwen3.8-27b": ("cf-qwen3.8-27b", ModelBackend.OPENAI, 4, None),
         }
         assert all(profiles[n].is_kei and profiles[n].base_url_env == "" for n in KEI_CI_PROFILES)
