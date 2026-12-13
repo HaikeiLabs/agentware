@@ -29,7 +29,7 @@ cannot drift apart.
 | Socket or CLI selector | `select_authorization_client(source, socket_path=, env=, ...)` | `selectAuthorizationClient(source, { socketPath, env, ... })` | `runtimesocket.SelectAuthorizationClient(source, runtimesocket.SelectOptions{...})` | `evaluator::select_authorization_client(source, &evaluator::SelectOptions { .. })` |
 | CLI fallback | `KeiProxyAuthorizeClient` | `KeiProxyAuthorizeClient` | `evaluator.CLIClient` | `evaluator::CliClient` |
 | Tool sync config | `ToolManifestSyncConfig.from_env(env)` | `ToolManifestSyncConfig.fromEnv(env)` | `toolsync.ConfigFromEnv(env)` | `toolsync::Config::from_env(env)` |
-| Tool sync | `sync_tool_manifest(manifest, config, expect_tools=)` (v3 or v4 by the document's `schema`; v4 acknowledged by response headers) | `await syncToolManifest(manifest, config, { expectTools })` | `toolsync.Sync(ctx, manifest, cfg, expectTools)` / `toolsync.SyncDocument(...)` | `toolsync::sync(manifest, config, expect_tools)` |
+| Tool sync | `sync_tool_manifest(manifest, config, expect_tools=)` (v4, or the deprecated v3, by the document's `schema`; v4 acknowledged by response headers) | `await syncToolManifest(manifest, config, { expectTools })` (same) | `toolsync.Sync(ctx, manifest, cfg, expectTools)` / `toolsync.SyncDocument(...)` (same) | `toolsync::sync(manifest, config, expect_tools)` (v4 only) |
 | Tool sync error | `ToolManifestSyncError` | `ToolManifestSyncError` | wraps `toolsync.ErrSyncFailed` (+ `ErrEmptyManifest`, `ErrInvalidManifest`, `ErrInvalidConfig`) | `toolsync::SyncError` |
 
 ## The shared contract
@@ -97,8 +97,8 @@ cannot drift apart.
   the control plane over HTTP(S), routes through `KEI_PROXY_EGRESS_PROXY`
   unless `KEI_PROXY_NO_PROXY` bypasses the host. Without an egress proxy it
   uses `HTTPS_PROXY` / `HTTP_PROXY` and `NO_PROXY`. It refuses to `PUT` an
-  empty manifest when tools are expected, because the PUT replaces the
-  installation's tools.
+  empty manifest when tools are expected, because by default the PUT replaces
+  the installation's tools.
 
 ## Platform and language notes
 

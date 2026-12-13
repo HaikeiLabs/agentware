@@ -1,4 +1,9 @@
 import { readFileSync } from "node:fs";
+import {
+  MANIFEST_SCHEMA_V4,
+  validateDocumentV4,
+  validateToolV4,
+} from "../toolspec/manifest-v4.js";
 
 type JsonObject = Record<string, unknown>;
 const retired = new Set([
@@ -10,7 +15,11 @@ const retired = new Set([
 ]);
 const identifier = /^[A-Za-z][A-Za-z0-9_.-]*$/;
 
-/** Validate a tool manifest using the shared v3 linter rules. */
+/**
+ * Lint a v4 tool manifest: the v4 parser's rules, plus sort order, declared
+ * capabilities and retired fields. Deprecated v3 manifests are still linted,
+ * without the v4 rules.
+ */
 export function lintKeiToolManifest(
   raw: string,
   capabilityFile = "fixtures/kei/connector-capabilities.v0.5.0.json",
@@ -21,8 +30,11 @@ export function lintKeiToolManifest(
   } catch {
     return ["invalid JSON"];
   }
-  if (manifest.schema !== "kei.tool-manifest/v3")
-    return ["schema must be kei.tool-manifest/v3"];
+  const isV4 = manifest?.schema === MANIFEST_SCHEMA_V4;
+  if (!isV4 && manifest?.schema !== "kei.tool-manifest/v3")
+    return [
+      "schema must be kei.tool-manifest/v4 or the deprecated kei.tool-manifest/v3",
+    ];
   if (!Array.isArray(manifest.tools)) return ["tools must be an array"];
   let capabilityData: string;
   try {
@@ -34,6 +46,10 @@ export function lintKeiToolManifest(
   const errors: string[] = [];
   const seen = new Set<string>();
   const names: string[] = [];
+  if (isV4) {
+    const error = violation(() => validateDocumentV4(manifest));
+    if (error) errors.push(error);
+  }
   manifest.tools.forEach((value, index) => {
     if (!value || typeof value !== "object" || Array.isArray(value)) {
       errors.push(`tools[${index}] must be an object`);
@@ -41,6 +57,11 @@ export function lintKeiToolManifest(
     }
     const tool = value as JsonObject;
     const prefix = `tools[${index}]`;
+    if (isV4) {
+      // A fresh name set: duplicates across tools are reported below.
+      const error = violation(() => validateToolV4(tool, "", new Set()));
+      if (error) errors.push(`${prefix} ${error}`);
+    }
     const name = typeof tool.name === "string" ? tool.name : "";
     names.push(name);
     if (seen.has(name)) errors.push(`duplicate tool name: ${name}`);
@@ -107,6 +128,16 @@ export function lintKeiToolManifest(
   if (names.some((name, index) => index > 0 && names[index - 1] > name))
     errors.push("tools are not sorted by name");
   return errors.sort();
+}
+
+/** The message of the first parser rule `check` breaks, if any. */
+function violation(check: () => unknown): string | undefined {
+  try {
+    check();
+    return undefined;
+  } catch (error) {
+    return (error as Error).message;
+  }
 }
 
 function containsRetired(value: unknown): boolean {

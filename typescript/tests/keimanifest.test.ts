@@ -1,245 +1,251 @@
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
 import { ToolRegistry, BaseTool, Result } from "../src/tools/index.js";
+import type { KeiToolRegistration } from "../src/tools/index.js";
 import { lintKeiToolManifest } from "../src/tools/lint.js";
-import type { GovernedTool, KeiScope } from "../src/tools/index.js";
-import { readFileSync } from "fs";
-import { join, dirname } from "path";
-import { fileURLToPath } from "url";
 
-const __dirname = dirname(fileURLToPath(import.meta.url));
+const fixtures = resolve(process.cwd(), "../fixtures");
+const read = (path: string) => readFileSync(resolve(fixtures, path), "utf8");
+const V4 = () => JSON.parse(read("kei/tool-manifest.v4.json"));
+const issuePlan = () =>
+  JSON.parse(read("toolspec/manifest-v4/valid/connector-plan.json")).tools[0].plan;
 
-class GovernedGetIssueTool extends BaseTool implements GovernedTool {
-  constructor() {
-    super("github.get_issue", "Fetch an issue from a GitHub repository");
+class ExampleTool extends BaseTool {
+  constructor(name: string, description = "Example tool") {
+    super(name, description);
   }
-
-  execute(_args: Record<string, unknown>): Result {
-    return new Result(true);
-  }
-
-  keiScope(): KeiScope {
-    return {
-      source: "github",
-      required_capabilities: ["issue.read"],
-      resource_types: [{ type: "issue", parent_type: "repository" }],
-      operation_class: "read",
-      service: "github",
-    };
-  }
-}
-
-class GovernedListIssuesTool extends BaseTool implements GovernedTool {
-  constructor() {
-    super("github.list_issues", "List issues in a GitHub repository");
-  }
-
-  execute(_args: Record<string, unknown>): Result {
-    return new Result(true);
-  }
-
-  keiScope(): KeiScope {
-    return {
-      source: "github",
-      required_capabilities: ["issue.read"],
-      resource_types: [{ type: "issue", parent_type: "repository" }],
-      operation_class: "read",
-      service: "github",
-    };
-  }
-}
-
-class GovernedLinearTool extends BaseTool implements GovernedTool {
-  constructor() {
-    super("linear.get_issue", "Fetch an issue from Linear");
-  }
-
-  execute(_args: Record<string, unknown>): Result {
-    return new Result(true);
-  }
-
-  keiScope(): KeiScope {
-    return {
-      source: "linear",
-      required_capabilities: ["issue.read"],
-      resource_types: [{ type: "issue", parent_type: "team" }],
-      operation_class: "read",
-      service: "linear",
-    };
-  }
-}
-
-class GovernedSlackTool extends BaseTool implements GovernedTool {
-  constructor() {
-    super("slack.post_message", "Post a message to a Slack channel");
-  }
-
-  execute(_args: Record<string, unknown>): Result {
-    return new Result(true);
-  }
-
-  keiScope(): KeiScope {
-    return {
-      source: "github",
-      required_capabilities: ["issue.comment"],
-      resource_types: [{ type: "issue", parent_type: "repository" }],
-      operation_class: "write",
-      service: "slack",
-    };
-  }
-}
-
-class GovernedEmailTool extends BaseTool implements GovernedTool {
-  constructor() {
-    super("send_email", "Send an email message");
-  }
-
-  execute(_args: Record<string, unknown>): Result {
-    return new Result(true);
-  }
-
-  keiScope(): KeiScope {
-    return {
-      source: "github",
-      required_capabilities: ["issue.create"],
-      resource_types: [],
-      operation_class: "write",
-      service: "email",
-    };
-  }
-}
-
-class UngovernedEchoTool extends BaseTool {
-  constructor() {
-    super("local_echo", "Echo input back");
-  }
-
-  execute(_args: Record<string, unknown>): Result {
+  execute(): Result {
     return new Result(true);
   }
 }
 
-class FixtureHarnessTool extends BaseTool {
-  constructor() { super("codex.shell", "Run a local harness action"); }
-  execute(_args: Record<string, unknown>): Result { return new Result(true); }
+function connector(overrides: Record<string, unknown> = {}): KeiToolRegistration {
+  return {
+    service: "github",
+    source: "github",
+    operation_class: "read",
+    route: { connector_binding: { agent_id: "agent-1", connector_id: "binding-1" } },
+    required_capabilities: ["issue.read"],
+    resource_types: [{ type: "issue", parent_type: "repository" }],
+    plan: issuePlan(),
+    ...overrides,
+  } as KeiToolRegistration;
+}
+function harness(overrides: Record<string, unknown> = {}): KeiToolRegistration {
+  return {
+    service: "codex",
+    source: "codex",
+    operation_class: "write",
+    route: { harness_executor: { executor: "codex", registration: "codex.shell" } },
+    ...overrides,
+  } as KeiToolRegistration;
+}
+function exportOne(name: string, registration: KeiToolRegistration) {
+  const registry = new ToolRegistry();
+  registry.register(new ExampleTool(name), registration);
+  return registry.exportKeiToolManifest();
 }
 
-function loadFixture(): unknown {
-  const fixturePath = join(
-    __dirname,
-    "..",
-    "..",
-    "fixtures",
-    "kei",
-    "tool-manifest.v3.json",
-  );
-  return JSON.parse(readFileSync(fixturePath, "utf-8"));
-}
-
-describe("KeiToolManifest", () => {
-  it("should match the shared fixture", () => {
+describe("registry v4 export", () => {
+  it("matches the shared v4 fixture", () => {
     const registry = new ToolRegistry();
-    registry.register(new GovernedGetIssueTool(), { service: "github", source: "github", operation_class: "read",
-      route: { connector_binding: { agent_id: "11111111-1111-4111-8111-111111111111", connector_id: "22222222-2222-4222-8222-222222222222" } },
-      required_capabilities: ["issue.read"], resource_types: [{ type: "issue", parent_type: "repository" }] });
-    registry.register(new FixtureHarnessTool(), { service: "codex", source: "codex", operation_class: "write",
-      route: { harness_executor: { executor: "codex", registration: "codex.shell" } } });
-
-    const manifest = registry.exportKeiToolManifest();
-    const expected = loadFixture();
-
-    expect(manifest).toEqual(expected);
-  });
-
-  it("should produce empty tools for empty registry", () => {
-    const registry = new ToolRegistry();
-    const manifest = registry.exportKeiToolManifest();
-    expect(manifest).toEqual({ schema: "kei.tool-manifest/v3", tools: [] });
-  });
-
-  it("should exclude ungoverned tools", () => {
-    const registry = new ToolRegistry();
-    registry.register(new UngovernedEchoTool());
-    const manifest = registry.exportKeiToolManifest();
-    expect(manifest).toEqual({ schema: "kei.tool-manifest/v3", tools: [] });
-  });
-
-  it("lints the shared v3 fixture", () => {
-    const raw = readFileSync(
-      join(__dirname, "..", "..", "fixtures", "kei", "tool-manifest.v3.json"),
-      "utf8",
+    registry.register(
+      new ExampleTool("github.get_issue", "Fetch an issue from a GitHub repository"),
+      connector({
+        route: {
+          connector_binding: {
+            agent_id: "11111111-1111-4111-8111-111111111111",
+            connector_id: "22222222-2222-4222-8222-222222222222",
+          },
+        },
+      }),
     );
-    expect(lintKeiToolManifest(raw)).toEqual([]);
+    registry.register(new ExampleTool("codex.shell", "Run a local harness action"), harness());
+    expect(registry.exportKeiToolManifest()).toEqual(V4());
   });
 
-  it("rejects unsupported manifest schemas", () => {
-    expect(lintKeiToolManifest('{"schema":"unsupported","tools":[]}')).toEqual([
-      "schema must be kei.tool-manifest/v3",
+  it("exports an empty registry", () => {
+    expect(new ToolRegistry().exportKeiToolManifest()).toEqual({
+      schema: "kei.tool-manifest/v4",
+      sync_mode: "replace",
+      tools: [],
+    });
+  });
+
+  it("excludes tools without a registration", () => {
+    const registry = new ToolRegistry();
+    registry.register(new ExampleTool("local_echo"));
+    expect(registry.exportKeiToolManifest().tools).toEqual([]);
+  });
+
+  it("exports the connector route of a tool that also has a local execute", () => {
+    const registry = new ToolRegistry();
+    registry.register(new ExampleTool("local_echo"), harness());
+    registry.register(new ExampleTool("github.get_issue"), connector());
+    expect(typeof registry.get("github.get_issue")?.execute).toBe("function");
+    const [issue, echo] = registry.exportKeiToolManifest().tools;
+    expect(issue.route).toEqual({
+      connector_binding: { agent_id: "agent-1", connector_id: "binding-1" },
+    });
+    expect(issue.plan).toEqual(issuePlan());
+    expect(echo).not.toHaveProperty("required_capabilities");
+    expect(echo).not.toHaveProperty("resource_types");
+    expect(echo).not.toHaveProperty("plan");
+  });
+
+  it("sorts capabilities and resource types so the export passes the linter", () => {
+    const plan = issuePlan();
+    plan.operations.push({
+      id: "list",
+      capability: "issue.create",
+      provider_resource_template: "issues",
+      provider_input: {},
+    });
+    const manifest = exportOne(
+      "github.issue",
+      connector({
+        required_capabilities: ["issue.read", "issue.create"],
+        resource_types: [
+          { type: "issue", parent_type: "repository" },
+          { type: "Repository" },
+          { type: "issue" },
+        ],
+        plan,
+      }),
+    );
+    expect(manifest.tools[0].required_capabilities).toEqual(["issue.create", "issue.read"]);
+    expect(manifest.tools[0].resource_types).toEqual([
+      { type: "Repository" },
+      { type: "issue" },
+      { type: "issue", parent_type: "repository" },
+    ]);
+    expect(lintKeiToolManifest(JSON.stringify(manifest))).toEqual([]);
+  });
+
+  it("rejects the removed v3 export version instead of silently returning v4", () => {
+    const registry = new ToolRegistry();
+    expect(() => registry.exportKeiToolManifest(3 as 4)).toThrow("only manifest v4 is supported");
+  });
+
+  it.each([
+    ["connector_id only", { connector_id: "binding-1" }],
+    ["agent_id only", { agent_id: "agent-1" }],
+    ["non-string agent_id", { agent_id: 7, connector_id: "binding-1" }],
+  ])("rejects a connector binding with %s", (_name, binding) => {
+    expect(() =>
+      exportOne("github.get_issue", connector({ route: { connector_binding: binding } })),
+    ).toThrow(
+      'tool "github.get_issue": connector route requires binding and non-empty capabilities',
+    );
+  });
+
+  it.each([
+    ["service", "service"],
+    ["source", "source"],
+  ])("rejects an empty %s", (_name, field) => {
+    expect(() => exportOne("local_echo", harness({ [field]: "" }))).toThrow(
+      'tool "local_echo": registration requires non-empty service and source',
+    );
+  });
+
+  it.each([
+    ["no executor", { route: { harness_executor: { registration: "codex.shell" } } }],
+    ["required_capabilities", { required_capabilities: [] }],
+    ["resource_types", { resource_types: [] }],
+  ])("rejects a harness registration with %s", (_name, overrides) => {
+    expect(() => exportOne("codex.shell", harness(overrides))).toThrow(
+      'tool "codex.shell": harness route requires identity and omits connector-only fields',
+    );
+  });
+
+  it("rejects a connector tool without a plan", () => {
+    expect(() => exportOne("github.get_issue", connector({ plan: undefined }))).toThrow(
+      /tool "github.get_issue": plan is required.*\/plan/,
+    );
+  });
+
+  it("rejects a plan on a harness tool", () => {
+    expect(() => exportOne("codex.shell", harness({ plan: issuePlan() }))).toThrow(
+      /tool "codex.shell": .*harness_executor.*\/plan/,
+    );
+  });
+
+  it.each([
+    ["connector", connector({ operations: ["github.issues.get"] })],
+    ["harness", harness({ operations: [] })],
+  ])("refuses the pre-v4 operations list on a %s tool", (_name, registration) => {
+    expect(() => exportOne("github.get_issue", registration)).toThrow(
+      'tool "github.get_issue": operations is not a v4 field: declare them in the connector plan',
+    );
+  });
+});
+
+describe("tool manifest linter", () => {
+  const lint = (document: unknown) => lintKeiToolManifest(JSON.stringify(document));
+
+  it.each(["kei/tool-manifest.v4.json", "kei/tool-manifest.v3.json"])("accepts %s", (path) => {
+    expect(lintKeiToolManifest(read(path))).toEqual([]);
+  });
+
+  it("accepts what the registry exports", () => {
+    expect(lint(exportOne("github.get_issue", connector()))).toEqual([]);
+  });
+
+  it("reports a connector tool without a plan", () => {
+    const manifest = V4();
+    delete manifest.tools[1].plan;
+    expect(lint(manifest)).toEqual([expect.stringMatching(/^tools\[1\] plan is required/)]);
+  });
+
+  it.each([
+    ["plan", {}],
+    ["required_capabilities", ["issue.read"]],
+    ["resource_types", [{ type: "issue" }]],
+  ])("reports %s on a harness tool", (field, value) => {
+    const manifest = V4();
+    manifest.tools[0][field] = value;
+    const errors = lint(manifest);
+    expect(errors).toHaveLength(1);
+    expect(errors[0]).toMatch(/^tools\[0\] /);
+    expect(errors[0]).toContain(`/${field}`);
+  });
+
+  it("reports undeclared capabilities, resource types and approval fields", () => {
+    const manifest = V4();
+    Object.assign(manifest.tools[1], {
+      required_capabilities: ["admin.raw_sql"],
+      resource_types: [{ type: "repo:org/*" }],
+      allow: true,
+    });
+    const errors = lint(manifest).join("\n");
+    expect(errors).toContain('capability "admin.raw_sql" is not declared');
+    expect(errors).toContain("invalid resource type");
+    expect(errors).toContain("contains allow");
+  });
+
+  it("reports a duplicate name once and a bad sync_mode", () => {
+    const manifest = V4();
+    manifest.tools = [manifest.tools[0], manifest.tools[0]];
+    expect(lint(manifest)).toEqual(["duplicate tool name: codex.shell"]);
+    expect(lint({ ...V4(), sync_mode: "bogus" })).toEqual([
+      "sync_mode must be replace or merge at /sync_mode",
     ]);
   });
 
-  it("prefers a connector route when the registered tool also has local execute", () => {
-    const registry = new ToolRegistry();
-    registry.register(new UngovernedEchoTool(), {
-      service: "local", source: "harness", operation_class: "write",
-      route: { harness_executor: { executor: "pi", registration: "local_echo" } },
-    });
-    registry.register(new GovernedGetIssueTool(), {
-      service: "github", source: "github", operation_class: "read",
-      route: { connector_binding: { agent_id: "agent-1", connector_id: "binding-1" } },
-      required_capabilities: ["issue.read"],
-      resource_types: [{ type: "issue", parent_type: "repository" }],
-    });
-    expect(typeof registry.get("github.get_issue")?.execute).toBe("function");
-    const connectorEntry = registry.exportKeiToolManifest(3).tools[0];
-    expect(connectorEntry.route).toEqual({ connector_binding: { agent_id: "agent-1", connector_id: "binding-1" } });
-    expect("harness_executor" in connectorEntry.route).toBe(false);
-    expect(registry.exportKeiToolManifest(3)).toEqual({
-      schema: "kei.tool-manifest/v3",
-      tools: [
-        { name: "github.get_issue", service: "github", source: "github", operation_class: "read",
-          route: { connector_binding: { agent_id: "agent-1", connector_id: "binding-1" } }, required_capabilities: ["issue.read"],
-          resource_types: [{ type: "issue", parent_type: "repository" }], description: "Fetch an issue from a GitHub repository", enabled: true },
-        { name: "local_echo", service: "local", source: "harness", operation_class: "write",
-          route: { harness_executor: { executor: "pi", registration: "local_echo" } }, description: "Echo input back", enabled: true },
-      ],
-    });
+  it("rejects every invalid shared v4 fixture", () => {
+    const { invalid } = JSON.parse(read("toolspec/manifest-v4/index.json"));
+    for (const { input } of invalid)
+      expect([input, lintKeiToolManifest(read(`toolspec/manifest-v4/${input}`)).length]).not.toEqual(
+        [input, 0],
+      );
   });
 
-  it("rejects incomplete v3 registration metadata", () => {
-    const registry = new ToolRegistry();
-    registry.register(new UngovernedEchoTool(), { service: "", source: "harness", operation_class: "write",
-      route: { harness_executor: { executor: "pi", registration: "local_echo" } } });
-    expect(() => registry.exportKeiToolManifest(3)).toThrow("non-empty service and source");
-  });
-
-  it("rejects connector routes without explicit agent identity", () => {
-    const registry = new ToolRegistry();
-    registry.register(new GovernedGetIssueTool(), { service: "github", source: "github", operation_class: "read",
-      route: { connector_binding: { connector_id: "binding-1" } } as any, required_capabilities: ["issue.read"] });
-    expect(() => registry.exportKeiToolManifest(3)).toThrow("connector route requires binding");
-  });
-
-  it("manifest exports operations", () => {
-    const registry = new ToolRegistry();
-    registry.register(new GovernedGetIssueTool(), { service: "github", source: "github", operation_class: "read",
-      route: { connector_binding: { agent_id: "agent-1", connector_id: "binding-1" } }, required_capabilities: ["issue.read"],
-      operations: ["github.issues.get", "github.issues.list"] });
-    registry.register(new GovernedSlackTool(), { service: "codex", source: "codex", operation_class: "write",
-      route: { harness_executor: { executor: "codex", registration: "codex.shell" } } });
-    const manifest = registry.exportKeiToolManifest(3);
-    const getIssue = manifest.tools.find((tool) => tool.name === "github.get_issue")!;
-    expect(getIssue.operations).toEqual(["github.issues.get", "github.issues.list"]);
-    const shell = manifest.tools.find((tool) => tool.name === "slack.post_message")!;
-    expect("operations" in shell).toBe(false);
-  });
-
-  it("rejects invalid operations entries", () => {
-    for (const bad of ["GitHub.Issues", "issues.get", "github.issues."]) {
-      const registry = new ToolRegistry();
-      registry.register(new GovernedGetIssueTool(), { service: "github", source: "github", operation_class: "read",
-        route: { connector_binding: { agent_id: "agent-1", connector_id: "binding-1" } }, required_capabilities: ["issue.read"],
-        operations: [bad] });
-      expect(() => registry.exportKeiToolManifest(3)).toThrow(/operations/);
-    }
-  });
-
+  it.each(['{"schema":"unsupported","tools":[]}', "null", "[]"])(
+    "rejects the unsupported document %s",
+    (raw) => {
+      expect(lintKeiToolManifest(raw)).toEqual([
+        "schema must be kei.tool-manifest/v4 or the deprecated kei.tool-manifest/v3",
+      ]);
+    },
+  );
 });

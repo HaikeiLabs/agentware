@@ -569,7 +569,7 @@ impl Client {
         check_status(status, &v)?;
         Ok(v)
     }
-    /// Register a v3 tool manifest with kei-proxy. The request carries metadata only.
+    /// Register a v4 tool manifest with kei-proxy. The request carries metadata only.
     pub fn send_tools(&self, manifest: &[u8]) -> Result<(), SocketError> {
         let value: Value =
             serde_json::from_slice(manifest).map_err(|_| err(ErrorKind::InvalidArgument))?;

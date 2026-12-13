@@ -4,6 +4,9 @@
 Send `kei.tool-manifest/v4`. The
 [format page](tool-manifest-versions.md) has every field and two examples.
 
+If an Agentware SDK writes your manifest, upgrade the SDK. The current code
+writes v4 by default. You still need steps 4 and 5.
+
 1. Set `schema` to `kei.tool-manifest/v4`.
 2. From v2 only: give every tool a `service` and a `route`, and set
    `operation_class` to `read` or `write`.

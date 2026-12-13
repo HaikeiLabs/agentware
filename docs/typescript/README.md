@@ -186,9 +186,13 @@ When present, the proxy's `reason_code` and `hint` are available unchanged on
 wording.
 
 Register the harness's tools before serving with `syncToolManifest`: it `PUT`s
-the tool manifest v3 to `$KEI_RUNTIME_CONTROL_PLANE_URL/api/v1/runtime/tools`
-with `KEI_RUNTIME_TOKEN`, replacing the installation's tools, so it refuses to
-send an empty manifest. It honours `KEI_PROXY_EGRESS_PROXY` and
+the `kei.tool-manifest/v4` document to
+`$KEI_RUNTIME_CONTROL_PLANE_URL/api/v1/runtime/tools` with `KEI_RUNTIME_TOKEN`.
+By default this replaces the installation's tools, so it refuses to send an
+empty manifest. To keep the tools you do not list, set `sync_mode` to `merge`
+in the document. `syncToolSpecs` builds the document from `ToolSpec` values and
+takes `{ syncMode: "merge" }`. See
+[Tool manifest format (v4)](../tool-manifest-versions.md). It honours `KEI_PROXY_EGRESS_PROXY` and
 `KEI_PROXY_NO_PROXY`, and otherwise `HTTPS_PROXY` / `NO_PROXY`.
 
 ```typescript

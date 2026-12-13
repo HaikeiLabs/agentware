@@ -4,7 +4,7 @@ import {
   loadManifestV3,
   ManifestV3Error,
   parseManifestV3,
-  serializeToolSpecs,
+  serializeManifestV3,
   type ToolSpec,
 } from "../src/toolspec/index.js";
 
@@ -56,7 +56,7 @@ describe("kei.tool-manifest/v3 shared fixtures", () => {
       const input = readFileSync(resolve(root, testCase.input), "utf8");
       const specs = parseManifestV3(input);
       expect(normalize(specs)).toEqual(readJson(testCase.expected));
-      expect(serializeToolSpecs(specs)).toEqual(readJson(testCase.canonical));
+      expect(serializeManifestV3(specs)).toEqual(readJson(testCase.canonical));
       expect(loadManifestV3(resolve(root, testCase.input))).toEqual(specs);
       record("toolspec/manifest-v3/index.json", "valid", testCase.name);
     },

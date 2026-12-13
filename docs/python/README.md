@@ -301,7 +301,7 @@ In v4 every `connector_binding` tool needs a `plan`, and a `harness_executor`
 tool must not carry `plan`, `required_capabilities` or `resource_types`. Set
 the plan with `ToolSpec(plan=...)` or the `plan` key of a registry registration. A
 tool that breaks these rules raises `ValueError` before anything is sent. See
-[Tool manifest v2, v3 and v4](../tool-manifest-versions.md) for a full plan.
+[Tool manifest format (v4)](../tool-manifest-versions.md) for a full plan.
 
 For the fail-closed design principles — the decision table,
 `KEI_PROXY_DISABLED` as fail-closed (never an allow switch), protected tool calls vs

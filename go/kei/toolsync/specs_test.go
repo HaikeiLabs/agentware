@@ -20,12 +20,6 @@ var specsFixture = []toolspec.ToolSpec{
 		OperationClass: "write",
 		Route:          &toolspec.Route{HarnessExecutor: &toolspec.HarnessExecutor{Executor: "codex", Registration: "local.echo"}},
 	},
-	{
-		Name: "github.get_issue", Description: "Fetch an issue", Service: "github", Source: "github",
-		OperationClass:       "read",
-		Route:                &toolspec.Route{ConnectorBinding: &toolspec.ConnectorBinding{AgentID: "a", ConnectorID: "c"}},
-		RequiredCapabilities: []string{"issue.read"},
-	},
 }
 
 // TestSpecEntryPointsSendWhatSyncSends proves the typed-specs and manifest-path
@@ -38,6 +32,7 @@ func TestSpecEntryPointsSendWhatSyncSends(t *testing.T) {
 		mu.Lock()
 		bodies = append(bodies, body)
 		mu.Unlock()
+		acknowledgeV4(w)
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write([]byte(`{"tools":2}`))
 	}))
@@ -45,7 +40,9 @@ func TestSpecEntryPointsSendWhatSyncSends(t *testing.T) {
 	cfg := Config{ControlPlaneURL: srv.URL, Token: testToken, Attempts: 1, Env: map[string]string{}, Sleep: noSleep, Logger: slog.New(slog.NewTextHandler(io.Discard, nil))}
 	ctx := context.Background()
 
-	marshalled, err := toolspec.MarshalManifestV3(specsFixture)
+	connector, _ := connectorTool(t)
+	specs := append([]toolspec.ToolSpec{connector}, specsFixture...)
+	marshalled, err := toolspec.MarshalManifestV4(specs, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -54,7 +51,7 @@ func TestSpecEntryPointsSendWhatSyncSends(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Sync: %v", err)
 	}
-	bySpecs, err := SyncSpecs(ctx, specsFixture, cfg, true)
+	bySpecs, err := SyncSpecs(ctx, specs, cfg, true)
 	if err != nil {
 		t.Fatalf("SyncSpecs: %v", err)
 	}

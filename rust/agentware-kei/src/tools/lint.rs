@@ -3,6 +3,8 @@
 use serde_json::Value;
 use std::collections::HashSet;
 
+use crate::toolspec::{MANIFEST_SCHEMA_V4, decode_tool_v4, document_tools_v4};
+
 /// Retired approval keys (Go `retiredKeys`).
 const RETIRED_KEYS: [&str; 5] = [
     "allow",
@@ -22,8 +24,10 @@ fn is_resource_identifier(text: &str) -> bool {
     chars.all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '.' || c == '-')
 }
 
-/// Returns the v3 manifest rule diagnostics in stable (sorted) order (Go
-/// `LintKeiToolManifest`). `capability_file` mirrors the Go variadic: `None`
+/// Returns the v4 manifest rule diagnostics in stable (sorted) order. Every
+/// rule of `toolspec::parse_manifest_v4` applies, so a manifest that lints
+/// clean also loads; the linter adds the capability table, sort order and
+/// retired-field rules. `capability_file` mirrors the Go variadic: `None`
 /// resolves the default `fixtures/kei/connector-capabilities.v0.5.0.json`
 /// table relative to the repository root.
 pub fn lint_kei_tool_manifest(raw: &[u8], capability_file: Option<&str>) -> Vec<String> {
@@ -31,9 +35,13 @@ pub fn lint_kei_tool_manifest(raw: &[u8], capability_file: Option<&str>) -> Vec<
         Ok(value) => value,
         Err(error) => return vec![format!("invalid JSON: {error}")],
     };
-    if manifest.get("schema").and_then(Value::as_str) != Some("kei.tool-manifest/v3") {
-        return vec!["schema must be kei.tool-manifest/v3".into()];
+    if manifest.get("schema").and_then(Value::as_str) != Some(MANIFEST_SCHEMA_V4) {
+        return vec![format!("schema must be {MANIFEST_SCHEMA_V4}")];
     }
+    let tools = match document_tools_v4(&manifest) {
+        Ok(tools) => tools,
+        Err(error) => return vec![error.to_string()],
+    };
 
     let capability_path = match capability_file {
         Some(path) => std::path::PathBuf::from(path),
@@ -66,12 +74,6 @@ pub fn lint_kei_tool_manifest(raw: &[u8], capability_file: Option<&str>) -> Vec<
     let mut seen: HashSet<String> = HashSet::new();
     let mut names: Vec<String> = Vec::new();
 
-    let tools = manifest
-        .get("tools")
-        .and_then(Value::as_array)
-        .cloned()
-        .unwrap_or_default();
-
     for (index, tool) in tools.iter().enumerate() {
         let prefix = format!("tools[{index}]");
         let name = tool.get("name").and_then(Value::as_str).unwrap_or("");
@@ -80,6 +82,11 @@ pub fn lint_kei_tool_manifest(raw: &[u8], capability_file: Option<&str>) -> Vec<
             errors.push(format!("duplicate tool name: {name}"));
         }
         seen.insert(name.to_owned());
+
+        // The loader's own rules, including the connector plan.
+        if let Err(error) = decode_tool_v4(tool, index) {
+            errors.push(format!("{prefix} {error}"));
+        }
 
         let source = tool.get("source").and_then(Value::as_str).unwrap_or("");
         if source.is_empty() {
@@ -96,13 +103,12 @@ pub fn lint_kei_tool_manifest(raw: &[u8], capability_file: Option<&str>) -> Vec<
                 "{prefix} route must contain exactly one route kind"
             ));
         }
-        if has_connector && string_is_empty_or_missing_blank(connector, "agent_id", "connector_id")
-        {
+        if has_connector && lacks_identity(connector, "agent_id", "connector_id") {
             errors.push(format!(
                 "{prefix} connector_binding requires agent_id and connector_id"
             ));
         }
-        if has_harness && string_is_empty_or_missing_blank(harness, "executor", "registration") {
+        if has_harness && lacks_identity(harness, "executor", "registration") {
             errors.push(format!(
                 "{prefix} harness_executor requires executor and registration"
             ));
@@ -194,16 +200,14 @@ fn io_error(path: &std::path::Path, error: &std::io::Error) -> String {
     format!("open {}: {}", path.display(), error)
 }
 
-/// Go compares `connector["agent_id"] == ""`: only an empty STRING triggers
-/// the error; a missing key or a non-string value does not.
-fn string_is_empty_or_missing_blank(value: Option<&Value>, first: &str, second: &str) -> bool {
-    let is_empty_string =
-        |field: Option<&Value>| matches!(field, Some(Value::String(text)) if text.is_empty());
-    let object = match value.and_then(Value::as_object) {
-        Some(object) => object,
-        None => return false,
-    };
-    is_empty_string(object.get(first)) || is_empty_string(object.get(second))
+/// Whether a route branch lacks either of its two identity strings.
+fn lacks_identity(branch: Option<&Value>, first: &str, second: &str) -> bool {
+    [first, second].iter().any(|key| {
+        branch
+            .and_then(|branch| branch.get(key))
+            .and_then(Value::as_str)
+            .is_none_or(str::is_empty)
+    })
 }
 
 /// Whether the capability table declares `capability` for `source`.
@@ -259,38 +263,119 @@ mod tests {
     use super::*;
     use serde_json::json;
 
-    fn fixture_path(name: &str) -> String {
+    fn fixture(relative: &str) -> std::path::PathBuf {
         std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
             .parent()
             .and_then(std::path::Path::parent)
             .expect("crate lives two levels below the repository root")
-            .join("fixtures/kei")
-            .join(name)
-            .to_string_lossy()
-            .to_string()
+            .join("fixtures")
+            .join(relative)
     }
 
-    #[test]
-    fn shared_fixture_lints_clean() {
-        let raw = std::fs::read(
-            std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-                .parent()
-                .and_then(std::path::Path::parent)
-                .expect("repo root")
-                .join("fixtures/kei/tool-manifest.v3.json"),
+    fn read_fixture(relative: &str) -> Value {
+        serde_json::from_slice(&std::fs::read(fixture(relative)).expect("fixture")).expect("JSON")
+    }
+
+    fn lint(manifest: &Value) -> Vec<String> {
+        let capabilities = fixture("kei/connector-capabilities.v0.5.0.json");
+        lint_kei_tool_manifest(
+            &serde_json::to_vec(manifest).unwrap(),
+            Some(&capabilities.to_string_lossy()),
         )
-        .expect("fixture");
-        let errors = lint_kei_tool_manifest(
-            &raw,
-            Some(&fixture_path("connector-capabilities.v0.5.0.json")),
+    }
+
+    /// The shared v4 fixture: a harness tool, then a connector tool.
+    fn manifest() -> Value {
+        read_fixture("kei/tool-manifest.v4.json")
+    }
+
+    fn assert_reports(errors: &[String], prefix: &str, text: &str) {
+        assert!(
+            errors
+                .iter()
+                .any(|error| error.starts_with(prefix) && error.contains(text)),
+            "no {prefix:?} error containing {text:?} in {errors:?}"
         );
-        assert!(errors.is_empty(), "unexpected lint errors: {errors:?}");
     }
 
     #[test]
-    fn rejects_unsupported_schema() {
-        let errors = lint_kei_tool_manifest(br#"{"schema":"unsupported","tools":[]}"#, None);
-        assert_eq!(errors, vec!["schema must be kei.tool-manifest/v3"]);
+    fn shared_v4_fixture_lints_clean() {
+        assert_eq!(lint(&manifest()), Vec::<String>::new());
+        assert_eq!(
+            lint(&read_fixture(
+                "toolspec/manifest-v4/valid/connector-plan.json"
+            )),
+            Vec::<String>::new()
+        );
+    }
+
+    /// The SDK's own export must pass the SDK's own linter, whatever order
+    /// the capabilities and resource types were registered in.
+    #[test]
+    fn registry_export_lints_clean() {
+        let connector = manifest()["tools"][1].clone();
+        let mut plan = connector["plan"].clone();
+        let mut check = plan["operations"][0].clone();
+        check["id"] = json!("get-check");
+        check["capability"] = json!("check.read");
+        check["resource"]["type"] = json!("check");
+        plan["operations"].as_array_mut().unwrap().push(check);
+
+        struct Issue;
+        impl crate::tools::Tool for Issue {
+            fn name(&self) -> &str {
+                "github.get_issue"
+            }
+            fn description(&self) -> &str {
+                "Fetch an issue"
+            }
+            fn execute(
+                &self,
+                _args: &serde_json::Map<String, Value>,
+            ) -> Result<crate::tools::ToolResult, String> {
+                Ok(Default::default())
+            }
+        }
+        let resource = |name: &str| crate::tools::KeiResourceType {
+            r#type: name.into(),
+            parent_type: "repository".into(),
+        };
+        let mut registry = crate::tools::ToolRegistry::new();
+        registry.register(
+            std::sync::Arc::new(Issue),
+            Some(crate::tools::KeiToolRegistration {
+                service: "github".into(),
+                source: "github".into(),
+                operation_class: "read".into(),
+                route: crate::tools::ToolRoute {
+                    connector_binding: Some(crate::tools::ConnectorBindingRoute {
+                        agent_id: "agent".into(),
+                        connector_id: "connector".into(),
+                    }),
+                    harness_executor: None,
+                },
+                required_capabilities: Some(vec!["issue.read".into(), "check.read".into()]),
+                resource_types: Some(vec![resource("issue"), resource("check")]),
+                plan: Some(plan),
+            }),
+        );
+        let raw = registry.export_kei_tool_manifest().expect("export");
+        let document: Value = serde_json::from_slice(&raw).unwrap();
+        assert_eq!(
+            document["tools"][0]["required_capabilities"],
+            json!(["check.read", "issue.read"])
+        );
+        assert_eq!(lint(&document), Vec::<String>::new());
+    }
+
+    #[test]
+    fn rejects_unsupported_schemas() {
+        for schema in ["unsupported", "kei.tool-manifest/v3"] {
+            assert_eq!(
+                lint(&json!({"schema": schema, "tools": []})),
+                vec!["schema must be kei.tool-manifest/v4"]
+            );
+        }
     }
 
     #[test]
@@ -300,126 +385,107 @@ mod tests {
         assert!(errors[0].starts_with("invalid JSON: "));
     }
 
+    /// What the v4 parser rejects at the top level, the linter reports.
+    #[test]
+    fn reports_document_level_violations() {
+        for (key, value, text) in [
+            ("sync_mode", json!("upsert"), "invalid_sync_mode"),
+            ("sync_mode", Value::Null, "invalid_sync_mode"),
+            ("extra", json!(1), "unknown_field"),
+            ("tools", json!("none"), "invalid_type"),
+        ] {
+            let mut document = manifest();
+            document[key] = value;
+            assert_reports(&lint(&document), "", text);
+        }
+        let mut document = manifest();
+        document.as_object_mut().unwrap().remove("tools");
+        assert_reports(&lint(&document), "", "missing_field");
+    }
+
+    #[test]
+    fn reports_a_connector_tool_without_a_plan() {
+        let mut document = manifest();
+        document["tools"][1].as_object_mut().unwrap().remove("plan");
+        let errors = lint(&document);
+        assert_eq!(errors.len(), 1, "{errors:?}");
+        assert_reports(&errors, "tools[1]", "plan");
+    }
+
+    #[test]
+    fn reports_harness_tools_with_connector_only_fields() {
+        let connector = manifest()["tools"][1].clone();
+        for field in ["plan", "required_capabilities", "resource_types"] {
+            let mut document = manifest();
+            document["tools"][0][field] = connector[field].clone();
+            let errors = lint(&document);
+            assert_eq!(errors.len(), 1, "{errors:?}");
+            assert_reports(&errors, "tools[0]", field);
+        }
+    }
+
+    /// The linter runs the loader's rules, so nothing it passes fails to load.
+    #[test]
+    fn reports_every_shared_invalid_fixture() {
+        let index = read_fixture("toolspec/manifest-v4/index.json");
+        for case in index["invalid"].as_array().unwrap() {
+            let input = case["input"].as_str().unwrap();
+            let raw = std::fs::read(fixture("toolspec/manifest-v4").join(input)).unwrap();
+            assert!(
+                !lint_kei_tool_manifest(&raw, None).is_empty(),
+                "{input} lints clean"
+            );
+        }
+    }
+
     #[test]
     fn rejects_retired_approval_and_invalid_capability() {
-        let manifest = json!({
-            "schema": "kei.tool-manifest/v3",
-            "tools": [{
-                "name": "bad",
-                "source": "github",
-                "required_capabilities": ["admin.raw_sql"],
-                "resource_types": [{"type": "repo:org/*"}],
-                "operation_class": "read",
-                "allow": true,
-                "route": {"connector_binding": {"agent_id": "agent", "connector_id": "binding"}},
-            }],
-        });
-        let raw = serde_json::to_vec(&manifest).unwrap();
-        let errors = lint_kei_tool_manifest(
-            &raw,
-            Some(&fixture_path("connector-capabilities.v0.5.0.json")),
-        );
-        assert!(
-            errors.len() >= 3,
-            "expected capability, resource, and allow errors; got {errors:?}"
-        );
-        assert!(
-            errors
-                .iter()
-                .any(|error| error.contains("is not declared for source"))
-        );
-        assert!(
-            errors
-                .iter()
-                .any(|error| error.contains("invalid resource type"))
-        );
-        assert!(
-            errors
-                .iter()
-                .any(|error| error.contains("contains allow or a retired approval field"))
+        let mut document = manifest();
+        let tool = &mut document["tools"][1];
+        tool["required_capabilities"] = json!(["admin.raw_sql"]);
+        tool["resource_types"] = json!([{"type": "repo:org/*"}]);
+        tool["allow"] = json!(true);
+        let errors = lint(&document);
+        assert_reports(&errors, "tools[1]", "is not declared for source");
+        assert_reports(&errors, "tools[1]", "invalid resource type");
+        assert_reports(
+            &errors,
+            "tools[1]",
+            "contains allow or a retired approval field",
         );
     }
 
     #[test]
-    fn empty_string_route_fields_do_not_trigger_go_missing_key_quirk() {
-        // Go: only an empty STRING triggers the connector/harness field
-        // errors; a missing key does not.
-        let manifest = json!({
-            "schema": "kei.tool-manifest/v3",
-            "tools": [{
-                "name": "t",
-                "source": "github",
-                "operation_class": "read",
-                "route": {"connector_binding": {}},
-                "required_capabilities": ["issue.read"],
-            }],
-        });
-        let raw = serde_json::to_vec(&manifest).unwrap();
-        let errors = lint_kei_tool_manifest(
-            &raw,
-            Some(&fixture_path("connector-capabilities.v0.5.0.json")),
-        );
-        // No "connector_binding requires agent_id" error for missing keys.
-        assert!(
-            !errors
-                .iter()
-                .any(|error| error.contains("connector_binding requires")),
-            "{errors:?}"
-        );
+    fn missing_or_empty_route_identity_is_reported() {
+        for binding in [json!({}), json!({"agent_id": "", "connector_id": "c"})] {
+            let mut document = manifest();
+            document["tools"][1]["route"] = json!({"connector_binding": binding});
+            assert_reports(
+                &lint(&document),
+                "tools[1]",
+                "connector_binding requires agent_id and connector_id",
+            );
+        }
     }
 
     #[test]
     fn unsorted_tools_and_capabilities_are_reported() {
-        let manifest = json!({
-            "schema": "kei.tool-manifest/v3",
-            "tools": [
-                {"name": "b", "source": "github", "operation_class": "read",
-                 "route": {"connector_binding": {"agent_id": "a", "connector_id": "c"}},
-                 "required_capabilities": ["issue.write", "issue.read"]},
-                {"name": "a", "source": "github", "operation_class": "read",
-                 "route": {"connector_binding": {"agent_id": "a", "connector_id": "c"}},
-                 "required_capabilities": ["issue.read"]},
-            ],
-        });
-        let raw = serde_json::to_vec(&manifest).unwrap();
-        let errors = lint_kei_tool_manifest(
-            &raw,
-            Some(&fixture_path("connector-capabilities.v0.5.0.json")),
-        );
-        assert!(
-            errors
-                .iter()
-                .any(|error| error == "tools are not sorted by name")
-        );
-        assert!(
-            errors
-                .iter()
-                .any(|error| error.contains("required_capabilities are not sorted"))
-        );
+        let mut document = manifest();
+        document["tools"].as_array_mut().unwrap().reverse();
+        document["tools"][0]["required_capabilities"] = json!(["issue.write", "issue.read"]);
+        let errors = lint(&document);
+        assert_reports(&errors, "tools are not sorted by name", "");
+        assert_reports(&errors, "tools[0]", "required_capabilities are not sorted");
     }
 
     #[test]
-    fn retired_key_nested_in_args_is_caught() {
-        let manifest = json!({
-            "schema": "kei.tool-manifest/v3",
-            "tools": [{
-                "name": "t",
-                "source": "github",
-                "operation_class": "read",
-                "route": {"connector_binding": {"agent_id": "a", "connector_id": "c"}},
-                "required_capabilities": ["issue.read"],
-                "nested": {"requires_approval": false},
-            }],
-        });
-        let raw = serde_json::to_vec(&manifest).unwrap();
-        let errors = lint_kei_tool_manifest(
-            &raw,
-            Some(&fixture_path("connector-capabilities.v0.5.0.json")),
-        );
-        assert!(
-            errors
-                .iter()
-                .any(|error| error.contains("contains allow or a retired approval field"))
+    fn retired_key_nested_in_the_plan_is_caught() {
+        let mut document = manifest();
+        document["tools"][1]["plan"]["operations"][0]["provider_input"] =
+            json!({"requires_approval": false});
+        assert_eq!(
+            lint(&document),
+            vec!["tools[1] contains allow or a retired approval field"]
         );
     }
 }

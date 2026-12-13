@@ -13,7 +13,6 @@ export {
 } from "./tool.js";
 export {
   ToolRegistry,
-  KeiToolManifestV3,
   KeiToolRegistration,
   KeiToolRoute,
 } from "./registry.js";

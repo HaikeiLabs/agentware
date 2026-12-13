@@ -184,7 +184,7 @@ fn tiny_tool() -> ToolSpec {
         description: "Read a demo record".into(),
         parameters: None,
         service: "demo".into(),
-        source: "e2e-test".into(),
+        source: "e2e_test".into(),
         operation_class: "read".into(),
         route: Route::HarnessExecutor(HarnessExecutor {
             executor: "demo".into(),
@@ -193,6 +193,7 @@ fn tiny_tool() -> ToolSpec {
         required_capabilities: vec![],
         resource_types: vec![],
         enabled: Some(true),
+        plan: None,
     }
 }
 
@@ -280,7 +281,7 @@ fn governed_tool_flow_uses_fake_unix_daemon_and_fails_closed() {
         .iter()
         .find(|r| r.path == "/v1/tools:register")
         .unwrap();
-    assert_eq!(manifest.body["schema"], "kei.tool-manifest/v3");
+    assert_eq!(manifest.body["schema"], "kei.tool-manifest/v4");
     assert_eq!(manifest.body["tools"].as_array().unwrap().len(), 1);
     assert!(
         requests
@@ -331,5 +332,33 @@ fn governed_tool_flow_uses_fake_unix_daemon_and_fails_closed() {
     assert_eq!(down_exec.load(Ordering::SeqCst), 0);
     assert_eq!(down_audit.lock().unwrap().len(), 1);
     assert!(!format!("{:?}", down_audit.lock().unwrap()).contains("offline-down-secret"));
+    let _ = fs::remove_file(socket);
+}
+
+/// `register` sends replace; `register_with_mode` sends what the caller chose
+/// and refuses a bad mode before it reaches the socket.
+#[test]
+fn register_sends_the_callers_sync_mode() {
+    let socket = temp_socket("mode");
+    let _ = fs::remove_file(&socket);
+    let (daemon, captured) = serve(socket.clone(), vec![], 2);
+    let runtime = client(socket.clone());
+    let tools = [tiny_tool()];
+
+    assert!(matches!(
+        toolsync::register_with_mode(&runtime, &tools, "upsert"),
+        Err(toolsync::RegisterError::InvalidManifest(_))
+    ));
+    toolsync::register(&runtime, &tools).unwrap();
+    toolsync::register_with_mode(&runtime, &tools, "merge").unwrap();
+    daemon.join().unwrap();
+
+    let modes: Vec<Value> = captured
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|request| request.body["sync_mode"].clone())
+        .collect();
+    assert_eq!(modes, [json!("replace"), json!("merge")]);
     let _ = fs::remove_file(socket);
 }

@@ -20,7 +20,7 @@ export function createDemoRegistry(onExecute: () => void = () => {}): ToolRegist
 
   registry.register(echoTool, {
     service: "demo",
-    source: "pi-sdk-runtime",
+    source: "pi_sdk_runtime",
     operation_class: "read",
     route: {
       harness_executor: {

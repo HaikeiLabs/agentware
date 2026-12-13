@@ -29,6 +29,21 @@ runtime installation.
 Neither mode touches tools that another installation or an administrator
 registered.
 
+### Choose merge in an SDK
+
+Every SDK uses `replace` unless you ask for `merge`:
+
+| SDK | Through the kei-proxy socket | Straight to Kei over HTTPS |
+| -- | -- | -- |
+| Python | `await client.register_tools(serialize_tool_specs(specs, sync_mode="merge"))` | `sync_tool_specs(specs, config, sync_mode="merge")` |
+| Go | `toolsync.SocketRegistrar` with `SyncMode: toolspec.SyncModeMerge` | `toolsync.SyncSpecs` with `Config.SyncMode` set to `toolspec.SyncModeMerge` |
+| Rust | `toolsync::register_with_mode(client, specs, SYNC_MODE_MERGE)` | `toolsync::sync_specs_with_mode(specs, config, expect_tools, SYNC_MODE_MERGE)` |
+| TypeScript | `registerToolSpecs(specs, client, { syncMode: "merge" })` | `syncToolSpecs(specs, config, { syncMode: "merge" })` |
+
+Python's `register_tool_specs` and the registry exporters always write
+`replace`. A manifest file or document you send yourself keeps its own
+`sync_mode`. Go refuses one that disagrees with a `Config.SyncMode` you set.
+
 ## Example: a tool your harness runs
 
 ```json
@@ -71,7 +86,7 @@ Top level:
 | Field | Rule |
 | -- | -- |
 | `schema` | Required. `kei.tool-manifest/v4` |
-| `tools` | Required. Through the API, an empty list with `replace` removes all of this installation's tools. The kei-proxy socket refuses an empty list, and the Python SDK never sends one |
+| `tools` | Required. Through the API, an empty list with `replace` removes all of this installation's tools. The kei-proxy socket refuses an empty list, and the SDKs' sync functions never send one |
 | `sync_mode` | Optional. `replace` (default) or `merge` |
 
 Each tool:
@@ -80,10 +95,10 @@ Each tool:
 | -- | -- |
 | `name` | Required and unique. 128 characters at most, matching `^[a-z0-9_]+(\.[a-z0-9_]+)*$` |
 | `service` | Required. 64 characters at most, no spaces |
-| `source` | Required. Matches `^[a-z][a-z0-9_]{0,63}$` |
+| `source` | Required. Matches `^[a-z][a-z0-9_]{0,63}$`: a lowercase letter first, then lowercase letters, digits and `_`. No hyphens or dots |
 | `operation_class` | Required. `read` or `write` |
 | `route` | Required. Exactly one of the two routes below |
-| `description` | 1024 bytes at most. The Agentware SDKs require it; Kei accepts a tool without one |
+| `description` | 1024 bytes at most. The SDKs' v4 loaders reject a tool without a description. Kei accepts the tool |
 | `enabled` | Optional. Default `true` |
 | `required_capabilities` | `connector_binding` only, where it is required |
 | `resource_types` | `connector_binding` only. Required when an operation names a resource; otherwise leave it out |

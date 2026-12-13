@@ -1,4 +1,8 @@
 import type { AnyTool, KeiResourceType } from "./tool.js";
+import {
+  serializeToolSpecsV4,
+  type ToolManifestV4,
+} from "../toolspec/index.js";
 
 export type KeiToolRoute =
   | { connector_binding: { agent_id: string; connector_id: string } }
@@ -12,28 +16,8 @@ export interface KeiToolRegistration {
   route: KeiToolRoute;
   required_capabilities?: string[];
   resource_types?: KeiResourceType[];
-  /** Connector operation ids this tool covers (optional). */
-  operations?: string[];
-}
-
-// Operation ids in the optional operations array: at least three lowercase
-// segments separated by dots, e.g. github.issues.get.
-const operationsEntry = /^[a-z0-9_]+(\.[a-z0-9_]+){2,}$/;
-
-export interface KeiToolManifestV3 {
-  schema: "kei.tool-manifest/v3";
-  tools: Array<{
-    name: string;
-    service: string;
-    source: string;
-    operation_class: "read" | "write";
-    route: KeiToolRoute;
-    required_capabilities?: string[];
-    resource_types?: KeiResourceType[];
-    operations?: string[];
-    description: string;
-    enabled: boolean;
-  }>;
+  /** Bounded execution plan required for connector routes. */
+  plan?: Record<string, unknown>;
 }
 
 export class ToolRegistry {
@@ -60,7 +44,9 @@ export class ToolRegistry {
   }
 
   all(): AnyTool[] {
-    return Array.from(this.tools.values()).sort((a, b) => a.name.localeCompare(b.name));
+    return Array.from(this.tools.values()).sort((a, b) =>
+      a.name.localeCompare(b.name),
+    );
   }
 
   names(): string[] {
@@ -71,50 +57,77 @@ export class ToolRegistry {
     const schemas: Record<string, Record<string, unknown>> = {};
     for (const [name, tool] of this.tools) {
       if ("inputSchema" in tool) {
-        schemas[name] = (tool as unknown as { inputSchema(): Record<string, unknown> }).inputSchema();
+        schemas[name] = (
+          tool as unknown as { inputSchema(): Record<string, unknown> }
+        ).inputSchema();
       }
     }
     return schemas;
   }
 
-  exportKeiToolManifest(version: 3 = 3): KeiToolManifestV3 {
-    if (version !== 3) throw new Error("only manifest v3 is supported");
-    return this.exportV3();
-  }
-
-  private exportV3(): KeiToolManifestV3 {
-    const tools = [...this.registrations.keys()].sort().map((name) => {
+  /**
+   * Export registered tools as a v4 manifest with `sync_mode: "replace"`. A
+   * registration that is not a valid v4 entry, such as a connector tool without
+   * a `plan`, throws an error naming the tool.
+   */
+  exportKeiToolManifest(version: 4 = 4): ToolManifestV4 {
+    if (version !== 4) throw new Error("only manifest v4 is supported");
+    const specs = [...this.registrations.keys()].sort().map((name) => {
       const registration = this.registrations.get(name)!;
-      this.validateRegistration(registration);
-      const tool = this.tools.get(name)!;
-      const common = { name, service: registration.service, source: registration.source,
-        operation_class: registration.operation_class, route: registration.route, description: tool.description, enabled: true,
-        ...((registration.operations?.length ?? 0) > 0 ? { operations: [...registration.operations!].sort() } : {}) };
-      if ("connector_binding" in registration.route) return {
-        ...common,
-        required_capabilities: [...registration.required_capabilities!].sort(),
-        ...((registration.resource_types?.length ?? 0) > 0 ? { resource_types: [...registration.resource_types!].sort((a, b) => a.type.localeCompare(b.type) || (a.parent_type ?? "").localeCompare(b.parent_type ?? "")) } : {}),
+      validateRegistration(name, registration);
+      const { required_capabilities, resource_types } = registration;
+      return {
+        ...registration,
+        name,
+        description: this.tools.get(name)!.description,
+        parameters: {},
+        required_capabilities:
+          required_capabilities && [...required_capabilities].sort(),
+        resource_types:
+          resource_types && [...resource_types].sort(compareResourceTypes),
       };
-      return common;
     });
-    return { schema: "kei.tool-manifest/v3", tools };
-  }
-
-  private validateRegistration(value: KeiToolRegistration): void {
-    if (!value.service?.trim() || !value.source?.trim()) throw new Error("v3 registration requires non-empty service and source");
-    if (value.operation_class !== "read" && value.operation_class !== "write") throw new Error("invalid operation_class");
-    if ("connector_binding" in value.route) {
-      if (!value.route.connector_binding.agent_id?.trim() || !value.route.connector_binding.connector_id?.trim() || !value.required_capabilities?.length || value.required_capabilities.some((v) => !v.trim())) throw new Error("connector route requires binding and non-empty capabilities");
-      for (const op of value.operations ?? []) {
-        if (!operationsEntry.test(op)) throw new Error(`invalid operations entry: ${op}`);
-      }
-    } else if (!value.route.harness_executor.executor?.trim() || !value.route.harness_executor.registration?.trim() || value.required_capabilities !== undefined || value.resource_types !== undefined) {
-      throw new Error("harness route requires identity and omits connector-only fields");
-    }
+    return serializeToolSpecsV4(specs);
   }
 
   clear(): void {
     this.tools.clear();
     this.registrations.clear();
+  }
+}
+
+/** Code-unit order, which is the order the manifest linter checks. */
+function compareResourceTypes(a: KeiResourceType, b: KeiResourceType): number {
+  const left = [a.type, a.parent_type ?? ""];
+  const right = [b.type, b.parent_type ?? ""];
+  const i = left[0] === right[0] ? 1 : 0;
+  return left[i] < right[i] ? -1 : left[i] > right[i] ? 1 : 0;
+}
+
+function validateRegistration(name: string, value: KeiToolRegistration): void {
+  const hasText = (text: unknown) =>
+    typeof text === "string" && text.trim() !== "";
+  const fail = (message: string): never => {
+    throw new Error(`tool ${JSON.stringify(name)}: ${message}`);
+  };
+  if (!hasText(value.service) || !hasText(value.source))
+    fail("registration requires non-empty service and source");
+  if (!value.route) fail("route is required");
+  if ("connector_binding" in value.route) {
+    const binding = value.route.connector_binding;
+    if (
+      !hasText(binding?.agent_id) ||
+      !hasText(binding?.connector_id) ||
+      !value.required_capabilities?.length ||
+      !value.required_capabilities.every(hasText)
+    )
+      fail("connector route requires binding and non-empty capabilities");
+  } else if (
+    !hasText(value.route.harness_executor?.executor) ||
+    !hasText(value.route.harness_executor?.registration) ||
+    value.required_capabilities !== undefined ||
+    value.resource_types !== undefined
+  ) {
+    fail("harness route requires identity and omits connector-only fields");
   }
 }

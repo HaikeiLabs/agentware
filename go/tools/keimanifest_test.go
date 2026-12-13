@@ -1,238 +1,210 @@
 package tools
 
 import (
-	"bytes"
-	"context"
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"reflect"
+	"strings"
 	"testing"
+
+	"github.com/haikeilabs/agentware/go/toolspec"
 )
 
-// governedTool implements both Tool and GovernedTool for testing.
-type governedTool struct {
-	name        string
-	description string
-	scope       KeiScope
-}
+var sharedV4Manifest = filepath.Join("..", "..", "fixtures", "kei", "tool-manifest.v4.json")
 
-func (t *governedTool) Name() string        { return t.name }
-func (t *governedTool) Description() string { return t.description }
-func (t *governedTool) Execute(_ context.Context, _ map[string]any) (*Result, error) {
-	return &Result{Success: true}, nil
-}
-func (t *governedTool) KeiScope() KeiScope { return t.scope }
-
-// plainTool implements only Tool (not GovernedTool) for testing exclusion.
-type plainTool struct {
-	name        string
-	description string
-}
-
-func (t *plainTool) Name() string        { return t.name }
-func (t *plainTool) Description() string { return t.description }
-func (t *plainTool) Execute(_ context.Context, _ map[string]any) (*Result, error) {
-	return &Result{Success: true}, nil
-}
-
-func TestExportKeiToolManifest_FixtureMatch(t *testing.T) {
-	registry := NewToolRegistry()
-	registry.Register(&plainTool{name: "github.get_issue", description: "Fetch an issue from a GitHub repository"}, KeiToolRegistration{
-		Service: "github", Source: "github", OperationClass: "read",
-		Route:                ToolRoute{ConnectorBinding: &ConnectorBindingRoute{AgentID: "11111111-1111-4111-8111-111111111111", ConnectorID: "22222222-2222-4222-8222-222222222222"}},
-		RequiredCapabilities: []string{"issue.read"}, ResourceTypes: []KeiResourceType{{Type: "issue", ParentType: "repository"}},
-	})
-	registry.Register(&plainTool{name: "codex.shell", description: "Run a local harness action"}, KeiToolRegistration{
-		Service: "codex", Source: "codex", OperationClass: "write",
-		Route: ToolRoute{HarnessExecutor: &HarnessExecutorRoute{Executor: "codex", Registration: "codex.shell"}},
-	})
-
-	got, err := registry.ExportKeiToolManifest()
-	if err != nil {
-		t.Fatalf("ExportKeiToolManifest() returned error: %v", err)
-	}
-
-	// Read the fixture
-	fixturePath := filepath.Join("..", "..", "fixtures", "kei", "tool-manifest.v3.json")
-	fixtureData, err := os.ReadFile(filepath.Clean(fixturePath))
-	if err != nil {
-		t.Fatalf("failed to read fixture: %v", err)
-	}
-
-	// Normalize both to decoded JSON for comparison
-	var gotNormalized, fixtureNormalized any
-	if err := json.Unmarshal(got, &gotNormalized); err != nil {
-		t.Fatalf("failed to unmarshal output: %v", err)
-	}
-	if err := json.Unmarshal(fixtureData, &fixtureNormalized); err != nil {
-		t.Fatalf("failed to unmarshal fixture: %v", err)
-	}
-
-	gotJSON, _ := json.MarshalIndent(gotNormalized, "", "  ")
-	fixtureJSON, _ := json.MarshalIndent(fixtureNormalized, "", "  ")
-
-	if string(gotJSON) != string(fixtureJSON) {
-		t.Errorf("ExportKeiToolManifest() output does not match fixture\n--- got:\n%s\n--- want:\n%s", gotJSON, fixtureJSON)
-	}
-	if !bytes.Equal(bytes.TrimSpace(got), bytes.TrimSpace(fixtureData)) {
-		t.Fatalf("serialized manifest differs from shared fixture\n%s", got)
-	}
-}
-
-func TestExportKeiToolManifest_EmptyRegistry(t *testing.T) {
-	registry := NewToolRegistry()
-	got, err := registry.ExportKeiToolManifest()
-	if err != nil {
-		t.Fatalf("ExportKeiToolManifest() returned error: %v", err)
-	}
-	var m map[string]any
-	if err := json.Unmarshal(got, &m); err != nil {
-		t.Fatalf("output is not valid JSON: %v", err)
-	}
-	if m["schema"] != "kei.tool-manifest/v3" || len(m["tools"].([]any)) != 0 {
-		t.Errorf("expected empty v3 manifest, got %#v", m)
-	}
-}
-
-func TestV3ConnectorRouteWinsOverLocalDispatchHandler(t *testing.T) {
-	r := NewToolRegistry()
-	r.Register(&plainTool{name: "local.echo", description: "Echo"}, KeiToolRegistration{
-		Service: "local", Source: "harness", OperationClass: "write",
-		Route: ToolRoute{HarnessExecutor: &HarnessExecutorRoute{Executor: "pi", Registration: "local.echo"}},
-	})
-	r.Register(&plainTool{name: "github.get_issue", description: "Get issue"}, KeiToolRegistration{
-		Service: "github", Source: "github", OperationClass: "read",
-		Route:                ToolRoute{ConnectorBinding: &ConnectorBindingRoute{AgentID: "agent-1", ConnectorID: "binding-1"}},
-		RequiredCapabilities: []string{"issue.read"}, ResourceTypes: []KeiResourceType{{Type: "issue"}},
-	})
-	got, err := r.ExportKeiToolManifest(ManifestV3)
+// sharedPlan is the connector plan of the shared v4 manifest.
+func sharedPlan(t *testing.T) map[string]any {
+	t.Helper()
+	doc, err := toolspec.LoadManifestV4(sharedV4Manifest)
 	if err != nil {
 		t.Fatal(err)
 	}
-	var manifest map[string]any
-	if err := json.Unmarshal(got, &manifest); err != nil {
-		t.Fatal(err)
-	}
-	if manifest["schema"] != "kei.tool-manifest/v3" {
-		t.Fatalf("schema = %v", manifest["schema"])
-	}
-	entries := manifest["tools"].([]any)
-	connector := entries[0].(map[string]any)
-	if _, ok := r.Get("github.get_issue"); !ok {
-		t.Fatal("connector-bound tool lost its local dispatch handler")
-	}
-	if _, routeHasHandler := connector["route"].(map[string]any)["harness_executor"]; routeHasHandler {
-		t.Fatal("connector binding did not take precedence over the tool's harness Execute handler")
-	}
-	if _, routeHasBinding := connector["route"].(map[string]any)["connector_binding"]; !routeHasBinding {
-		t.Fatal("connector registration was not exported")
-	}
-	harness := entries[1].(map[string]any)
-	if _, ok := harness["required_capabilities"]; ok {
-		t.Fatal("harness entry contains connector capabilities")
-	}
-	if _, ok := harness["resource_types"]; ok {
-		t.Fatal("harness entry contains connector resources")
-	}
+	return doc.Tools[1].Plan
 }
 
-func TestV3ExportRejectsConnectorRouteWithoutAgentID(t *testing.T) {
-	r := NewToolRegistry()
-	r.Register(&plainTool{name: "github.read", description: "Read"}, KeiToolRegistration{
-		Service: "github", Source: "github", OperationClass: "read",
-		Route:                ToolRoute{ConnectorBinding: &ConnectorBindingRoute{ConnectorID: "binding-1"}},
-		RequiredCapabilities: []string{"issue.read"},
-	})
-	if _, err := r.ExportKeiToolManifest(ManifestV3); err == nil {
-		t.Fatal("expected connector route without agent_id to fail")
-	}
-}
-
-func TestV3ExportRejectsEmptyService(t *testing.T) {
-	r := NewToolRegistry()
-	r.Register(&plainTool{name: "local.echo", description: "Echo"}, KeiToolRegistration{
-		Source: "harness", OperationClass: "write",
-		Route: ToolRoute{HarnessExecutor: &HarnessExecutorRoute{Executor: "pi", Registration: "local.echo"}},
-	})
-	if _, err := r.ExportKeiToolManifest(ManifestV3); err == nil {
-		t.Fatal("expected invalid registration error")
-	}
-}
-
-type extendedGovernedTool struct{ governedTool }
-
-func (t *extendedGovernedTool) InputSchema() map[string]any {
-	return map[string]any{"type": "object", "properties": map[string]any{"issue_number": map[string]any{"type": "integer", "minimum": 1}}, "required": []any{"issue_number"}, "additionalProperties": false}
-}
-func (t *extendedGovernedTool) Examples() []ToolExample { return nil }
-
-func TestExportKeiToolManifest_UngovernedExcluded(t *testing.T) {
-	registry := NewToolRegistry()
-	registry.Register(&plainTool{name: "local_echo", description: "Echo"})
-
-	got, err := registry.ExportKeiToolManifest()
-	if err != nil {
-		t.Fatalf("ExportKeiToolManifest() returned error: %v", err)
-	}
-	var m map[string]any
-	if err := json.Unmarshal(got, &m); err != nil {
-		t.Fatalf("output is not valid JSON: %v", err)
-	}
-	if m["schema"] != "kei.tool-manifest/v3" || len(m["tools"].([]any)) != 0 {
-		t.Errorf("expected empty v3 manifest, got %#v", m)
-	}
-}
-
-func TestManifestExportsOperations(t *testing.T) {
-	registry := NewToolRegistry()
-	registry.Register(&plainTool{name: "github.get_issue", description: "Fetch an issue from a GitHub repository"}, KeiToolRegistration{
-		Service: "github", Source: "github", OperationClass: "read",
-		Route:                ToolRoute{ConnectorBinding: &ConnectorBindingRoute{AgentID: "11111111-1111-4111-8111-111111111111", ConnectorID: "22222222-2222-4222-8222-222222222222"}},
-		RequiredCapabilities: []string{"issue.read"},
-		Operations:           []string{"github.issues.get", "github.issues.list"},
-	})
-	registry.Register(&plainTool{name: "codex.shell", description: "Run a local harness action"}, KeiToolRegistration{
+func harnessRegistration() KeiToolRegistration {
+	return KeiToolRegistration{
 		Service: "codex", Source: "codex", OperationClass: "write",
 		Route: ToolRoute{HarnessExecutor: &HarnessExecutorRoute{Executor: "codex", Registration: "codex.shell"}},
-	})
-
-	raw, err := registry.ExportKeiToolManifest()
-	if err != nil {
-		t.Fatalf("ExportKeiToolManifest() returned error: %v", err)
-	}
-	var m map[string]any
-	if err := json.Unmarshal(raw, &m); err != nil {
-		t.Fatalf("output is not valid JSON: %v", err)
-	}
-	tools := m["tools"].([]any)
-	if len(tools) != 2 {
-		t.Fatalf("expected 2 tools, got %d", len(tools))
-	}
-	entries := make(map[string]map[string]any)
-	for _, raw := range tools {
-		entry, _ := raw.(map[string]any)
-		entries[entry["name"].(string)] = entry
-	}
-	withOps, ok := entries["github.get_issue"]["operations"].([]any)
-	if !ok || len(withOps) != 2 || withOps[0] != "github.issues.get" || withOps[1] != "github.issues.list" {
-		t.Errorf("github.get_issue should export operations [github.issues.get github.issues.list], got %#v", entries["github.get_issue"]["operations"])
-	}
-	if _, present := entries["codex.shell"]["operations"]; present {
-		t.Errorf("tools without operations must omit the operations key, got %#v", entries["codex.shell"]["operations"])
 	}
 }
 
-func TestManifestRejectsInvalidOperationsEntry(t *testing.T) {
-	for _, bad := range []string{"GitHub.Issues", "issues.get", "github.issues."} {
-		registry := NewToolRegistry()
-		registry.Register(&plainTool{name: "github.get_issue", description: "Fetch an issue"}, KeiToolRegistration{
-			Service: "github", Source: "github", OperationClass: "read",
-			Route:                ToolRoute{ConnectorBinding: &ConnectorBindingRoute{AgentID: "11111111-1111-4111-8111-111111111111", ConnectorID: "22222222-2222-4222-8222-222222222222"}},
-			RequiredCapabilities: []string{"issue.read"},
-			Operations:           []string{bad},
+func connectorRegistration(t *testing.T) KeiToolRegistration {
+	t.Helper()
+	return KeiToolRegistration{
+		Service: "github", Source: "github", OperationClass: "read",
+		Route: ToolRoute{ConnectorBinding: &ConnectorBindingRoute{
+			AgentID: "11111111-1111-4111-8111-111111111111", ConnectorID: "22222222-2222-4222-8222-222222222222",
+		}},
+		RequiredCapabilities: []string{"issue.read"},
+		ResourceTypes:        []KeiResourceType{{Type: "issue", ParentType: "repository"}},
+		Plan:                 sharedPlan(t),
+	}
+}
+
+// sharedManifestRegistry registers the two tools of the shared v4 manifest.
+func sharedManifestRegistry(t *testing.T) *ToolRegistry {
+	t.Helper()
+	r := NewToolRegistry()
+	r.Register(&testTool{name: "github.get_issue", description: "Fetch an issue from a GitHub repository"}, connectorRegistration(t))
+	r.Register(&testTool{name: "codex.shell", description: "Run a local harness action"}, harnessRegistration())
+	return r
+}
+
+func exportManifest(t *testing.T, r *ToolRegistry) (raw []byte, doc map[string]any) {
+	t.Helper()
+	raw, err := r.ExportKeiToolManifest()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(raw, &doc); err != nil {
+		t.Fatal(err)
+	}
+	return raw, doc
+}
+
+func TestExportMatchesTheSharedV4Manifest(t *testing.T) {
+	data, err := os.ReadFile(sharedV4Manifest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var want map[string]any
+	if err := json.Unmarshal(data, &want); err != nil {
+		t.Fatal(err)
+	}
+	if raw, got := exportManifest(t, sharedManifestRegistry(t)); !reflect.DeepEqual(got, want) {
+		t.Fatalf("export differs from the shared manifest:\n%s", raw)
+	}
+}
+
+// TestExportOfNothingRegisteredIsAnEmptyManifest: a tool without a
+// registration is dispatchable but never exported.
+func TestExportOfNothingRegisteredIsAnEmptyManifest(t *testing.T) {
+	ungoverned := NewToolRegistry()
+	ungoverned.Register(&testTool{name: "local_echo", description: "Echo"})
+	want := map[string]any{"schema": toolspec.ManifestSchemaV4, "sync_mode": "replace", "tools": []any{}}
+	for name, r := range map[string]*ToolRegistry{"empty": NewToolRegistry(), "ungoverned": ungoverned} {
+		t.Run(name, func(t *testing.T) {
+			if raw, got := exportManifest(t, r); !reflect.DeepEqual(got, want) {
+				t.Fatalf("got %s", raw)
+			}
 		})
-		if _, err := registry.ExportKeiToolManifest(); err == nil {
-			t.Errorf("expected an error for invalid operations entry %q", bad)
-		}
+	}
+}
+
+func TestExportLeavesOutUnregisteredTools(t *testing.T) {
+	r := sharedManifestRegistry(t)
+	r.Register(&testTool{name: "local.hidden", description: "Not registered with Kei"})
+	raw, doc := exportManifest(t, r)
+	if len(doc["tools"].([]any)) != 2 || strings.Contains(string(raw), "local.hidden") {
+		t.Fatalf("unexpected manifest: %s", raw)
+	}
+}
+
+func TestConnectorRouteWinsOverTheLocalDispatchHandler(t *testing.T) {
+	r := sharedManifestRegistry(t)
+	if _, ok := r.Get("github.get_issue"); !ok {
+		t.Fatal("the connector tool lost its local dispatch handler")
+	}
+	_, doc := exportManifest(t, r)
+	route := doc["tools"].([]any)[1].(map[string]any)["route"].(map[string]any)
+	if len(route) != 1 || route["connector_binding"] == nil {
+		t.Fatalf("route = %v, want only connector_binding", route)
+	}
+}
+
+// TestExportSortsCapabilitiesAndResourceTypes: registration order must not
+// change the document, and the linter requires sorted lists.
+func TestExportSortsCapabilitiesAndResourceTypes(t *testing.T) {
+	reg := connectorRegistration(t)
+	reg.RequiredCapabilities = []string{"issue.read", "issue.comment"}
+	reg.ResourceTypes = []KeiResourceType{{Type: "issue", ParentType: "repository"}, {Type: "comment", ParentType: "issue"}, {Type: "comment"}}
+	operations := reg.Plan["operations"].([]any)
+	second := map[string]any{}
+	for k, v := range operations[0].(map[string]any) {
+		second[k] = v
+	}
+	second["id"], second["capability"] = "comment", "issue.comment"
+	reg.Plan["operations"] = append(operations, second)
+	r := NewToolRegistry()
+	r.Register(&testTool{name: "github.get_issue", description: "Issue"}, reg)
+
+	_, doc := exportManifest(t, r)
+	tool := doc["tools"].([]any)[0].(map[string]any)
+	if want := []any{"issue.comment", "issue.read"}; !reflect.DeepEqual(tool["required_capabilities"], want) {
+		t.Errorf("required_capabilities = %v, want %v", tool["required_capabilities"], want)
+	}
+	wantResources := []any{
+		map[string]any{"type": "comment"},
+		map[string]any{"type": "comment", "parent_type": "issue"},
+		map[string]any{"type": "issue", "parent_type": "repository"},
+	}
+	if !reflect.DeepEqual(tool["resource_types"], wantResources) {
+		t.Errorf("resource_types = %v, want %v", tool["resource_types"], wantResources)
+	}
+	if reg.RequiredCapabilities[0] != "issue.read" || reg.ResourceTypes[0].Type != "issue" {
+		t.Error("the export reordered the caller's registration")
+	}
+}
+
+func TestExportRejectsInvalidRegistrations(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		reg  func(*testing.T) KeiToolRegistration
+		want string
+	}{
+		{"connector without plan", func(t *testing.T) KeiToolRegistration {
+			reg := connectorRegistration(t)
+			reg.Plan = nil
+			return reg
+		}, "plan is required"},
+		{"connector without agent_id", func(t *testing.T) KeiToolRegistration {
+			reg := connectorRegistration(t)
+			reg.Route.ConnectorBinding.AgentID = ""
+			return reg
+		}, "agent_id"},
+		{"connector without capabilities", func(t *testing.T) KeiToolRegistration {
+			reg := connectorRegistration(t)
+			reg.RequiredCapabilities = nil
+			return reg
+		}, "capabilities"},
+		{"empty service", func(*testing.T) KeiToolRegistration {
+			reg := harnessRegistration()
+			reg.Service = ""
+			return reg
+		}, "service"},
+		{"empty source", func(*testing.T) KeiToolRegistration {
+			reg := harnessRegistration()
+			reg.Source = ""
+			return reg
+		}, "source"},
+		{"no route", func(*testing.T) KeiToolRegistration {
+			reg := harnessRegistration()
+			reg.Route = ToolRoute{}
+			return reg
+		}, "route"},
+		{"harness with plan", func(t *testing.T) KeiToolRegistration {
+			reg := harnessRegistration()
+			reg.Plan = sharedPlan(t)
+			return reg
+		}, "harness route must not carry plan"},
+		{"harness with capabilities", func(*testing.T) KeiToolRegistration {
+			reg := harnessRegistration()
+			reg.RequiredCapabilities = []string{"issue.read"}
+			return reg
+		}, "harness route must not carry required_capabilities"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := NewToolRegistry()
+			r.Register(&testTool{name: "some.tool", description: "Tool"}, tc.reg(t))
+			_, err := r.ExportKeiToolManifest()
+			if err == nil {
+				t.Fatal("exported an invalid registration")
+			}
+			if !strings.Contains(err.Error(), tc.want) || !strings.Contains(err.Error(), "some.tool") {
+				t.Errorf("error %q does not name the tool and %q", err, tc.want)
+			}
+		})
 	}
 }
