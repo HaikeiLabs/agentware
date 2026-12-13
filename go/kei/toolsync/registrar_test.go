@@ -20,19 +20,18 @@ func (c *captureToolManifest) SendTools(_ context.Context, data []byte) error {
 
 func TestSocketRegistrarSerializesToolSpecsBeforeSending(t *testing.T) {
 	client := &captureToolManifest{}
-	spec := toolspec.ToolSpec{Name: "local.echo", Description: "Echo", Service: "local", Source: "local", OperationClass: "read", Route: &toolspec.Route{HarnessExecutor: &toolspec.HarnessExecutor{Executor: "local", Registration: "local.echo"}}}
+	spec, wire := connectorTool(t)
+	spec.Parameters = map[string]any{"type": "object"}
 	registrar := SocketRegistrar{Client: client}
 	if err := registrar.Send(context.Background(), []toolspec.ToolSpec{spec}); err != nil {
 		t.Fatal(err)
 	}
-	var got, want any
+	var got any
 	if err := json.Unmarshal(client.data, &got); err != nil {
 		t.Fatal(err)
 	}
-	if err := json.Unmarshal([]byte(`{"schema":"kei.tool-manifest/v4","sync_mode":"replace","tools":[{"name":"local.echo","service":"local","source":"local","operation_class":"read","route":{"harness_executor":{"executor":"local","registration":"local.echo"}},"description":"Echo","enabled":true}]}`), &want); err != nil {
-		t.Fatal(err)
-	}
-	if !reflect.DeepEqual(got, want) {
+	want := map[string]any{"schema": toolspec.ManifestSchemaV4, "sync_mode": "replace", "tools": []any{wire}}
+	if !reflect.DeepEqual(got, any(want)) {
 		t.Fatalf("serialized manifest mismatch\ngot:  %s", client.data)
 	}
 }

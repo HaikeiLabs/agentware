@@ -25,8 +25,11 @@ type ToolSpec struct {
 	Route                *Route         `json:"route,omitempty"`
 	RequiredCapabilities []string       `json:"required_capabilities,omitempty"`
 	ResourceTypes        []ResourceType `json:"resource_types,omitempty"`
-	Plan                 map[string]any `json:"plan,omitempty"`
-	Enabled              *bool          `json:"enabled,omitempty"`
+	// Plan is the bounded execution plan of a connector tool. Manifest v4
+	// requires it on a connector_binding route and forbids it on a
+	// harness_executor route; v3 has no plan and omits it.
+	Plan    map[string]any `json:"plan,omitempty"`
+	Enabled *bool          `json:"enabled,omitempty"`
 }
 
 // Route contains exactly one supported runtime route.
@@ -72,6 +75,7 @@ type toolV3 struct {
 
 // MarshalToolV3 validates and serializes one ToolSpec to its manifest v3 wire
 // object. Parameters are model metadata and are intentionally omitted.
+//
 // Deprecated: use MarshalManifestV4 for registration.
 func MarshalToolV3(spec ToolSpec) ([]byte, error) {
 	wire, err := toWire(spec)
@@ -82,6 +86,7 @@ func MarshalToolV3(spec ToolSpec) ([]byte, error) {
 }
 
 // MarshalManifestV3 validates and serializes ToolSpecs as a manifest v3.
+//
 // Deprecated: use MarshalManifestV4 for registration.
 func MarshalManifestV3(specs []ToolSpec) ([]byte, error) {
 	manifest := manifestV3{Schema: ManifestSchemaV3, Tools: make([]toolV3, 0, len(specs))}

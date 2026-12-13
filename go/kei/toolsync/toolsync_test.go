@@ -139,8 +139,7 @@ func TestTheEgressProxyCarriesTheRequest(t *testing.T) {
 	var proxied atomic.Value
 	proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		proxied.Store(r.URL.String())
-		w.Header().Set("X-Kei-Tool-Manifest-Schema", "kei.tool-manifest/v4")
-		w.Header().Set("X-Kei-Supported-Tool-Manifest-Schemas", "kei.tool-manifest/v4")
+		acknowledgeV4(w)
 		w.WriteHeader(http.StatusOK)
 	}))
 	defer proxy.Close()
@@ -163,8 +162,7 @@ func TestSyncTextTrimsAndSendsTheManifest(t *testing.T) {
 		buf := new(bytes.Buffer)
 		_, _ = buf.ReadFrom(r.Body)
 		got.Store(buf.String())
-		w.Header().Set("X-Kei-Tool-Manifest-Schema", "kei.tool-manifest/v4")
-		w.Header().Set("X-Kei-Supported-Tool-Manifest-Schemas", "kei.tool-manifest/v4")
+		acknowledgeV4(w)
 		_, _ = w.Write([]byte(`{"created":2}`))
 	}))
 	defer srv.Close()

@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
 
 	"github.com/haikeilabs/agentware/go/internal/conformance"
@@ -161,5 +162,37 @@ func TestMarshalManifestV4SyncMode(t *testing.T) {
 	}
 	if doc["sync_mode"] != "replace" || doc["schema"] != toolspec.ManifestSchemaV4 {
 		t.Errorf("document = %s", out)
+	}
+}
+
+// TestManifestV4RejectsUnicodeSpaceInService: the server rejects any Unicode
+// whitespace in service, not only ASCII.
+func TestManifestV4RejectsUnicodeSpaceInService(t *testing.T) {
+	for _, service := range []string{"git hub", "git\thub", "git\u00a0hub", "git\u2003hub"} {
+		_, err := toolspec.MarshalManifestV4([]toolspec.ToolSpec{{
+			Name: "local.echo", Description: "Echo", Service: service, Source: "codex", OperationClass: "write",
+			Route: &toolspec.Route{HarnessExecutor: &toolspec.HarnessExecutor{Executor: "codex", Registration: "local.echo"}},
+		}}, "")
+		if err == nil {
+			t.Errorf("accepted service %q", service)
+		}
+	}
+}
+
+// TestMarshalManifestV4NamesTheToolWithoutAPlan: the common v3-to-v4 upgrade
+// error says which tool and what is missing. v3 has no plan, so the same spec
+// still serializes as v3.
+func TestMarshalManifestV4NamesTheToolWithoutAPlan(t *testing.T) {
+	doc, err := toolspec.LoadManifestV4(filepath.Join(manifestV4Fixtures, "valid", "connector-plan.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	doc.Tools[0].Plan = nil
+	_, err = toolspec.MarshalManifestV4(doc.Tools, "")
+	if err == nil || !strings.Contains(err.Error(), "github.get_issue") || !strings.Contains(err.Error(), "plan is required") {
+		t.Errorf("error %v does not name the tool and the missing plan", err)
+	}
+	if _, err := toolspec.MarshalManifestV3(doc.Tools); err != nil {
+		t.Errorf("v3: %v", err)
 	}
 }

@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/haikeilabs/agentware/go/kei/evaluator"
+	"github.com/haikeilabs/agentware/go/toolspec"
 )
 
 // fixtureDir holds the cross-language fixtures. They live at the repository
@@ -75,7 +76,8 @@ func TestConstantsMatchContract(t *testing.T) {
 		got, want any
 	}{
 		{"path", ToolsPath, ts.Path},
-		{"media_type", ManifestMediaType, "application/vnd.kei.tool-manifest.v4+json"},
+		{"media_type (v3)", ManifestMediaTypeV3, ts.MediaType},
+		{"media_type (v4)", ManifestMediaType, strings.Replace(ts.MediaType, ".v3+", ".v4+", 1)},
 		{"control_plane_url_env", ControlPlaneURLEnv, ts.ControlPlaneURLEnv},
 		{"token_env", evaluator.RuntimeTokenEnv, ts.TokenEnv},
 		{"egress_proxy_env", EgressProxyEnv, ts.EgressProxyEnv},
@@ -150,7 +152,14 @@ type seenRequest struct {
 	body         []byte
 }
 
+// TestSyncContractCases runs the shared cases as written (v3, which needs no
+// acknowledgment headers) and again as v4, which does.
 func TestSyncContractCases(t *testing.T) {
+	t.Run("v3", func(t *testing.T) { runSyncContractCases(t, toolspec.ManifestSchemaV3, ManifestMediaTypeV3) })
+	t.Run("v4", func(t *testing.T) { runSyncContractCases(t, toolspec.ManifestSchemaV4, ManifestMediaType) })
+}
+
+func runSyncContractCases(t *testing.T, schema, mediaType string) {
 	var f syncFixture
 	loadFixture(t, "tool-sync-cases.json", &f)
 	if f.ContractVersion != 1 || len(f.SyncCases) == 0 {
@@ -172,8 +181,9 @@ func TestSyncContractCases(t *testing.T) {
 					w.WriteHeader(http.StatusTeapot)
 					return
 				}
-				w.Header().Set("X-Kei-Tool-Manifest-Schema", "kei.tool-manifest/v4")
-				w.Header().Set("X-Kei-Supported-Tool-Manifest-Schemas", "kei.tool-manifest/v4")
+				if schema == toolspec.ManifestSchemaV4 {
+					acknowledgeV4(w)
+				}
 				resp := tc.Responses[i]
 				switch {
 				case resp.NetworkError:
@@ -212,7 +222,7 @@ func TestSyncContractCases(t *testing.T) {
 				manifest any
 			)
 			if tc.ManifestText != nil {
-				text := strings.ReplaceAll(*tc.ManifestText, "kei.tool-manifest/v3", "kei.tool-manifest/v4")
+				text := strings.ReplaceAll(*tc.ManifestText, toolspec.ManifestSchemaV3, schema)
 				_ = json.Unmarshal([]byte(text), &manifest)
 				result, err = Sync(context.Background(), []byte(text), cfg, tc.ExpectTools)
 			} else {
@@ -220,7 +230,7 @@ func TestSyncContractCases(t *testing.T) {
 				if e := json.Unmarshal(tc.Manifest, &doc); e != nil {
 					t.Fatalf("manifest: %v", e)
 				}
-				doc["schema"] = "kei.tool-manifest/v4"
+				doc["schema"] = schema
 				manifest = doc
 				result, err = SyncDocument(context.Background(), doc, cfg, tc.ExpectTools)
 			}
@@ -260,7 +270,7 @@ func TestSyncContractCases(t *testing.T) {
 				}
 				for k, v := range f.ExpectedRequest.Headers {
 					if k == "Accept" || k == "Content-Type" {
-						v = ManifestMediaType
+						v = mediaType
 					}
 					if got := r.header.Get(k); got != v {
 						t.Errorf("request %d header %s = %q, want %q", i, k, got, v)

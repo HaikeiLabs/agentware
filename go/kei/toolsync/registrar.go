@@ -21,7 +21,8 @@ type ToolManifestSender interface {
 // to POST /v1/tools:register through Client. It does not send provider payloads.
 type SocketRegistrar struct {
 	Client ToolManifestSender
-	// SyncMode selects replace (default) or merge.
+	// SyncMode is replace (the default), which removes registered tools that are
+	// not in the manifest, or merge, which keeps them.
 	SyncMode toolspec.SyncMode
 }
 

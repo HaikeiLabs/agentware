@@ -3,11 +3,13 @@ package toolspec
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
 	"regexp"
 	"strings"
+	"unicode"
 )
 
 // ManifestSchemaV4 identifies the v4 registration document.
@@ -29,6 +31,16 @@ type ManifestV4 struct {
 	SyncMode SyncMode   `json:"sync_mode"`
 	Tools    []ToolSpec `json:"tools"`
 }
+
+// toolV4Error is a v4 rule broken by one tool. MarshalManifestV4 names the
+// tool instead of its index.
+type toolV4Error struct {
+	index int
+	err   error
+}
+
+func (e *toolV4Error) Error() string { return fmt.Sprintf("tool %d: %v", e.index, e.err) }
+func (e *toolV4Error) Unwrap() error { return e.err }
 
 // LoadManifestV4 reads and validates a v4 manifest.
 func LoadManifestV4(path string) (ManifestV4, error) {
@@ -72,7 +84,7 @@ func ParseManifestV4(data []byte) (ManifestV4, error) {
 	names := map[string]bool{}
 	for i, v := range list {
 		if e := validateV4Tool(v, names); e != nil {
-			return ManifestV4{}, fmt.Errorf("tool %d: %w", i, e)
+			return ManifestV4{}, &toolV4Error{index: i, err: e}
 		}
 	}
 	var wire struct {
@@ -101,7 +113,7 @@ func MarshalManifestV4(specs []ToolSpec, mode SyncMode) ([]byte, error) {
 	entries := make([]map[string]any, 0, len(specs))
 	for _, s := range specs {
 		if s.Route == nil {
-			return nil, fmt.Errorf("route is required")
+			return nil, fmt.Errorf("tool %q: route is required", s.Name)
 		}
 		enabled := true
 		if s.Enabled != nil {
@@ -124,6 +136,10 @@ func MarshalManifestV4(specs []ToolSpec, mode SyncMode) ([]byte, error) {
 		return nil, e
 	}
 	if _, e = ParseManifestV4(b); e != nil {
+		var te *toolV4Error
+		if errors.As(e, &te) {
+			return nil, fmt.Errorf("tool %q: %w", specs[te.index].Name, te.err)
+		}
 		return nil, e
 	}
 	return b, nil
@@ -179,7 +195,7 @@ func validateV4Tool(v any, names map[string]bool) error {
 		return fmt.Errorf("invalid source")
 	}
 	service, e := strV4(t["service"])
-	if e != nil || len(service) > 64 || strings.ContainsAny(service, " \t\n\r\v\f") {
+	if e != nil || len(service) > 64 || strings.ContainsFunc(service, unicode.IsSpace) {
 		return fmt.Errorf("invalid service")
 	}
 	desc, ok := t["description"].(string)
@@ -217,7 +233,7 @@ func validateV4Tool(v any, names map[string]bool) error {
 		}
 		for _, k := range []string{"plan", "required_capabilities", "resource_types"} {
 			if _, ok := t[k]; ok {
-				return fmt.Errorf("invalid harness field %s", k)
+				return fmt.Errorf("harness route must not carry %s", k)
 			}
 		}
 		return nil
@@ -230,10 +246,10 @@ func validateV4Tool(v any, names map[string]bool) error {
 		return e
 	}
 	if _, e = strV4(b["agent_id"]); e != nil {
-		return e
+		return fmt.Errorf("agent_id: %w", e)
 	}
 	if _, e = strV4(b["connector_id"]); e != nil {
-		return e
+		return fmt.Errorf("connector_id: %w", e)
 	}
 	return validateV4Plan(t)
 }
@@ -348,6 +364,9 @@ func referenceV4(v any, args, context map[string]any) error {
 	return nil
 }
 func validateV4Plan(t map[string]any) error {
+	if t["plan"] == nil {
+		return fmt.Errorf("plan is required on a connector_binding route")
+	}
 	capList, ok := t["required_capabilities"].([]any)
 	if !ok || len(capList) == 0 {
 		return fmt.Errorf("capabilities required")

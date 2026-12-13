@@ -228,8 +228,9 @@ func TestToToolSpecs_all_templates_round_trip_manifest(t *testing.T) {
 		t.Fatalf("ToToolSpecs: %v", err)
 	}
 
-	// MarshalManifestV3 must accept the output.
-	manifest, err := toolspec.MarshalManifestV3(specs)
+	// MarshalManifestV3 must accept the output. Templates carry no plan, so v4
+	// needs the caller to add one first.
+	manifest, err := toolspec.MarshalManifestV3(specs) //nolint:staticcheck // deprecated, still supported
 	if err != nil {
 		t.Fatalf("MarshalManifestV3: %v", err)
 	}

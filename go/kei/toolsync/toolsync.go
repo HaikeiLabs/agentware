@@ -7,12 +7,17 @@
 // catalog, so a harness registers its tools before it serves:
 // PUT $KEI_RUNTIME_CONTROL_PLANE_URL/api/v1/runtime/tools with the
 // application/vnd.kei.tool-manifest.v4+json document, authenticated with
-// KEI_RUNTIME_TOKEN, the two variables kei-proxy itself reads.
+// KEI_RUNTIME_TOKEN, the two variables kei-proxy itself reads. A v3 document is
+// still accepted and sent with the v3 media type.
 //
-//   - The PUT replaces the installation's tools (it is idempotent: a restart
-//     sends the same manifest and the catalog converges on it). So a manifest
-//     with no tools is never sent: it would unregister every tool. When tools
-//     are expected that is an error; when they are not, the sync is skipped.
+//   - The PUT replaces the installation's tools unless a v4 manifest's
+//     sync_mode is merge (it is idempotent: a restart sends the same manifest
+//     and the catalog converges on it). So a manifest with no tools is never
+//     sent: it would unregister every tool. When tools are expected that is an
+//     error; when they are not, the sync is skipped.
+//   - A 2xx answer to a v4 manifest counts only with the response headers that
+//     acknowledge v4. Without them the sync fails at once: no retry, and no
+//     fallback to v3.
 //   - A network failure or non-2xx answer is retried with exponential backoff;
 //     once the attempts run out the error wraps ErrSyncFailed, and the harness
 //     must refuse to serve (fail closed).
@@ -47,8 +52,12 @@ import (
 
 // Names and values shared with the Python and TypeScript ports.
 const (
-	ToolsPath          = "/api/v1/runtime/tools"
-	ManifestMediaType  = "application/vnd.kei.tool-manifest.v4+json"
+	ToolsPath = "/api/v1/runtime/tools"
+	// ManifestMediaType is the media type of a kei.tool-manifest/v4 document.
+	ManifestMediaType = "application/vnd.kei.tool-manifest.v4+json"
+	// ManifestMediaTypeV3 is the media type of a kei.tool-manifest/v3 document.
+	ManifestMediaTypeV3 = "application/vnd.kei.tool-manifest.v3+json"
+
 	ControlPlaneURLEnv = "KEI_RUNTIME_CONTROL_PLANE_URL"
 	EgressProxyEnv     = "KEI_PROXY_EGRESS_PROXY"
 	NoProxyEnv         = "KEI_PROXY_NO_PROXY"
@@ -74,10 +83,14 @@ var (
 	ErrSyncFailed = errors.New("tool manifest sync failed")
 	// ErrInvalidConfig is a missing or malformed control-plane setting.
 	ErrInvalidConfig = errors.New("invalid tool sync config")
-	// ErrInvalidManifest is a manifest that is not a JSON object.
+	// ErrInvalidManifest is a manifest that is not a JSON object, or whose
+	// schema or sync_mode cannot be sent.
 	ErrInvalidManifest = errors.New("invalid tool manifest")
 	// ErrEmptyManifest is a manifest with no tools while tools are expected.
 	ErrEmptyManifest = errors.New("empty tool manifest")
+	// ErrNotAcknowledged is a 2xx answer to a v4 manifest without the response
+	// headers that confirm the control plane read it as v4.
+	ErrNotAcknowledged = errors.New("tool manifest v4 not acknowledged")
 )
 
 // syncError carries a message built by this package (never the token) and
@@ -96,10 +109,13 @@ func newError(kind error, format string, args ...any) error {
 
 // Config says where and how to register the manifest.
 type Config struct {
-	// SyncMode selects replace (default) or merge for typed specifications.
-	SyncMode        toolspec.SyncMode
 	ControlPlaneURL string
 	Token           string
+	// SyncMode is the sync_mode SyncSpecs writes: replace (the default) removes
+	// catalog tools that are not in the manifest, merge keeps them. A document
+	// carries its own sync_mode, so Sync, SyncDocument and SyncManifestFile
+	// refuse one that disagrees with a SyncMode set here.
+	SyncMode toolspec.SyncMode
 	// EgressProxy, when set, is the only proxy considered (KEI_PROXY_*).
 	EgressProxy string
 	// NoProxy lists hosts that bypass EgressProxy.
@@ -254,9 +270,13 @@ func ManifestToolCount(manifest map[string]any) int {
 	return len(tools)
 }
 
-// Sync registers manifest (tool manifest v4 JSON text) with Kei in replace
-// mode. An empty manifest is never sent: with expectTools it is an
-// ErrEmptyManifest error, otherwise Result{Sent: false}.
+// Sync registers manifest (tool manifest JSON text) with Kei. The document's
+// schema selects the media type: v4, or v3 for callers that have not moved yet.
+// A v4 manifest is sent with its own sync_mode (replace when absent); v3 always
+// replaces. A v4 answer without the acknowledgment headers is
+// ErrNotAcknowledged: it is neither retried nor sent again as v3. An empty
+// manifest is never sent: with expectTools it is an ErrEmptyManifest error,
+// otherwise Result{Sent: false}.
 func Sync(ctx context.Context, manifest []byte, cfg Config, expectTools bool) (Result, error) {
 	var parsed any
 	if err := json.Unmarshal(manifest, &parsed); err != nil {
@@ -282,12 +302,6 @@ func SyncDocument(ctx context.Context, manifest map[string]any, cfg Config, expe
 }
 
 func syncManifest(ctx context.Context, doc map[string]any, body []byte, cfg Config, expectTools bool) (Result, error) {
-	if doc["schema"] != "kei.tool-manifest/v4" {
-		return Result{}, newError(ErrInvalidManifest, "unsupported tool manifest schema")
-	}
-	if mode, ok := doc["sync_mode"]; ok && mode != "replace" && mode != "merge" {
-		return Result{}, newError(ErrInvalidManifest, "invalid sync_mode")
-	}
 	logger := cfg.Logger
 	if logger == nil {
 		logger = slog.Default()
@@ -300,6 +314,10 @@ func syncManifest(ctx context.Context, doc map[string]any, body []byte, cfg Conf
 		}
 		logger.Info("tool sync: no tools configured; nothing sent", "path", ToolsPath)
 		return Result{Counts: map[string]any{}}, nil
+	}
+	mediaType, err := mediaTypeFor(doc, cfg.SyncMode)
+	if err != nil {
+		return Result{}, err
 	}
 
 	attempts := cfg.Attempts
@@ -319,7 +337,10 @@ func syncManifest(ctx context.Context, doc map[string]any, body []byte, cfg Conf
 
 	last := "no attempt made"
 	for attempt := 1; attempt <= attempts; attempt++ {
-		counts, failure := put(ctx, client, cfg, body)
+		counts, failure, err := put(ctx, client, cfg, mediaType, body)
+		if err != nil {
+			return Result{}, err
+		}
 		if failure == "" {
 			logger.Info("tool sync: registered tools with Kei", "tools", count, "path", ToolsPath, "counts", formatCounts(counts))
 			return Result{Sent: true, ToolCount: count, Counts: counts}, nil
@@ -337,23 +358,69 @@ func syncManifest(ctx context.Context, doc map[string]any, body []byte, cfg Conf
 	return Result{}, newError(ErrSyncFailed, "PUT %s failed after %d attempt(s): %s", ToolsPath, attempts, last)
 }
 
+// mediaTypeFor picks the media type from the document's schema and checks its
+// sync_mode. mode is Config.SyncMode: it never rewrites a document, so one
+// that says otherwise is refused instead of silently replacing the catalog.
+func mediaTypeFor(doc map[string]any, mode toolspec.SyncMode) (string, error) {
+	docMode, hasMode := doc["sync_mode"]
+	mediaType := ManifestMediaType
+	switch doc["schema"] {
+	case toolspec.ManifestSchemaV4:
+		if hasMode && docMode != string(toolspec.SyncModeReplace) && docMode != string(toolspec.SyncModeMerge) {
+			return "", newError(ErrInvalidManifest, "the manifest's sync_mode must be replace or merge")
+		}
+	case toolspec.ManifestSchemaV3:
+		if hasMode {
+			return "", newError(ErrInvalidManifest, "a %s manifest must not carry sync_mode", toolspec.ManifestSchemaV3)
+		}
+		mediaType = ManifestMediaTypeV3
+	default:
+		return "", newError(ErrInvalidManifest, "unsupported tool manifest schema: expected %s or %s",
+			toolspec.ManifestSchemaV4, toolspec.ManifestSchemaV3)
+	}
+	if !hasMode {
+		docMode = string(toolspec.SyncModeReplace)
+	}
+	if mode != "" && docMode != string(mode) {
+		return "", newError(ErrInvalidManifest, "Config.SyncMode is %q but the manifest syncs as %q", mode, docMode)
+	}
+	return mediaType, nil
+}
+
+// acknowledgesV4 reports whether the response headers confirm that the control
+// plane read the document as v4.
+func acknowledgesV4(h http.Header) bool {
+	if h.Get("X-Kei-Tool-Manifest-Schema") != toolspec.ManifestSchemaV4 {
+		return false
+	}
+	for _, value := range h.Values("X-Kei-Supported-Tool-Manifest-Schemas") {
+		for _, schema := range strings.Split(value, ",") {
+			if strings.TrimSpace(schema) == toolspec.ManifestSchemaV4 {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 // put sends one PUT and returns the counts, or a failure description ("" on
-// success) that may still contain the token.
-func put(ctx context.Context, client *http.Client, cfg Config, body []byte) (map[string]any, string) {
+// success) that may still contain the token and may be retried. An error is
+// final: retrying cannot help.
+func put(ctx context.Context, client *http.Client, cfg Config, mediaType string, body []byte) (map[string]any, string, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodPut, cfg.ToolsURL(), bytes.NewReader(body))
 	if err != nil {
-		return nil, fmt.Sprintf("invalid request: %T", err)
+		return nil, fmt.Sprintf("invalid request: %T", err), nil
 	}
 	req.Header.Set("Authorization", "Bearer "+cfg.Token)
-	req.Header.Set("Content-Type", ManifestMediaType)
-	req.Header.Set("Accept", ManifestMediaType)
+	req.Header.Set("Content-Type", mediaType)
+	req.Header.Set("Accept", mediaType)
 	res, err := client.Do(req)
 	if err != nil {
 		var ue *url.Error
 		if errors.As(err, &ue) {
 			err = ue.Err
 		}
-		return nil, fmt.Sprintf("network error: %T", err)
+		return nil, fmt.Sprintf("network error: %T", err), nil
 	}
 	defer func() { _ = res.Body.Close() }()
 	if res.StatusCode < 200 || res.StatusCode > 299 {
@@ -364,25 +431,18 @@ func put(ctx context.Context, client *http.Client, cfg Config, body []byte) (map
 		if len(text) > ErrorBodyLimit {
 			text = text[:ErrorBodyLimit]
 		}
-		return nil, fmt.Sprintf("HTTP %d: %s", res.StatusCode, strings.ToValidUTF8(text, string(utf8.RuneError)))
+		return nil, fmt.Sprintf("HTTP %d: %s", res.StatusCode, strings.ToValidUTF8(text, string(utf8.RuneError))), nil
 	}
-	ack := false
-	for _, value := range res.Header.Values("X-Kei-Supported-Tool-Manifest-Schemas") {
-		for _, schema := range strings.Split(value, ",") {
-			if strings.TrimSpace(schema) == "kei.tool-manifest/v4" {
-				ack = true
-			}
-		}
-	}
-	if res.Header.Get("X-Kei-Tool-Manifest-Schema") != "kei.tool-manifest/v4" || !ack {
-		return nil, "server did not acknowledge tool manifest v4"
+	if mediaType == ManifestMediaType && !acknowledgesV4(res.Header) {
+		return nil, "", newError(ErrNotAcknowledged,
+			"PUT %s: the control plane did not acknowledge %s", ToolsPath, toolspec.ManifestSchemaV4)
 	}
 	data, _ := io.ReadAll(io.LimitReader(res.Body, maxCountsBytes))
 	var counts map[string]any
 	if json.Unmarshal(data, &counts) != nil || counts == nil {
 		counts = map[string]any{}
 	}
-	return counts, ""
+	return counts, "", nil
 }
 
 // newHTTPClient never follows redirects and routes through cfg.ProxyURL.
