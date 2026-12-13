@@ -27,4 +27,3 @@ and `#`.
 
 | Language | Cases | Reason | Removed by |
 |---|---|---|---|
-| typescript | `toolspec/manifest-v4/index.json#*` | The v4 fixture family lands before any port runs it; the TypeScript runner lands in its own follow-up PR. | the TypeScript manifest-v4 runner PR |

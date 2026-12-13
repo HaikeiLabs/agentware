@@ -1,3 +1,4 @@
+/** @deprecated Legacy v3 manifest parsing; new registrations use v4. */
 import { readFileSync } from "node:fs";
 import type { ToolSpec } from "./index.js";
 import { MANIFEST_SCHEMA_V3 } from "./index.js";
@@ -12,7 +13,7 @@ export type ManifestV3ErrorCode =
   | "invalid_route"
   | "duplicate_tool_name";
 
-/** A manifest validation error with the parity-contract error code. */
+/** A manifest validation error with a stable error code. The v4 parser throws it too. */
 export class ManifestV3Error extends Error {
   constructor(
     public readonly code: ManifestV3ErrorCode,
@@ -24,12 +25,12 @@ export class ManifestV3Error extends Error {
   }
 }
 
-/** Load and validate a v3 tool manifest from a file. */
+/** @deprecated Load and validate a legacy v3 manifest file; use `loadManifestV4`. */
 export function loadManifestV3(path: string): ToolSpec[] {
   return parseManifestV3(readFileSync(path));
 }
 
-/** Parse and validate a v3 tool manifest. */
+/** @deprecated Parse and validate a legacy v3 manifest; use `parseManifestV4`. */
 export function parseManifestV3(data: string | Uint8Array): ToolSpec[] {
   let document: unknown;
   try {

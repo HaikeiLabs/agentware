@@ -67,13 +67,13 @@ export function createFilesystemToolRegistry(cwd: string): ToolRegistry {
 
   registry.register(readTool, {
     service: "filesystem",
-    source: "pi-sdk-runtime",
+    source: "pi_sdk_runtime",
     operation_class: "read",
     route: { harness_executor: { executor: "pi-sdk-runtime", registration: FILESYSTEM_READ_TOOL_ID } },
   });
   registry.register(writeTool, {
     service: "filesystem",
-    source: "pi-sdk-runtime",
+    source: "pi_sdk_runtime",
     operation_class: "write",
     route: { harness_executor: { executor: "pi-sdk-runtime", registration: FILESYSTEM_WRITE_TOOL_ID } },
   });

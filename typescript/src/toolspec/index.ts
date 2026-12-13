@@ -10,14 +10,22 @@ export interface ToolSpec {
   required_capabilities?: string[];
   resource_types?: ResourceType[];
   enabled?: boolean;
+  /** Bounded execution plan: required on a connector route in v4, refused on a harness route. */
+  plan?: Record<string, unknown>;
 }
 
 export type Route =
   | { harness_executor: HarnessExecutor }
   | { connector_binding: ConnectorBinding };
 
-export interface HarnessExecutor { executor: string; registration: string }
-export interface ConnectorBinding { agent_id: string; connector_id: string }
+export interface HarnessExecutor {
+  executor: string;
+  registration: string;
+}
+export interface ConnectorBinding {
+  agent_id: string;
+  connector_id: string;
+}
 export type ToolRoute = Route;
 
 export interface ResourceType {
@@ -26,11 +34,16 @@ export interface ResourceType {
 }
 export type ToolResourceType = ResourceType;
 
-/** The runtime v3 manifest schema identifier. */
+/** @deprecated v3 is retained for parsing legacy manifests. */
 export const MANIFEST_SCHEMA_V3 = "kei.tool-manifest/v3" as const;
 
-export { ManifestV3Error, loadManifestV3, parseManifestV3 } from "./manifest-v3.js";
+export {
+  ManifestV3Error,
+  loadManifestV3,
+  parseManifestV3,
+} from "./manifest-v3.js";
 
+/** @deprecated The legacy v3 document; use `ToolManifestV4`. */
 export interface ToolManifestV3 {
   schema: "kei.tool-manifest/v3";
   tools: ToolManifestV3Entry[];
@@ -48,16 +61,15 @@ export interface ToolManifestV3Entry {
   enabled: boolean;
 }
 
-/** Serialize ToolSpecs to the runtime manifest, validating registration metadata. */
-export function serializeToolSpecs(specs: readonly ToolSpec[]): ToolManifestV3 {
+/** @deprecated Serialize ToolSpecs as a legacy v3 manifest; use `serializeToolSpecs`. */
+export function serializeManifestV3(
+  specs: readonly ToolSpec[],
+): ToolManifestV3 {
   return {
     schema: MANIFEST_SCHEMA_V3,
     tools: specs.map(serializeToolSpec),
   };
 }
-
-/** Go-parity name for serializing a ToolSpec list to a manifest. */
-export const serializeManifestV3 = serializeToolSpecs;
 
 /** Validate and serialize one ToolSpec to a v3 wire entry. */
 export function serializeToolSpec(spec: ToolSpec): ToolManifestV3Entry {
@@ -73,7 +85,10 @@ export function serializeToolSpec(spec: ToolSpec): ToolManifestV3Entry {
   }
   if (!spec.route) throw new Error("route is required");
   const routes = Object.keys(spec.route);
-  if (routes.length !== 1 || !["connector_binding", "harness_executor"].includes(routes[0])) {
+  if (
+    routes.length !== 1 ||
+    !["connector_binding", "harness_executor"].includes(routes[0])
+  ) {
     throw new Error("route must contain exactly one route kind");
   }
 
@@ -88,24 +103,37 @@ export function serializeToolSpec(spec: ToolSpec): ToolManifestV3Entry {
   };
   if ("connector_binding" in spec.route) {
     const binding = spec.route.connector_binding;
-    if (!binding.agent_id.trim() || !binding.connector_id.trim()) {
-      throw new Error("connector_binding agent_id and connector_id are required");
+    if (!hasText(binding?.agent_id) || !hasText(binding?.connector_id)) {
+      throw new Error(
+        "connector_binding agent_id and connector_id are required",
+      );
     }
     if (!spec.required_capabilities?.length) {
-      throw new Error("connector_binding required_capabilities must not be empty");
+      throw new Error(
+        "connector_binding required_capabilities must not be empty",
+      );
     }
     base.required_capabilities = spec.required_capabilities;
     if (spec.resource_types?.length) base.resource_types = spec.resource_types;
   } else {
     const harness = spec.route.harness_executor;
-    if (!harness.executor.trim() || !harness.registration.trim()) {
-      throw new Error("harness_executor executor and registration are required");
+    if (!hasText(harness?.executor) || !hasText(harness?.registration)) {
+      throw new Error(
+        "harness_executor executor and registration are required",
+      );
     }
     if (spec.required_capabilities?.length || spec.resource_types?.length) {
-      throw new Error("harness_executor routes omit connector-only required_capabilities and resource_types");
+      throw new Error(
+        "harness_executor routes omit connector-only required_capabilities and resource_types",
+      );
     }
   }
   return base;
+}
+
+/** Registration metadata can come from untyped callers, so check the type too. */
+function hasText(value: unknown): boolean {
+  return typeof value === "string" && value.trim() !== "";
 }
 
 /** Convert a ToolSpec to the existing LLM request ToolDefinition shape. */
@@ -114,7 +142,28 @@ export function toolSpecToToolDefinition(spec: ToolSpec): {
   description: string;
   input_schema: Record<string, unknown>;
 } {
-  return { name: spec.name, description: spec.description, input_schema: spec.parameters };
+  return {
+    name: spec.name,
+    description: spec.description,
+    input_schema: spec.parameters,
+  };
 }
 
-export { registerToolSpecs } from "./registrar.js";
+export {
+  registerToolSpecs,
+  type RegisterToolSpecsOptions,
+} from "./registrar.js";
+
+export {
+  MANIFEST_SCHEMA_V4,
+  serializeToolSpecsV4,
+  serializeToolSpecsV4 as serializeToolSpecs,
+  serializeManifestV4,
+  parseManifestV4,
+  loadManifestV4,
+} from "./manifest-v4.js";
+export type {
+  ToolManifestV4,
+  ToolManifestV4Entry,
+  SyncMode,
+} from "./manifest-v4.js";

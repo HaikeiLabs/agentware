@@ -35,6 +35,7 @@ import {
   SESSION_NOT_FOUND,
   SESSION_SCHEMA,
   TOOL_MANIFEST_V3_MEDIA_TYPE,
+  TOOL_MANIFEST_V4_MEDIA_TYPE,
   TOOLS_PATH,
   ToolManifestSyncConfig,
   ToolManifestSyncError,
@@ -84,6 +85,7 @@ describe("runtime socket constants", () => {
     const t = CONSTANTS.tool_sync;
     expect(TOOLS_PATH).toBe(t.path);
     expect(TOOL_MANIFEST_V3_MEDIA_TYPE).toBe(t.media_type);
+    expect(TOOL_MANIFEST_V4_MEDIA_TYPE).toBe(t.media_type.replace("v3", "v4"));
     expect(RUNTIME_CONTROL_PLANE_URL_ENV).toBe(t.control_plane_url_env);
     expect(EGRESS_PROXY_ENV).toBe(t.egress_proxy_env);
     expect(NO_PROXY_ENV).toBe(t.no_proxy_env);
@@ -425,6 +427,8 @@ describe("tool sync contract", () => {
         res
           .writeHead(answer.status, {
             "Content-Length": String(Buffer.byteLength(data)),
+            "X-Kei-Tool-Manifest-Schema": "kei.tool-manifest/v4",
+            "X-Kei-Supported-Tool-Manifest-Schemas": "kei.tool-manifest/v4",
           })
           .end(data);
       });
@@ -434,7 +438,13 @@ describe("tool sync contract", () => {
   });
   afterEach(() => closeServer(server));
 
-  it.each(named(SYNC.sync_cases))("%s", async (_name: string, kase: Json) => {
+  // The shared cases are written as v3; every rule must hold for v4 as well.
+  const asV4 = (cases: Json[]): Json[] =>
+    JSON.parse(
+      JSON.stringify(cases).replaceAll("kei.tool-manifest/v3", "kei.tool-manifest/v4"),
+    ).map((kase: Json) => ({ ...kase, name: `v4: ${kase.name}`, media: "v4" }));
+
+  it.each(named([...SYNC.sync_cases, ...asV4(SYNC.sync_cases)]))("%s", async (_name: string, kase: Json) => {
     answers = [...kase.responses];
     const sleeps: number[] = [];
     const config = new ToolManifestSyncConfig({
@@ -476,7 +486,9 @@ describe("tool sync contract", () => {
           : kase.manifest;
       expect([s.method, s.path]).toEqual([want.method, want.path]);
       for (const [k, v] of Object.entries(want.headers))
-        expect(s.headers[k.toLowerCase()]).toBe(v);
+        expect(s.headers[k.toLowerCase()]).toBe(
+          kase.media === "v4" ? String(v).replace("manifest.v3", "manifest.v4") : v,
+        );
       expect(s.body).toEqual(body);
     }
   });
