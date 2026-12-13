@@ -4,7 +4,6 @@ import json
 from pathlib import Path
 
 import pytest
-from conformance import record
 
 from haikeilabs.agentware.toolformat import (
     AnthropicFormatter,
@@ -15,6 +14,7 @@ from haikeilabs.agentware.toolformat import (
     QwenFormatter,
 )
 from haikeilabs.agentware.toolspec import ToolSpec, serialize_tool_specs
+from tests.conformance import record
 
 FIXTURE = Path(__file__).resolve().parents[2] / "fixtures" / "toolspec" / "cases.v1.json"
 

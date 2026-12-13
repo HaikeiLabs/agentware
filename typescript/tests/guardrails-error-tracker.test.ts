@@ -1,3 +1,4 @@
+import { jest } from "@jest/globals";
 import { ErrorCategory, ErrorTracker } from "../src/middleware/guardrails/error_tracker";
 
 describe("ErrorTracker", () => {
@@ -90,6 +91,33 @@ describe("ErrorTracker", () => {
 
       expect(et["maxErrorsPerTool"]).toBe(10);
       expect(et["windowDurationMs"]).toBe(10 * 60 * 1000);
+    });
+  });
+
+  describe("error window", () => {
+    afterEach(() => {
+      jest.useRealTimers();
+    });
+
+    it("should unblock a tool after the window", () => {
+      jest.useFakeTimers();
+      const et = new ErrorTracker(2, 5);
+      const record = () =>
+        et.recordError("session1", "tool1", {}, new Error("error"), ErrorCategory.UNKNOWN);
+      record();
+      record();
+
+      jest.advanceTimersByTime(4 * 60 * 1000);
+      expect(et.shouldBlockTool("session1", "tool1")).toBe(true);
+
+      jest.advanceTimersByTime(2 * 60 * 1000);
+      expect(et.shouldBlockTool("session1", "tool1")).toBe(false);
+
+      // An old error does not count towards the next block.
+      record();
+      expect(et.shouldBlockTool("session1", "tool1")).toBe(false);
+      record();
+      expect(et.shouldBlockTool("session1", "tool1")).toBe(true);
     });
   });
 });

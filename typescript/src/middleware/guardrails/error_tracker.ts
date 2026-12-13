@@ -90,8 +90,17 @@ export class ErrorTracker {
     return (this.errors.get(sessionId) || []).filter((e) => e.category === category);
   }
 
+  /**
+   * Whether the tool's errors inside the window reached the threshold. Pruning
+   * cannot be relied on here: it runs only when an error is recorded, and a
+   * blocked tool records none.
+   */
   isErrorRateExceeded(sessionId: string, tool: string): boolean {
-    return this.getErrorCount(sessionId, tool) >= this.maxErrorsPerTool;
+    const now = Date.now();
+    const recent = (this.errors.get(sessionId) || []).filter(
+      (e) => e.tool === tool && now - e.timestamp.getTime() < this.windowDurationMs,
+    );
+    return recent.length >= this.maxErrorsPerTool;
   }
 
   resetSession(sessionId: string): void {

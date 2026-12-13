@@ -216,3 +216,16 @@ func TestExtractQwenXMLToolCalls(t *testing.T) {
 		t.Errorf("expected 0 calls (not implemented), got %d", len(calls))
 	}
 }
+
+func TestValidateTextResponse_JSONDataInAPlainAnswer(t *testing.T) {
+	rv := NewResponseValidator([]string{"tool1"}, true)
+	for _, answer := range []string{
+		`The record is {"name": {"first": "Ada"}}.`,
+		`{"tool": ["tool1"]}`,
+	} {
+		result := rv.ValidateTextResponse(answer)
+		if len(result.ToolCalls) != 0 || !result.NeedsRetry {
+			t.Errorf("%s: expected a plain answer, got %+v", answer, result)
+		}
+	}
+}
