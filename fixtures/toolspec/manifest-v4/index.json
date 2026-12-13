@@ -1,0 +1,132 @@
+{
+  "valid": [
+    {
+      "name": "minimal",
+      "description": "One harness-executor tool with the required fields and nothing else.",
+      "input": "valid/minimal.json"
+    },
+    {
+      "name": "sync-mode-absent",
+      "description": "No sync_mode member; the server decodes it as replace, its default for v4 without an explicit mode.",
+      "input": "valid/sync-mode-absent.json"
+    },
+    {
+      "name": "sync-mode-replace",
+      "description": "An explicit replace sync_mode, which removes tools absent from this manifest.",
+      "input": "valid/sync-mode-replace.json"
+    },
+    {
+      "name": "sync-mode-merge",
+      "description": "An explicit merge sync_mode, the server's default behavior made explicit.",
+      "input": "valid/sync-mode-merge.json"
+    },
+    {
+      "name": "empty-tools",
+      "description": "An empty tools array with an explicit sync_mode; a valid manifest that registers nothing.",
+      "input": "valid/empty-tools.json"
+    },
+    {
+      "name": "connector-plan",
+      "description": "A connector-binding tool with a full plan: closed object schemas, a resource operation whose id and parent references resolve against args_schema and context_schema, and a matching provider resource template.",
+      "input": "valid/connector-plan.json"
+    },
+    {
+      "name": "connector-resource-less",
+      "description": "A connector tool whose only operation has no resource block: it carries a literal provider_resource_template instead, and the tool declares no resource_types.",
+      "input": "valid/connector-resource-less.json"
+    },
+    {
+      "name": "multiple-tools",
+      "description": "Two harness-executor tools in file order, one explicitly disabled; duplicate-name detection is exercised by invalid/duplicate-tool-name.",
+      "input": "valid/multiple-tools.json"
+    }
+  ],
+  "invalid": [
+    {
+      "name": "missing-schema",
+      "description": "No schema member at all.",
+      "input": "invalid/missing-schema.json",
+      "defect": "schema is missing; the document is not a kei.tool-manifest/v4 manifest"
+    },
+    {
+      "name": "sync-mode-bogus",
+      "description": "sync_mode is neither replace nor merge.",
+      "input": "invalid/sync-mode-bogus.json",
+      "defect": "sync_mode must be one of replace or merge"
+    },
+    {
+      "name": "connector-without-plan",
+      "description": "A connector-binding tool with no plan member.",
+      "input": "invalid/connector-without-plan.json",
+      "defect": "a connector route requires a bounded plan and capabilities"
+    },
+    {
+      "name": "harness-with-plan",
+      "description": "A harness-executor tool that carries a plan.",
+      "input": "invalid/harness-with-plan.json",
+      "defect": "a harness route must omit connector fields and plan"
+    },
+    {
+      "name": "plan-operations-empty",
+      "description": "The plan's operations array is empty.",
+      "input": "invalid/plan-operations-empty.json",
+      "defect": "the plan requires between 1 and 32 operations"
+    },
+    {
+      "name": "plan-operation-undeclared-capability",
+      "description": "An operation names a capability that required_capabilities does not declare.",
+      "input": "invalid/plan-operation-undeclared-capability.json",
+      "defect": "operation capabilities must exactly match required_capabilities"
+    },
+    {
+      "name": "plan-operation-without-provider-input",
+      "description": "A plan operation omits provider_input.",
+      "input": "invalid/plan-operation-without-provider-input.json",
+      "defect": "every operation requires provider_input",
+      "server_error_code": "INVALID_ARGUMENT"
+    },
+    {
+      "name": "plan-template-stray-brace",
+      "description": "A resource template ends with an unmatched opening brace.",
+      "input": "invalid/plan-template-stray-brace.json",
+      "defect": "provider resource templates cannot contain stray braces",
+      "server_error_code": "INVALID_ARGUMENT"
+    },
+    {
+      "name": "plan-resource-without-template",
+      "description": "A resource operation with no provider_resource_template.",
+      "input": "invalid/plan-resource-without-template.json",
+      "defect": "a resource operation requires a provider resource template matching its resource and parent"
+    },
+    {
+      "name": "plan-resource-types-without-operations",
+      "description": "The tool declares resource_types but no operation carries a resource block.",
+      "input": "invalid/plan-resource-types-without-operations.json",
+      "defect": "resource_types are not allowed without resource operations"
+    },
+    {
+      "name": "plan-args-schema-not-object",
+      "description": "The plan's args_schema is not a closed object schema.",
+      "input": "invalid/plan-args-schema-not-object.json",
+      "defect": "args_schema and context_schema must be closed JSON-Schema objects"
+    },
+    {
+      "name": "duplicate-tool-name",
+      "description": "Two tools share the name local.echo.",
+      "input": "invalid/duplicate-tool-name.json",
+      "defect": "tool names must be unique within one manifest"
+    },
+    {
+      "name": "route-both-branches",
+      "description": "The route carries both harness_executor and connector_binding.",
+      "input": "invalid/route-both-branches.json",
+      "defect": "a route must contain exactly one branch"
+    },
+    {
+      "name": "unknown-top-level-field",
+      "description": "A top-level member the v4 manifest does not define.",
+      "input": "invalid/unknown-top-level-field.json",
+      "defect": "the v4 manifest accepts only schema, sync_mode and tools"
+    }
+  ]
+}

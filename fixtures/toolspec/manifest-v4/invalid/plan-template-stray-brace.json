@@ -1,0 +1,74 @@
+{
+  "schema": "kei.tool-manifest/v4",
+  "tools": [
+    {
+      "name": "github.get_issue",
+      "source": "github",
+      "operation_class": "read",
+      "service": "github",
+      "description": "Fetch one issue by number.",
+      "route": {
+        "connector_binding": {
+          "agent_id": "00000000-0000-0000-0000-000000000001",
+          "connector_id": "00000000-0000-0000-0000-000000000002"
+        }
+      },
+      "required_capabilities": ["issue.read"],
+      "resource_types": [
+        {
+          "type": "issue",
+          "parent_type": "repository"
+        }
+      ],
+      "plan": {
+        "args_schema": {
+          "type": "object",
+          "properties": {
+            "issue_number": {
+              "type": "integer"
+            }
+          },
+          "required": ["issue_number"],
+          "additionalProperties": false
+        },
+        "context_schema": {
+          "type": "object",
+          "properties": {
+            "repository": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 256,
+              "pattern": "^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$"
+            }
+          },
+          "required": ["repository"],
+          "additionalProperties": false
+        },
+        "operations": [
+          {
+            "id": "get-issue",
+            "capability": "issue.read",
+            "resource": {
+              "type": "issue",
+              "id": {
+                "from": "args",
+                "pointer": "/issue_number",
+                "type": "integer"
+              },
+              "parent": {
+                "type": "repository",
+                "id": {
+                  "from": "context",
+                  "field": "repository",
+                  "type": "string"
+                }
+              }
+            },
+            "provider_resource_template": "repos/{parent.id}/issues/{resource.id}/{",
+            "provider_input": {}
+          }
+        ]
+      }
+    }
+  ]
+}

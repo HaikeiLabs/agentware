@@ -1,0 +1,18 @@
+{
+  "schema": "kei.tool-manifest/v4",
+  "tools": [
+    {
+      "name": "local.echo",
+      "service": "codex",
+      "source": "codex",
+      "operation_class": "write",
+      "route": {
+        "harness_executor": {
+          "executor": "codex",
+          "registration": "local.echo"
+        }
+      },
+      "description": "Echo text back; no sync_mode member, so the server applies its default."
+    }
+  ]
+}
