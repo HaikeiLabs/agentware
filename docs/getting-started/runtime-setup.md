@@ -240,7 +240,7 @@ of code, arguments, and logs.
 
 As an alternative, keep a `tools.json` manifest in the
 [`kei.tool-manifest/v4` format](../tool-manifest-versions.md) and sync it with
-the CLI. This needs a `kei` release newer than v0.7.3.
+the CLI. This needs `kei` 0.8.0 or later.
 
 > **Warning:** by default a sync replaces. Every tool this runtime
 > installation registered that is not in the file is removed. To keep them,

@@ -59,7 +59,7 @@ registered.
   socket. See
   [runtime setup](getting-started/runtime-setup.md#register-tools-over-the-runtime-socket).
 - From a file: `kei harness sync --harness custom --manifest tools.json`. This
-  needs a `kei` release newer than v0.7.3.
+  needs `kei` 0.8.0 or later.
 
 ## Fields
 
