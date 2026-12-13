@@ -101,9 +101,11 @@ profiles:
     seed: 42
   kei-cf-qwen3.8-27b:
     # The same model as qwen3.8-27b above, at Qwen's thinking-mode sampling.
-    # The OpenAI wire sends no top_k.
+    # The OpenAI wire sends no top_k. Workers AI reasons at xhigh by default,
+    # which used up the reply budget before an answer; low keeps it short.
     backend: kei
     kei_model_profile: cf-qwen3.8-27b
+    reasoning_effort: low
     concurrency: 4
     temperature: 0.6
     top_p: 0.95

@@ -93,6 +93,7 @@ class BaseModelClient(ABC):
         max_tokens: int = 2048,
         seed: int | None = None,
         thinking: bool | None = None,
+        reasoning_effort: str | None = None,
         top_p: float | None = None,
         top_k: int | None = None,
     ) -> ModelResult: ...
@@ -119,6 +120,7 @@ class OpenAIClient(BaseModelClient):
         max_tokens: int = 2048,
         seed: int | None = None,
         thinking: bool | None = None,
+        reasoning_effort: str | None = None,
         top_p: float | None = None,
         top_k: int | None = None,
     ) -> ModelResult:
@@ -132,6 +134,12 @@ class OpenAIClient(BaseModelClient):
             payload["seed"] = seed
         if top_p is not None:
             payload["top_p"] = top_p
+        # Only when the profile sets them: OpenAI's API rejects unknown
+        # fields, and OpenAI-compatible hosts such as Workers AI read both.
+        if thinking is not None:
+            payload["chat_template_kwargs"] = thinking_template_kwargs(thinking)
+        if reasoning_effort is not None:
+            payload["reasoning_effort"] = reasoning_effort
 
         if tools:
             payload["tools"] = tools
@@ -196,6 +204,7 @@ class AnthropicClient(BaseModelClient):
         max_tokens: int = 2048,
         seed: int | None = None,
         thinking: bool | None = None,
+        reasoning_effort: str | None = None,
         top_p: float | None = None,
         top_k: int | None = None,
     ) -> ModelResult:
@@ -291,6 +300,7 @@ class OllamaClient(BaseModelClient):
         max_tokens: int = 2048,
         seed: int | None = None,
         thinking: bool | None = None,
+        reasoning_effort: str | None = None,
         top_p: float | None = None,
         top_k: int | None = None,
     ) -> ModelResult:
@@ -402,6 +412,7 @@ class VLLMClient(BaseModelClient):
         max_tokens: int = 2048,
         seed: int | None = None,
         thinking: bool | None = None,
+        reasoning_effort: str | None = None,
         top_p: float | None = None,
         top_k: int | None = None,
     ) -> ModelResult:
@@ -419,6 +430,8 @@ class VLLMClient(BaseModelClient):
             payload["top_k"] = top_k
         if thinking is not None:
             payload["chat_template_kwargs"] = thinking_template_kwargs(thinking)
+        if reasoning_effort is not None:
+            payload["reasoning_effort"] = reasoning_effort
 
         if tools:
             payload["tools"] = tools
@@ -488,6 +501,7 @@ class LlamaCPPClient(VLLMClient):
         max_tokens: int = 2048,
         seed: int | None = None,
         thinking: bool | None = None,
+        reasoning_effort: str | None = None,
         top_p: float | None = None,
         top_k: int | None = None,
     ) -> ModelResult:
@@ -505,6 +519,8 @@ class LlamaCPPClient(VLLMClient):
             payload["top_k"] = top_k
         if thinking is not None:
             payload["chat_template_kwargs"] = thinking_template_kwargs(thinking)
+        if reasoning_effort is not None:
+            payload["reasoning_effort"] = reasoning_effort
 
         if tools:
             payload["tools"] = tools

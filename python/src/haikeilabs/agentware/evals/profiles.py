@@ -52,6 +52,9 @@ class ModelProfile:
     thinking: bool | None = None
     """Turns the model's reasoning on or off on every request; ``None``
     leaves the server's default."""
+    reasoning_effort: str | None = None
+    """``reasoning_effort`` sent with every request (OpenAI-compatible
+    backends only); ``None`` sends none and leaves the server's default."""
     kei_model_profile: str = ""
     """The Kei model profile (id or display name); set only for ``backend: kei``."""
     kei_agent_id: str = ""
@@ -145,6 +148,11 @@ def resolve_endpoint(
     )
 
 
+# Values OpenAI-compatible servers take for ``reasoning_effort`` (OpenAI's
+# API, vLLM, Workers AI); each server accepts its own subset.
+REASONING_EFFORTS = frozenset({"none", "minimal", "low", "medium", "high", "xhigh"})
+
+
 def _kei_fields(name: str, raw: dict[str, Any]) -> tuple[ModelBackend, str, str]:
     """``(wire, kei_model_profile, kei_agent_id)`` of a ``backend: kei`` profile."""
     selector = raw.get("kei_model_profile")
@@ -219,6 +227,17 @@ def _profile(name: str, raw: Any) -> ModelProfile:
     thinking = raw.get("thinking")
     if thinking is not None and not isinstance(thinking, bool):
         raise ProfileError(f"profile {name!r}: thinking must be true or false")
+    reasoning_effort = raw.get("reasoning_effort")
+    if reasoning_effort is not None:
+        if reasoning_effort not in REASONING_EFFORTS:
+            raise ProfileError(
+                f"profile {name!r}: reasoning_effort must be one of {sorted(REASONING_EFFORTS)}"
+            )
+        if backend in (ModelBackend.ANTHROPIC, ModelBackend.OLLAMA):
+            raise ProfileError(
+                f"profile {name!r}: reasoning_effort needs an OpenAI-compatible backend, "
+                f"not {backend.value}"
+            )
     return ModelProfile(
         name=name,
         backend=backend,
@@ -231,6 +250,7 @@ def _profile(name: str, raw: Any) -> ModelProfile:
         top_p=None if top_p is None else float(top_p),
         top_k=top_k,
         thinking=thinking,
+        reasoning_effort=reasoning_effort,
         kei_model_profile=kei_model_profile,
         kei_agent_id=kei_agent_id,
     )

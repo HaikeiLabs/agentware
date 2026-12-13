@@ -146,6 +146,7 @@ def run_suites(args: argparse.Namespace) -> int:
         temperature=profile.temperature,
         seed=profile.seed,
         thinking=profile.thinking,
+        reasoning_effort=profile.reasoning_effort,
         top_p=profile.top_p,
         top_k=profile.top_k,
     )
@@ -177,7 +178,8 @@ def run_suites(args: argparse.Namespace) -> int:
     )
     print(
         f"=== {profile.name} ({endpoint.model}), jobs={jobs}, "
-        f"temperature={profile.temperature:g}{nucleus}, seed={seed}, thinking={thinking} ==="
+        f"temperature={profile.temperature:g}{nucleus}, seed={seed}, thinking={thinking}"
+        f"{f', reasoning_effort={profile.reasoning_effort}' if profile.reasoning_effort else ''} ==="
     )
     on_result = transcript_writer(Path(args.transcripts), endpoint.secrets) if args.transcripts else None
     try:
