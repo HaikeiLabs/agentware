@@ -430,9 +430,9 @@ def _v4_validate_plan(tool: dict[str, Any]) -> None:
         raise _fail("invalid_type", "plan requires between 1 and 32 operations")
 
     # Validate resource_types entries.
-    raw_resources = tool.get("resource_types")
     resources: list[dict[str, Any]] = []
-    if raw_resources is not None:
+    if "resource_types" in tool:
+        raw_resources = tool["resource_types"]
         if not isinstance(raw_resources, list):
             raise _fail("invalid_type", "resource_types must be an array")
         for entry in raw_resources:
@@ -469,15 +469,14 @@ def _v4_validate_plan(tool: dict[str, Any]) -> None:
             raise _fail("missing_field", "provider_input is required")
         _v4_bounded(op["provider_input"])
 
-        resource_value = op.get("resource")
-        if resource_value is None:
+        if "resource" not in op:
             # No resource: template must be literal (no braces).
             if "{" in template or "}" in template:
                 raise _fail("invalid_type", "literal template cannot contain braces")
             continue
 
         has_resource = True
-        resource = _v4_obj(resource_value)
+        resource = _v4_obj(op["resource"])
         _v4_fields(resource, {"type", "id", "parent"})
         res_type = _v4_str(resource.get("type"))
 

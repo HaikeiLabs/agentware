@@ -111,3 +111,18 @@ def test_a_boolean_max_items_is_rejected(max_items: bool) -> None:
     }
     with pytest.raises(ManifestV3Error, match="maxItems"):
         parse_manifest_v4(json.dumps(document))
+
+
+def test_a_null_resource_is_rejected() -> None:
+    """null is not "absent": only an omitted resource makes a literal template valid."""
+    document = json.loads((INDEX.parent / "valid" / "connector-resource-less.json").read_text())
+    document["tools"][0]["plan"]["operations"][0]["resource"] = None
+    with pytest.raises(ManifestV3Error, match="expected object"):
+        parse_manifest_v4(json.dumps(document))
+
+
+def test_null_resource_types_are_rejected() -> None:
+    document = json.loads((INDEX.parent / "valid" / "connector-resource-less.json").read_text())
+    document["tools"][0]["resource_types"] = None
+    with pytest.raises(ManifestV3Error, match="resource_types must be an array"):
+        parse_manifest_v4(json.dumps(document))
