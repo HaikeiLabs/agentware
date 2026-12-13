@@ -20,13 +20,13 @@ import json
 from pathlib import Path
 
 import pytest
-from conformance import record
 
 from haikeilabs.agentware.reasoning import (
     ReasoningAdapter,
     ReasoningError,
     ReasoningOptions,
 )
+from tests.conformance import record
 
 FIXTURES = Path(__file__).resolve().parents[2] / "fixtures"
 

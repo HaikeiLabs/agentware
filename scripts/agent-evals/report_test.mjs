@@ -206,3 +206,73 @@ test('the issue opened under an earlier threshold is reused and closed', async (
   assert.match(comment.body, /at or above 90% on every gating model/);
   assert.deepEqual([close.issue_number, close.state], [4, 'closed']);
 });
+
+// A serial profile (EVAL_SERIAL_PROFILES) runs every selected suite in one job,
+// at all repeats, so its requests never overlap across shards.
+const SERIAL = JSON.parse(setting('EVAL_SERIAL_PROFILES') ?? '[]');
+
+test('the Workers AI GLM profile runs serially, one eval at a time', () => {
+  assert.deepEqual(SERIAL, ['kei-cf-glm-5.3']);
+  const profiles = fs.readFileSync(path.join(ROOT, 'evals/model-profiles.yaml'), 'utf8');
+  const block = profiles.split(/\n(?=  [a-z0-9][a-z0-9._-]*:\n)/).find((b) => b.startsWith('  kei-cf-glm-5.3:'));
+  assert.match(block ?? '', /\n    concurrency: 1\n/);
+});
+
+test('the nightly gives a serial profile one shard with every suite at all repeats', async () => {
+  const { failed, outputs } = await run('scope', {
+    EVAL_KIND: 'agent', REPO_DIR: ROOT, EVENT_NAME: 'schedule', TUNING: 'false',
+    EVAL_SUITES: 'evals/suites/*.json', EVAL_REPEATS: '3', EVAL_SHARD_RUNS: '30',
+    EVAL_PROFILES: JSON.stringify(PROFILES), EVAL_SERIAL_PROFILES: JSON.stringify(SERIAL),
+    CF_EVAL_RUNNER: 'cf-runner',
+  }, {});
+  assert.equal(failed, null);
+  const include = JSON.parse(outputs.matrix).include;
+  const shards = Number(outputs.shards);
+  assert.ok(shards > 1, `expected several shards, got ${shards}`);
+  const suites = outputs.suites.split(' ').sort().join(' ');
+  for (const profile of PROFILES) {
+    const jobs = include.filter((j) => j.profile === profile);
+    if (SERIAL.includes(profile)) {
+      assert.deepEqual(jobs.map((j) => [j.shard, j.shards, j.repeats, j.suites]), [[1, 1, 3, suites]]);
+    } else {
+      assert.equal(jobs.length, shards);
+      assert.ok(jobs.every((j) => j.shards === shards));
+    }
+  }
+  assert.deepEqual(JSON.parse(outputs.profile_shards),
+    Object.fromEntries(PROFILES.map((p) => [p, SERIAL.includes(p) ? 1 : shards])));
+});
+
+test('the report expects one shard from a serial profile', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'agent-evals-'));
+  const comments = [];
+  const counts = Object.fromEntries(PROFILES.map((p) => [p, p === 'kei-gemini-flash' ? 1 : 2]));
+  try {
+    for (const profile of PROFILES) {
+      for (let k = 1; k <= counts[profile]; k++) {
+        const out = path.join(dir, `agent-evals-agent-${profile}-shard-${k}`);
+        fs.mkdirSync(out, { recursive: true });
+        fs.writeFileSync(path.join(out, 'status.json'), JSON.stringify({ status: 'ok' }));
+        // One shard holds every suite; two shards hold one suite each.
+        const suites = counts[profile] === 1 ? ['tools-1', 'tools-2'] : [`tools-${k}`];
+        fs.writeFileSync(path.join(out, 'benchmark.json'), JSON.stringify({ schema: 'haikei.eval-benchmark.v1',
+          results: suites.map((suite) => ({ suite, passed: 10, total: 10, errors: 0, cases: [] })) }));
+      }
+    }
+    const env = {
+      RESULTS_DIR: dir, EVAL_KIND: 'agent', EVAL_REPEATS: '1', EVAL_THRESHOLD: THRESHOLD,
+      PROFILES: JSON.stringify(PROFILES), REPORT_ONLY_PROFILES: REPORT_ONLY, SAME_REPO: 'true',
+      SCOPE_RESULT: 'success', SCOPE_MODE: 'all', SCOPE_SUITES: 'evals/suites/tools.json',
+      SCOPE_REASON: '', SCOPE_SHARDS: '2',
+    };
+    const github = { paginate: async () => [],
+      rest: { issues: { createComment: async ({ body }) => comments.push(body) } } };
+    const payload = { pull_request: { number: 1, head: { sha: 'abc1234def' } } };
+    const without = await run('report', env, { github, payload });
+    assert.match(without.failed ?? '', /kei-gemini-flash/);
+    const withMap = await run('report', { ...env, SCOPE_PROFILE_SHARDS: JSON.stringify(counts) }, { github, payload });
+    assert.equal(withMap.failed, null);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});

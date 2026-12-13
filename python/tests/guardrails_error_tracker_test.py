@@ -77,3 +77,26 @@ def test_set_thresholds():
 
     assert et._max_errors_per_tool == 10
     assert et._window_duration == timedelta(minutes=10)
+
+
+def _age_errors(et: ErrorTracker, session_id: str, by: timedelta) -> None:
+    for err in et._errors[session_id]:
+        err.timestamp -= by
+
+
+def test_blocked_tool_unblocks_after_the_window():
+    et = ErrorTracker(max_errors_per_tool=2, window_duration_minutes=5)
+    for _ in range(2):
+        et.record_error("session1", "tool1", {}, Exception("error"), ErrorCategory.UNKNOWN)
+
+    _age_errors(et, "session1", timedelta(minutes=4))
+    assert et.should_block_tool("session1", "tool1") is True
+
+    _age_errors(et, "session1", timedelta(minutes=2))
+    assert et.should_block_tool("session1", "tool1") is False
+
+    # An old error does not count towards the next block.
+    et.record_error("session1", "tool1", {}, Exception("error"), ErrorCategory.UNKNOWN)
+    assert et.should_block_tool("session1", "tool1") is False
+    et.record_error("session1", "tool1", {}, Exception("error"), ErrorCategory.UNKNOWN)
+    assert et.should_block_tool("session1", "tool1") is True
