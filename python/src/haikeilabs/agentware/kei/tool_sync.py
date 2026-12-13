@@ -49,8 +49,8 @@ from haikeilabs.agentware.toolspec import (
     MANIFEST_SCHEMA,
     MANIFEST_SCHEMA_V4,
     ToolSpec,
+    _serialize_v3,
     parse_manifest_v4,
-    serialize_tool_specs_v3,
     serialize_tool_specs_v4,
 )
 
@@ -269,7 +269,7 @@ def sync_tool_specs(
 
     Args:
         specs: The typed tool declarations, in registration order.
-        schema: ``"v4"`` (the default) or ``"v3"``. v4 serializes through
+        schema: ``"v4"`` (the default) or the deprecated ``"v3"``. v4 serializes through
             :func:`~haikeilabs.agentware.toolspec.serialize_tool_specs_v4`.
         sync_mode: ``"replace"`` (the default) removes catalog tools that are
             not in ``specs``; ``"merge"`` keeps them and needs v4, because a
@@ -289,7 +289,7 @@ def sync_tool_specs(
             raise ValueError("sync_mode must be replace or merge")
         if sync_mode == "merge":
             raise ValueError("sync_mode merge requires schema v4: a v3 sync always replaces")
-        document = serialize_tool_specs_v3(list(specs))
+        document = _serialize_v3(list(specs))
     return sync_tool_manifest(
         document,
         config,

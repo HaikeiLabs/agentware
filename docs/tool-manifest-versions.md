@@ -35,14 +35,14 @@ Every SDK uses `replace` unless you ask for `merge`:
 
 | SDK | Through the kei-proxy socket | Straight to Kei over HTTPS |
 | -- | -- | -- |
-| Python | `await client.register_tools(serialize_tool_specs(specs, sync_mode="merge"))` | `sync_tool_specs(specs, config, sync_mode="merge")` |
+| Python | `await register_tool_specs(client, specs, sync_mode="merge")` | `sync_tool_specs(specs, config, sync_mode="merge")` |
 | Go | `toolsync.SocketRegistrar` with `SyncMode: toolspec.SyncModeMerge` | `toolsync.SyncSpecs` with `Config.SyncMode` set to `toolspec.SyncModeMerge` |
 | Rust | `toolsync::register_with_mode(client, specs, SYNC_MODE_MERGE)` | `toolsync::sync_specs_with_mode(specs, config, expect_tools, SYNC_MODE_MERGE)` |
 | TypeScript | `registerToolSpecs(specs, client, { syncMode: "merge" })` | `syncToolSpecs(specs, config, { syncMode: "merge" })` |
 
-Python's `register_tool_specs` and the registry exporters always write
-`replace`. A manifest file or document you send yourself keeps its own
-`sync_mode`. Go refuses one that disagrees with a `Config.SyncMode` you set.
+The registry exporters always write `replace`. A manifest file or document you
+send yourself keeps its own `sync_mode`. Go refuses one that disagrees with a
+`Config.SyncMode` you set.
 
 ## Example: a tool your harness runs
 

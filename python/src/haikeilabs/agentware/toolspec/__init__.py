@@ -2,6 +2,7 @@
 
 import json
 import re
+import warnings
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -76,7 +77,15 @@ class ToolSpec:
         )
 
     def to_wire(self) -> dict[str, Any]:
-        """Validate runtime metadata and return this tool's manifest v3 entry."""
+        """Validate runtime metadata and return this tool's manifest v3 entry.
+
+        Deprecated: use :meth:`to_wire_v4`.
+        """
+        _warn_deprecated("ToolSpec.to_wire", "to_wire_v4")
+        return self._wire_v3()
+
+    def _wire_v3(self) -> dict[str, Any]:
+        """Return the v3 entry, which :meth:`to_wire_v4` builds on."""
         for field_name in ("service", "source", "operation_class", "route"):
             value = getattr(self, field_name)
             if value is None or value == "":
@@ -121,7 +130,7 @@ class ToolSpec:
         is returned loads again; a violation raises :class:`ValueError`, as a
         missing field does in :meth:`to_wire`.
         """
-        wire = self.to_wire()
+        wire = self._wire_v3()
         if self.plan is not None:
             wire["plan"] = self.plan
         try:
@@ -159,6 +168,15 @@ _V4_TOOL_FIELDS = {
 
 _HARNESS_ROUTE_FIELDS = {"executor", "registration"}
 _CONNECTOR_ROUTE_FIELDS = {"agent_id", "connector_id"}
+
+
+def _warn_deprecated(old: str, new: str) -> None:
+    """Warn the caller of the deprecated function that calls this one."""
+    warnings.warn(
+        f"{old} is deprecated; use {new}. The v3 function will be removed in a future release.",
+        DeprecationWarning,
+        stacklevel=3,
+    )
 
 
 def _fail(code: str, message: str) -> ManifestV3Error:
@@ -638,12 +656,19 @@ def load_manifest_v4(path: str | Path) -> list[ToolSpec]:
 def parse_manifest_v3(data: bytes | str) -> list[ToolSpec]:
     """Parse a kei.tool-manifest/v3 document into typed ToolSpecs.
 
+    Deprecated: use :func:`parse_manifest_v4`.
+
     Strict: unknown fields, wrong types, missing or empty required fields,
     unknown operation classes, malformed routes, and duplicate tool names
     all raise :class:`ManifestV3Error` with the README error code. Tools
     come back in file order. The error message names the rule, never the
     field's value.
     """
+    _warn_deprecated("parse_manifest_v3", "parse_manifest_v4")
+    return _parse_v3(data)
+
+
+def _parse_v3(data: bytes | str) -> list[ToolSpec]:
     try:
         document = json.loads(data)
     except ValueError:
@@ -672,10 +697,13 @@ def parse_manifest_v3(data: bytes | str) -> list[ToolSpec]:
 def load_manifest_v3(path: str | Path) -> list[ToolSpec]:
     """Read and parse a kei.tool-manifest/v3 file into typed ToolSpecs.
 
+    Deprecated: use :func:`load_manifest_v4`.
+
     A missing or unreadable file raises the platform OSError (e.g.
     FileNotFoundError); document problems raise :class:`ManifestV3Error`.
     """
-    return parse_manifest_v3(Path(path).read_bytes())
+    _warn_deprecated("load_manifest_v3", "load_manifest_v4")
+    return _parse_v3(Path(path).read_bytes())
 
 
 def serialize_tool_specs(specs: list[ToolSpec], *, sync_mode: str = "replace") -> dict[str, Any]:
@@ -694,8 +722,16 @@ def serialize_tool_specs(specs: list[ToolSpec], *, sync_mode: str = "replace") -
 
 
 def serialize_tool_specs_v3(specs: list[ToolSpec]) -> dict[str, Any]:
-    """Serialize and validate runtime-routed ToolSpecs as a v3 manifest (legacy)."""
-    return {"schema": MANIFEST_SCHEMA, "tools": [spec.to_wire() for spec in specs]}
+    """Serialize and validate runtime-routed ToolSpecs as a v3 manifest (legacy).
+
+    Deprecated: use :func:`serialize_tool_specs`.
+    """
+    _warn_deprecated("serialize_tool_specs_v3", "serialize_tool_specs")
+    return _serialize_v3(specs)
+
+
+def _serialize_v3(specs: list[ToolSpec]) -> dict[str, Any]:
+    return {"schema": MANIFEST_SCHEMA, "tools": [spec._wire_v3() for spec in specs]}
 
 
 def serialize_tool_specs_v4(specs: list[ToolSpec], *, sync_mode: str = "replace") -> dict[str, Any]:
@@ -706,9 +742,17 @@ def serialize_tool_specs_v4(specs: list[ToolSpec], *, sync_mode: str = "replace"
     return serialize_tool_specs(specs, sync_mode=sync_mode)
 
 
-async def register_tool_specs(client: ToolRegistrar, specs: list[ToolSpec]) -> dict[str, Any]:
-    """Serialize and register ToolSpecs through the runtime Unix socket client."""
-    return await client.register_tools(serialize_tool_specs(specs))
+async def register_tool_specs(
+    client: ToolRegistrar, specs: list[ToolSpec], *, sync_mode: str = "replace"
+) -> dict[str, Any]:
+    """Serialize and register ToolSpecs through the runtime Unix socket client.
+
+    ``sync_mode`` is ``replace`` (the default), which removes the tools this
+    installation registered earlier that are not in ``specs``, or ``merge``,
+    which keeps them; anything else raises :class:`ValueError` before
+    anything is sent.
+    """
+    return await client.register_tools(serialize_tool_specs(specs, sync_mode=sync_mode))
 
 
 __all__ = [
