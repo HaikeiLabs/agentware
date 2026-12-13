@@ -276,3 +276,20 @@ test('the report expects one shard from a serial profile', async () => {
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+// On a runner without its own AWS identity (the Cloudflare pool), the eval
+// runner reads the Workers AI model key by reference with the role session
+// that the kei-cf-* job assumed; no other profile gets it.
+test('the run step reads kei-cf model keys with the assumed role session', () => {
+  const start = WORKFLOW.indexOf('      - name: Run agent suites');
+  const end = WORKFLOW.indexOf('\n      - name: ', start + 10);
+  assert.ok(start > 0 && end > start, 'no Run agent suites step');
+  const step = WORKFLOW.slice(start, end);
+  for (const [name, output] of [['CF_AWS_ACCESS_KEY_ID', 'aws-access-key-id'],
+    ['CF_AWS_SECRET_ACCESS_KEY', 'aws-secret-access-key'], ['CF_AWS_SESSION_TOKEN', 'aws-session-token']]) {
+    assert.ok(step.includes(`${name}: \${{ steps.cf-aws.outputs.${output} }}`), name);
+  }
+  const guard = step.indexOf('if [[ "$PROFILE" == kei-cf-* && -n "${CF_AWS_ACCESS_KEY_ID:-}" ]]; then');
+  assert.ok(guard > 0, 'the session is exported only for kei-cf-* profiles');
+  assert.ok(step.indexOf('export AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY AWS_SESSION_TOKEN', guard) > guard);
+});
