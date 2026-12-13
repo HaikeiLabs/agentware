@@ -5,11 +5,15 @@ import {
   KeiProxyAuthorizeClient,
   KeiProxySocketAuthorizationClient,
   KeiProxySocketAuthorizeClient,
+  TOOL_MANIFEST_V3_MEDIA_TYPE,
+  TOOL_MANIFEST_V4_MEDIA_TYPE,
   ToolManifestSyncConfig,
   bypassesProxy,
   manifestToolCount,
   selectAuthorizationClient,
   syncToolManifest,
+  syncToolSpecs,
+  type ToolSpec,
 } from "../src/index.js";
 
 const TOKEN = "kei_rt_unit-canary-token-0123456789";
@@ -176,34 +180,96 @@ describe("selectAuthorizationClient", () => {
 });
 
 describe("v4 sync contract", () => {
-  it.each([
-    [{}, "missing acknowledgement"],
-    [{ "X-Kei-Tool-Manifest-Schema": "kei.tool-manifest/v3", "X-Kei-Supported-Tool-Manifest-Schemas": "kei.tool-manifest/v4" }, "wrong schema"],
-    [{ "X-Kei-Tool-Manifest-Schema": "kei.tool-manifest/v4", "X-Kei-Supported-Tool-Manifest-Schemas": "kei.tool-manifest/v3" }, "unsupported schema"],
-  ])("rejects %s (%s) without retry", async (headers) => {
-    let requests = 0;
-    const server = createServer((req, res) => { requests++; req.resume(); res.writeHead(200, headers).end(); });
-    const address = await listen(server);
-    try {
-      const config = new ToolManifestSyncConfig({ controlPlaneUrl: `http://${address}`, token: TOKEN, attempts: 2, env: {} });
-      await expect(syncToolManifest({ schema: "kei.tool-manifest/v4", tools: [{ name: "x" }] }, config)).rejects.toThrow();
-      expect(requests).toBe(1);
-    } finally { await close(server); }
-  });
-  it("sends v4 headers and rejects invalid mode or v3 before a request", async () => {
-    const requests: string[] = [];
-    const server = createServer((req, res) => {
-      requests.push(`${req.headers.accept} ${req.headers["content-type"]}`);
-      req.resume();
-      res.writeHead(200, { "X-Kei-Tool-Manifest-Schema": "kei.tool-manifest/v4", "X-Kei-Supported-Tool-Manifest-Schemas": "kei.tool-manifest/v3, kei.tool-manifest/v4" }).end();
+  const V4_ACK = {
+    "X-Kei-Tool-Manifest-Schema": "kei.tool-manifest/v4",
+    "X-Kei-Supported-Tool-Manifest-Schemas": "kei.tool-manifest/v3, kei.tool-manifest/v4",
+  };
+  const V3_MANIFEST = { schema: "kei.tool-manifest/v3", tools: [{ name: "x" }] };
+  const SPEC: ToolSpec = {
+    name: "local.echo",
+    description: "Echo",
+    parameters: {},
+    service: "local",
+    source: "local",
+    operation_class: "read",
+    route: { harness_executor: { executor: "host", registration: "echo" } },
+  };
+  let server: Server;
+  let config: ToolManifestSyncConfig;
+  let headers: Record<string, string>;
+  let requests: Array<{ accept?: string; type?: string; body: any }>;
+
+  beforeEach(async () => {
+    headers = V4_ACK;
+    requests = [];
+    server = createServer((req, res) => {
+      let text = "";
+      req.on("data", (chunk) => (text += chunk));
+      req.on("end", () => {
+        requests.push({ accept: req.headers.accept, type: req.headers["content-type"], body: JSON.parse(text) });
+        res.writeHead(200, headers).end();
+      });
     });
     const address = await listen(server);
-    try {
-      const config = new ToolManifestSyncConfig({ controlPlaneUrl: `http://${address}`, token: TOKEN, env: {} });
-      await expect(syncToolManifest({ schema: "kei.tool-manifest/v4", sync_mode: "bogus", tools: [{ name: "x" }] }, config)).rejects.toThrow();
-      await expect(syncToolManifest({ ...MANIFEST, schema: "kei.tool-manifest/v3" }, config)).rejects.toThrow();
-      await syncToolManifest({ schema: "kei.tool-manifest/v4", tools: [{ name: "x" }] }, config);
-      expect(requests).toEqual(["application/vnd.kei.tool-manifest.v4+json application/vnd.kei.tool-manifest.v4+json"]);
-    } finally { await close(server); }
+    config = new ToolManifestSyncConfig({ controlPlaneUrl: `http://${address}`, token: TOKEN, attempts: 2, env: {} });
+  });
+  afterEach(() => close(server));
+
+  it.each([
+    ["missing acknowledgement", {}],
+    ["wrong schema", { ...V4_ACK, "X-Kei-Tool-Manifest-Schema": "kei.tool-manifest/v3" }],
+    ["unsupported schema", { ...V4_ACK, "X-Kei-Supported-Tool-Manifest-Schemas": "kei.tool-manifest/v3" }],
+  ])("rejects a v4 answer with %s without retry", async (_name, answer) => {
+    headers = answer;
+    await expect(syncToolManifest(MANIFEST, config)).rejects.toThrow("v4 not acknowledged");
+    expect(requests).toHaveLength(1);
+  });
+
+  it("sends a v4 document unchanged with the v4 media type", async () => {
+    await syncToolManifest({ ...MANIFEST, sync_mode: "merge" }, config);
+    expect(requests).toEqual([
+      { accept: TOOL_MANIFEST_V4_MEDIA_TYPE, type: TOOL_MANIFEST_V4_MEDIA_TYPE, body: { ...MANIFEST, sync_mode: "merge" } },
+    ]);
+  });
+
+  it("still sends a v3 document with the v3 media type and needs no acknowledgement", async () => {
+    headers = {};
+    await expect(syncToolManifest(V3_MANIFEST, config)).resolves.toMatchObject({ sent: true });
+    expect(requests).toEqual([
+      { accept: TOOL_MANIFEST_V3_MEDIA_TYPE, type: TOOL_MANIFEST_V3_MEDIA_TYPE, body: V3_MANIFEST },
+    ]);
+  });
+
+  it.each([
+    ["an unknown schema", { ...MANIFEST, schema: "kei.tool-manifest/v5" }, "unsupported tool manifest schema"],
+    ["a bad sync_mode", { ...MANIFEST, sync_mode: "bogus" }, "sync_mode must be replace or merge"],
+    ["a null sync_mode", { ...MANIFEST, sync_mode: null }, "sync_mode must be replace or merge"],
+    ["sync_mode on v3", { ...V3_MANIFEST, sync_mode: "merge" }, "must not carry sync_mode"],
+  ])("refuses %s before any request", async (_name, manifest, message) => {
+    await expect(syncToolManifest(manifest, config)).rejects.toThrow(message);
+    expect(requests).toEqual([]);
+  });
+
+  it.each([
+    ["replace by default", undefined, "replace"],
+    ["replace", { syncMode: "replace" as const }, "replace"],
+    ["merge", { syncMode: "merge" as const }, "merge"],
+  ])("syncToolSpecs sends %s", async (_name, options, expected) => {
+    await syncToolSpecs([SPEC], config, options);
+    expect(requests.map((r) => r.body)).toEqual([
+      { schema: "kei.tool-manifest/v4", sync_mode: expected, tools: [expect.objectContaining({ name: "local.echo" })] },
+    ]);
+  });
+
+  it("syncToolSpecs refuses a bad sync mode before any request", async () => {
+    await expect(syncToolSpecs([SPEC], config, { syncMode: "upsert" as "merge" })).rejects.toThrow(
+      "sync_mode must be replace or merge",
+    );
+    expect(requests).toEqual([]);
+  });
+
+  it("merge does not make an empty spec list sendable", async () => {
+    await expect(syncToolSpecs([], config, { syncMode: "merge" })).rejects.toThrow("empty manifest");
+    expect(requests).toEqual([]);
   });
 });

@@ -10,6 +10,7 @@ export interface ToolSpec {
   required_capabilities?: string[];
   resource_types?: ResourceType[];
   enabled?: boolean;
+  /** Bounded execution plan: required on a connector route in v4, refused on a harness route. */
   plan?: Record<string, unknown>;
 }
 
@@ -42,6 +43,7 @@ export {
   parseManifestV3,
 } from "./manifest-v3.js";
 
+/** @deprecated The legacy v3 document; use `ToolManifestV4`. */
 export interface ToolManifestV3 {
   schema: "kei.tool-manifest/v3";
   tools: ToolManifestV3Entry[];
@@ -59,7 +61,7 @@ export interface ToolManifestV3Entry {
   enabled: boolean;
 }
 
-/** @deprecated Serialize legacy v3 ToolSpecs. */
+/** @deprecated Serialize ToolSpecs as a legacy v3 manifest; use `serializeToolSpecs`. */
 export function serializeManifestV3(
   specs: readonly ToolSpec[],
 ): ToolManifestV3 {
@@ -101,7 +103,7 @@ export function serializeToolSpec(spec: ToolSpec): ToolManifestV3Entry {
   };
   if ("connector_binding" in spec.route) {
     const binding = spec.route.connector_binding;
-    if (!binding.agent_id.trim() || !binding.connector_id.trim()) {
+    if (!hasText(binding?.agent_id) || !hasText(binding?.connector_id)) {
       throw new Error(
         "connector_binding agent_id and connector_id are required",
       );
@@ -115,7 +117,7 @@ export function serializeToolSpec(spec: ToolSpec): ToolManifestV3Entry {
     if (spec.resource_types?.length) base.resource_types = spec.resource_types;
   } else {
     const harness = spec.route.harness_executor;
-    if (!harness.executor.trim() || !harness.registration.trim()) {
+    if (!hasText(harness?.executor) || !hasText(harness?.registration)) {
       throw new Error(
         "harness_executor executor and registration are required",
       );
@@ -127,6 +129,11 @@ export function serializeToolSpec(spec: ToolSpec): ToolManifestV3Entry {
     }
   }
   return base;
+}
+
+/** Registration metadata can come from untyped callers, so check the type too. */
+function hasText(value: unknown): boolean {
+  return typeof value === "string" && value.trim() !== "";
 }
 
 /** Convert a ToolSpec to the existing LLM request ToolDefinition shape. */
@@ -142,7 +149,10 @@ export function toolSpecToToolDefinition(spec: ToolSpec): {
   };
 }
 
-export { registerToolSpecs } from "./registrar.js";
+export {
+  registerToolSpecs,
+  type RegisterToolSpecsOptions,
+} from "./registrar.js";
 
 export {
   MANIFEST_SCHEMA_V4,

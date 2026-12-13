@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { KeiProxySocketAuthorizeClient } from "../src/index.js";
 import type { KeiProxyAuthorizeRequest } from "../src/index.js";
-import { registerToolSpecs } from "../src/toolspec/index.js";
+import { registerToolSpecs, serializeManifestV3 } from "../src/toolspec/index.js";
 
 const request: KeiProxyAuthorizeRequest = {
   userId: "ignored-not-session-identity", tool: "github.read", action: "read", resource: "repo:x/y",
@@ -259,6 +259,21 @@ describe("KeiProxySocketAuthorizeClient", () => {
         description: "Read a sample", enabled: true,
       }],
     }]);
+    await registerToolSpecs(specs, client, { syncMode: "merge" });
+    expect(registrations[1]).toMatchObject({ schema: "kei.tool-manifest/v4", sync_mode: "merge" });
+    await expect(registerToolSpecs(specs, client, { syncMode: "upsert" as "merge" })).rejects.toThrow("sync_mode must be replace or merge");
+    expect(registrations).toHaveLength(2);
+  });
+
+  test("still registers an explicit v3 manifest and refuses other schemas", async () => {
+    const manifest = serializeManifestV3([{
+      name: "sample.read", description: "Read a sample", parameters: {}, service: "sample", source: "sample",
+      operation_class: "read", route: { harness_executor: { executor: "sample", registration: "sample.read" } },
+    }]);
+    await client.registerToolManifest(manifest);
+    expect(registrations).toEqual([manifest]);
+    await expect(client.registerToolManifest({ ...manifest, schema: "kei.tool-manifest/v2" } as never)).rejects.toThrow("unsupported tool manifest schema");
+    expect(registrations).toHaveLength(1);
   });
 
   test("does not infer identity and denies missing identity/token", async () => {

@@ -8,11 +8,15 @@
  * catalog, so a harness registers its tools before it serves:
  * `PUT $KEI_RUNTIME_CONTROL_PLANE_URL/api/v1/runtime/tools` with the
  * `application/vnd.kei.tool-manifest.v4+json` document, authenticated with
- * `KEI_RUNTIME_TOKEN`.
+ * `KEI_RUNTIME_TOKEN`. A legacy v3 document is sent with the v3 media type.
  *
- * - The PUT *replaces* the installation's tools, so a manifest with no tools
- *   is never sent: it would unregister every tool. When tools are expected
- *   that is an error; when they are not, the sync is skipped.
+ * - By default the PUT *replaces* the installation's tools: registered tools
+ *   absent from the manifest are removed. A v4 manifest with
+ *   `sync_mode: "merge"` keeps them. A manifest with no tools is never sent:
+ *   when tools are expected that is an error; when they are not, the sync is
+ *   skipped.
+ * - A v4 PUT must be acknowledged by the response headers. One that is not
+ *   fails at once: it is never retried and never falls back to v3.
  * - A network failure or non-2xx answer is retried with exponential backoff;
  *   once the attempts run out `ToolManifestSyncError` is thrown, and the
  *   harness should refuse to serve.
@@ -31,9 +35,18 @@ import {
 import { request as httpsRequest } from "node:https";
 import { connect as tlsConnect } from "node:tls";
 import type { Socket } from "node:net";
-import { serializeToolSpecsV4, type ToolSpec } from "../toolspec/index.js";
+import {
+  MANIFEST_SCHEMA_V3,
+  MANIFEST_SCHEMA_V4,
+  serializeToolSpecsV4,
+  type SyncMode,
+  type ToolSpec,
+} from "../toolspec/index.js";
 
 export const TOOLS_PATH = "/api/v1/runtime/tools";
+/** @deprecated Sent for legacy v3 documents; new registrations use v4. */
+export const TOOL_MANIFEST_V3_MEDIA_TYPE =
+  "application/vnd.kei.tool-manifest.v3+json";
 export const TOOL_MANIFEST_V4_MEDIA_TYPE =
   "application/vnd.kei.tool-manifest.v4+json";
 export const RUNTIME_CONTROL_PLANE_URL_ENV = "KEI_RUNTIME_CONTROL_PLANE_URL";
@@ -195,13 +208,26 @@ export interface SyncToolManifestOptions {
   logger?: ToolSyncLogger;
 }
 
+export interface SyncToolSpecsOptions extends SyncToolManifestOptions {
+  /**
+   * `replace` (the default) removes registered tools that are not in the specs;
+   * `merge` keeps them.
+   */
+  syncMode?: SyncMode;
+}
+
 /** The number of entries in the manifest's `tools` list (0 when absent). */
 export function manifestToolCount(manifest: string | JsonObject): number {
   const tools = parseManifest(manifest).tools;
   return Array.isArray(tools) ? tools.length : 0;
 }
 
-/** Register `manifest` (a tool manifest v4, as JSON text or an object) with Kei, replacing its tools. */
+/**
+ * Register `manifest` (JSON text or an object) with Kei. Its `schema` selects
+ * the media type: v4, or the deprecated v3. A v4 document's `sync_mode` decides
+ * whether registered tools absent from it are removed (`replace`, also when the
+ * field is absent) or kept (`merge`); v3 always replaces.
+ */
 export async function syncToolManifest(
   manifest: string | JsonObject,
   config: ToolManifestSyncConfig,
@@ -212,14 +238,6 @@ export async function syncToolManifest(
     options.sleep ??
     ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
   const document = parseManifest(manifest);
-  if (document.schema !== "kei.tool-manifest/v4")
-    throw new ToolManifestSyncError("unsupported tool manifest schema");
-  if (
-    document.sync_mode !== undefined &&
-    document.sync_mode !== "replace" &&
-    document.sync_mode !== "merge"
-  )
-    throw new ToolManifestSyncError("sync_mode must be replace or merge");
   const count = Array.isArray(document.tools) ? document.tools.length : 0;
   if (count === 0) {
     if (expectTools) {
@@ -234,12 +252,13 @@ export async function syncToolManifest(
     return { sent: false, toolCount: 0, counts: {} };
   }
 
+  const mediaType = mediaTypeFor(document);
   const token = config.token();
   const body = JSON.stringify(document);
   const headers: OutgoingHttpHeaders = {
     Authorization: `Bearer ${token}`,
-    "Content-Type": TOOL_MANIFEST_V4_MEDIA_TYPE,
-    Accept: TOOL_MANIFEST_V4_MEDIA_TYPE,
+    "Content-Type": mediaType,
+    Accept: mediaType,
     "Content-Length": Buffer.byteLength(body),
   };
   const attempts = Math.max(1, config.attempts);
@@ -249,13 +268,12 @@ export async function syncToolManifest(
       const response = await put(config, headers, body);
       if (response.status >= 200 && response.status < 300) {
         if (
-          response.schema !== "kei.tool-manifest/v4" ||
-          !response.supported
-            .split(",")
-            .map((item) => item.trim())
-            .includes("kei.tool-manifest/v4")
+          mediaType === TOOL_MANIFEST_V4_MEDIA_TYPE &&
+          !acknowledgesV4(response)
         ) {
-          throw new ToolManifestSyncError("v4 not acknowledged");
+          throw new ToolManifestSyncError(
+            `PUT ${TOOLS_PATH}: v4 not acknowledged by the response headers`,
+          );
         }
         const counts = parseCounts(response.body);
         const summary =
@@ -293,13 +311,13 @@ export async function syncToolManifest(
 }
 
 /** Serialize and sync typed ToolSpecs using the same v4 request as syncToolManifest. */
-export function syncToolSpecs(
+export async function syncToolSpecs(
   specs: readonly ToolSpec[],
   config: ToolManifestSyncConfig,
-  options: SyncToolManifestOptions = {},
+  options: SyncToolSpecsOptions = {},
 ): Promise<ToolManifestSyncResult> {
   return syncToolManifest(
-    JSON.stringify(serializeToolSpecsV4(specs)),
+    JSON.stringify(serializeToolSpecsV4(specs, options.syncMode)),
     config,
     options,
   );
@@ -320,6 +338,34 @@ export function bypassesProxy(host: string, noProxy: string): boolean {
     if (name === entry || name.endsWith(`.${entry}`)) return true;
   }
   return false;
+}
+
+/** Pick the media type from the schema, refusing what could not be understood. */
+function mediaTypeFor(document: JsonObject): string {
+  const mode = document.sync_mode;
+  if (document.schema === MANIFEST_SCHEMA_V3) {
+    if (mode !== undefined)
+      throw new ToolManifestSyncError(
+        `a ${MANIFEST_SCHEMA_V3} manifest must not carry sync_mode`,
+      );
+    return TOOL_MANIFEST_V3_MEDIA_TYPE;
+  }
+  if (document.schema !== MANIFEST_SCHEMA_V4)
+    throw new ToolManifestSyncError(
+      `unsupported tool manifest schema: expected ${MANIFEST_SCHEMA_V4} or ${MANIFEST_SCHEMA_V3}`,
+    );
+  if (mode !== undefined && mode !== "replace" && mode !== "merge")
+    throw new ToolManifestSyncError("sync_mode must be replace or merge");
+  return TOOL_MANIFEST_V4_MEDIA_TYPE;
+}
+
+function acknowledgesV4(response: Answer): boolean {
+  return (
+    response.schema === MANIFEST_SCHEMA_V4 &&
+    response.supported
+      .split(",")
+      .some((item) => item.trim() === MANIFEST_SCHEMA_V4)
+  );
 }
 
 function parseManifest(manifest: string | JsonObject): JsonObject {
