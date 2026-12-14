@@ -5,6 +5,7 @@ manifest — the existing str/Mapping callers keep their behaviour.
 """
 
 import json
+import warnings
 from pathlib import Path
 from typing import Any
 
@@ -163,6 +164,13 @@ def test_sync_tool_specs_with_schema_v3_sends_a_v3_document() -> None:
     rec = Recorder()
     sync_tool_specs(specs(), config(), schema="v3", transport=rec.transport)
     assert json.loads(rec.requests[0].content) == serialize_tool_specs_v3(specs())
+
+
+def test_sync_tool_specs_does_not_emit_deprecation_warnings_from_the_sdk_itself() -> None:
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", DeprecationWarning)
+        sync_tool_specs(specs(), config(), schema="v3", transport=Recorder().transport)
+        sync_tool_specs(specs(), config(), transport=Recorder().transport)
 
 
 def test_sync_tool_specs_refuses_merge_on_v3() -> None:

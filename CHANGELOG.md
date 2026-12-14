@@ -5,7 +5,7 @@ one shared version across npm, PyPI, Go and crates.io.
 
 ## Unreleased
 
-## [0.21.0] - 2026-12-12
+## [0.21.0] - 2026-12-13
 
 ### Breaking changes
 
