@@ -718,7 +718,7 @@ var newSDKInstanceID = func() string {
 }
 
 // sdkVersion is set at build time or inferred.
-var sdkVersion = "0.20.0"
+var sdkVersion = "0.21.0"
 
 // timeNow is overridable in tests.
 var timeNow = time.Now

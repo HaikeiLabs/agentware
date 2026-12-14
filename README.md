@@ -179,6 +179,7 @@ with each SDK release:
 <!-- compat:begin -->
 | agentware SDK | kei-proxy (minimum) | kei-cli (minimum) |
 | --- | --- | --- |
+| 0.21.0 | v0.17.0 | 0.8.0 |
 | 0.20.0 | v0.13.0 | 0.6.0 |
 | 0.19.0 | v0.12.2 | 0.6.0 |
 | 0.18.1 | v0.11.0 | 0.6.0 |
@@ -202,7 +203,8 @@ release. Earlier feature floors still apply to older proxies:
 runtime agent identity needs kei-proxy 0.1.11 or later, and the runtime-link
 heartbeat flags need 0.1.12 or later. kei-proxy releases older than the
 minimum above are not tested against this SDK release. ToolSpec registration
-over the socket requires kei-proxy v0.3.0 or later.
+over the socket requires kei-proxy v0.3.0 or later, and v0.8.0 or later for
+`kei.tool-manifest/v4`, the default from Agentware 0.21.0.
 
 ## Quick start (Python)
 

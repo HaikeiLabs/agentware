@@ -366,9 +366,9 @@ def test_put_tools_v3_returns_counts() -> None:
         assert resp.getheader("Content-Type") == "application/json"
         assert resp.getheader("X-Kei-Tool-Manifest-Schema") == "kei.tool-manifest/v3"
         assert resp.getheader("X-Kei-Supported-Tool-Manifest-Schemas") is not None
-        # The supported-schemas header advertises the single supported format
+        # The supported-schemas header lists every supported format
         supported = resp.getheader("X-Kei-Supported-Tool-Manifest-Schemas")
-        assert supported == "kei.tool-manifest/v3"
+        assert supported == "kei.tool-manifest/v3, kei.tool-manifest/v4"
 
         assert resp_body.get("added") == 2
         assert resp_body.get("updated") == 0
@@ -425,6 +425,45 @@ def test_put_tools_v3_rejects_missing_schema_field() -> None:
         _stop_stub(proc)
 
 
+def _put_tools(schema: str, accept: str) -> tuple[int, http.client.HTTPMessage, dict]:
+    proc, port = _start_stub()
+    try:
+        conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+        conn.request(
+            "PUT",
+            "/api/v1/runtime/tools",
+            body=json.dumps({"schema": schema, "tools": [{"name": "echo"}]}),
+            headers={**_headers_with_token(), "Accept": f"application/json, {accept}"},
+        )
+        resp = conn.getresponse()
+        return resp.status, resp.headers, json.loads(resp.read())
+    finally:
+        _stop_stub(proc)
+
+
+def test_put_tools_v4_is_acknowledged() -> None:
+    """kei-proxy 0.17.0 sends every registration as v4 and requires this acknowledgement."""
+    status, headers, body = _put_tools(
+        "kei.tool-manifest/v4", "application/vnd.kei.tool-manifest.v4+json"
+    )
+    assert status == 200, body
+    assert headers["X-Kei-Tool-Manifest-Schema"] == "kei.tool-manifest/v4"
+    assert headers["X-Kei-Supported-Tool-Manifest-Schemas"] == (
+        "kei.tool-manifest/v3, kei.tool-manifest/v4"
+    )
+    assert headers["Content-Type"] == "application/json"
+    assert body == {"added": 1, "updated": 0, "removed": 0, "unchanged": 0}
+
+
+def test_put_tools_v4_rejects_v3_accept() -> None:
+    """The Accept media type must match the manifest's schema."""
+    status, _, body = _put_tools(
+        "kei.tool-manifest/v4", "application/vnd.kei.tool-manifest.v3+json"
+    )
+    assert status == 400
+    assert body["error"] == "missing_protocol_proposal"
+
+
 def test_put_tools_rejects_unsupported_manifest_schema() -> None:
     proc, port = _start_stub()
     try:
@@ -443,7 +482,7 @@ def test_put_tools_rejects_unsupported_manifest_schema() -> None:
         body = json.loads(resp.read())
         assert resp.status == 400
         assert body["error"] == "unsupported_schema"
-        assert body["supported_schemas"] == ["kei.tool-manifest/v3"]
+        assert body["supported_schemas"] == ["kei.tool-manifest/v3", "kei.tool-manifest/v4"]
     finally:
         _stop_stub(proc)
 
