@@ -606,9 +606,26 @@ jobs:
           PROFILES_FILE: ${{ steps.probe.outputs.profiles_file }}
           BASE_URL: ${{ steps.probe.outputs.base_url }}
           JOBS: ${{ steps.probe.outputs.jobs }}
+          # kei-cf-* only (empty elsewhere): the role session the job assumed.
+          CF_AWS_ACCESS_KEY_ID: ${{ steps.cf-aws.outputs.aws-access-key-id }}
+          CF_AWS_SECRET_ACCESS_KEY: ${{ steps.cf-aws.outputs.aws-secret-access-key }}
+          CF_AWS_SESSION_TOKEN: ${{ steps.cf-aws.outputs.aws-session-token }}
         run: |
           shopt -s globstar nullglob
           cd "$GITHUB_WORKSPACE/_eval/repo"
+          # kei-cf-*: the runner reads the Workers AI model key by reference
+          # (AWS Secrets Manager) with the default credential chain. On the
+          # Cloudflare pool the runner has no AWS identity of its own, so it
+          # uses the role session this job assumed; the role reads only the
+          # model key and the runtime credential.
+          if [[ "$PROFILE" == kei-cf-* && -n "${CF_AWS_ACCESS_KEY_ID:-}" ]]; then
+            AWS_ACCESS_KEY_ID=$CF_AWS_ACCESS_KEY_ID
+            AWS_SECRET_ACCESS_KEY=$CF_AWS_SECRET_ACCESS_KEY
+            AWS_SESSION_TOKEN=$CF_AWS_SESSION_TOKEN
+            export AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY AWS_SESSION_TOKEN
+            export AWS_REGION=us-east-1 AWS_DEFAULT_REGION=us-east-1
+          fi
+          unset CF_AWS_ACCESS_KEY_ID CF_AWS_SECRET_ACCESS_KEY CF_AWS_SESSION_TOKEN
           # kei-cf-*: the socket's kei-proxy runs as the Cloudflare evals
           # installation and accepts only its credential, not the one a
           # runner may set for its own daemon. The kei-proxy step left it in
