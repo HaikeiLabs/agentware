@@ -1017,12 +1017,32 @@ class TestProfiles:
             ("top_k: true", "top_k"),
             ("thinking: 0", "thinking"),
             ("thinking: 'false'", "thinking"),
+            ("reasoning_effort: 1", "reasoning_effort"),
+            ("reasoning_effort: ''", "reasoning_effort"),
+            ("reasoning_effort: extreme", "reasoning_effort"),
         ],
     )
     def test_rejects_bad_sampling(self, tmp_path: Path, field: str, message: str) -> None:
         body = f"profiles:\n  p: {{backend: vllm, model: m, base_url_env: E, {field}}}\n"
         with pytest.raises(ProfileError, match=message):
             load_profiles(_profiles(tmp_path, body))
+
+    def test_reasoning_effort_is_read(self, tmp_path: Path) -> None:
+        body = "profiles:\n  p: {backend: openai, model: m, base_url_env: E, reasoning_effort: medium}\n"
+        assert load_profiles(_profiles(tmp_path, body))["p"].reasoning_effort == "medium"
+
+    @pytest.mark.parametrize("backend", ["anthropic", "ollama"])
+    def test_reasoning_effort_needs_an_openai_compatible_backend(
+        self, tmp_path: Path, backend: str
+    ) -> None:
+        # Those clients have no such field: refuse it rather than drop it.
+        body = f"profiles:\n  p: {{backend: {backend}, model: m, base_url_env: E, reasoning_effort: low}}\n"
+        with pytest.raises(ProfileError, match="reasoning_effort"):
+            load_profiles(_profiles(tmp_path, body))
+
+    def test_the_workers_ai_qwen_profile_reasons_at_low_effort(self) -> None:
+        profiles = load_profiles(REPO_ROOT / "evals" / "model-profiles.yaml")
+        assert profiles["kei-cf-qwen3.8-27b"].reasoning_effort == "low"
 
     def test_ignores_fields_for_other_runners(self, tmp_path: Path) -> None:
         path = _profiles(
@@ -1594,7 +1614,11 @@ class TestSampling:
         assert sent[1]["chat_template_kwargs"] == {"enable_thinking": True, "thinking": True}
         assert "chat_template_kwargs" not in sent[2]
 
-    def test_openai_client_sends_no_template_kwargs(self, monkeypatch: pytest.MonkeyPatch) -> None:
+    def test_openai_client_sends_template_kwargs_only_when_thinking_is_set(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # OpenAI-compatible hosts such as Workers AI read enable_thinking; a
+        # profile without thinking sends nothing, which OpenAI's API needs.
         from haikeilabs.agentware.evals.models import create_model_client
 
         sent: list[dict[str, Any]] = []
@@ -1602,10 +1626,28 @@ class TestSampling:
             "haikeilabs.agentware.evals.models.urllib.request.urlopen",
             lambda req, timeout=0: (sent.append(json.loads(req.data)), _WireResp(self.REPLY))[1],
         )
-        create_model_client(ModelBackend.OPENAI, "m", "http://stub/v1").complete(
-            [{"role": "user", "content": "x"}], thinking=False
+        client = create_model_client(ModelBackend.OPENAI, "m", "http://stub/v1")
+        client.complete([{"role": "user", "content": "x"}], thinking=False)
+        client.complete([{"role": "user", "content": "x"}])
+        assert sent[0]["chat_template_kwargs"] == {"enable_thinking": False, "thinking": False}
+        assert "chat_template_kwargs" not in sent[1]
+
+    @pytest.mark.parametrize("backend", ["openai", "vllm", "llamacpp", "lmstudio"])
+    def test_openai_compatible_clients_send_reasoning_effort_only_when_set(
+        self, backend: str, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from haikeilabs.agentware.evals.models import create_model_client
+
+        sent: list[dict[str, Any]] = []
+        monkeypatch.setattr(
+            "haikeilabs.agentware.evals.models.urllib.request.urlopen",
+            lambda req, timeout=0: (sent.append(json.loads(req.data)), _WireResp(self.REPLY))[1],
         )
-        assert "chat_template_kwargs" not in sent[0]
+        client = create_model_client(ModelBackend(backend), "m", "http://stub/v1")
+        client.complete([{"role": "user", "content": "x"}], reasoning_effort="low")
+        client.complete([{"role": "user", "content": "x"}])
+        assert sent[0]["reasoning_effort"] == "low"
+        assert "reasoning_effort" not in sent[1]
 
     def test_ollama_sends_sampling_in_options(self, monkeypatch: pytest.MonkeyPatch) -> None:
         from haikeilabs.agentware.evals.models import OllamaClient
@@ -1651,7 +1693,7 @@ class TestSampling:
             tmp_path,
             "profiles:\n  stub: {backend: vllm, model: stub-model, "
             "base_url_env: EVAL_STUB_BASE_URL, temperature: 0.6, top_p: 0.95, top_k: 20, seed: 7, "
-            "thinking: true}\n",
+            "thinking: true, reasoning_effort: low}\n",
         )
         out = tmp_path / "out"
         argv = [
@@ -1676,6 +1718,7 @@ class TestSampling:
             body["chat_template_kwargs"] == {"enable_thinking": True, "thinking": True}
             for body in sent
         )
+        assert all(body["reasoning_effort"] == "low" for body in sent)
         (result,) = json.loads((out / "benchmark.json").read_text())["results"]
         assert (result["passed"], result["total"]) == (3, 3)
         assert result["cases"] == [
