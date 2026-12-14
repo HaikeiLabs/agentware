@@ -306,6 +306,14 @@ if os.environ.get("FAKE_CONTROL_PLANE_BUNDLE") == "operation-plan":
 POLICY_BUNDLE_BYTES: bytes = json.dumps(POLICY_BUNDLE, indent=2).encode("utf-8")
 POLICY_BUNDLE_ETAG = '"sha256:' + hashlib.sha256(POLICY_BUNDLE_BYTES).hexdigest() + '"'
 
+# Tool-manifest schemas the stub accepts, and the media type each one needs in
+# Accept. kei-proxy 0.17.0 and later send every registration as v4; older
+# releases send the harness's own version.
+TOOL_MANIFEST_MEDIA_TYPES = {
+    "kei.tool-manifest/v3": "application/vnd.kei.tool-manifest.v3+json",
+    "kei.tool-manifest/v4": "application/vnd.kei.tool-manifest.v4+json",
+}
+
 # Serializes appends to FAKE_CONTROL_PLANE_AUDIT_LOG across handler threads.
 _AUDIT_LOG_LOCK = threading.Lock()
 
@@ -596,44 +604,33 @@ class Handler(http.server.BaseHTTPRequestHandler):
         schema = manifest.get("schema", "")
         tools: list[Any] = manifest.get("tools", [])
 
-        if schema == "kei.tool-manifest/v3":
-            if not self._accepts("application/vnd.kei.tool-manifest.v3+json"):
-                return self._send_json(
-                    400,
-                    {
-                        "error": "missing_protocol_proposal",
-                        "message": (
-                            "Accept header must include the v3 protocol media type: "
-                            "application/vnd.kei.tool-manifest.v3+json"
-                        ),
-                    },
-                )
-            self._send_raw(
-                200,
-                json.dumps(
-                    {
-                        "added": len(tools),
-                        "updated": 0,
-                        "removed": 0,
-                        "unchanged": 0,
-                    }
-                ).encode(),
-                headers={
-                    "Content-Type": "application/json",
-                    "X-Kei-Tool-Manifest-Schema": "kei.tool-manifest/v3",
-                    "X-Kei-Supported-Tool-Manifest-Schemas": (
-                        "kei.tool-manifest/v3"
-                    ),
+        if schema not in TOOL_MANIFEST_MEDIA_TYPES:
+            return self._send_json(
+                400,
+                {
+                    "error": "unsupported_schema",
+                    "supported_schemas": list(TOOL_MANIFEST_MEDIA_TYPES),
+                    "message": f"Unrecognized manifest schema: {schema!r}",
                 },
             )
-            return
 
+        media_type = TOOL_MANIFEST_MEDIA_TYPES[schema]
+        if not self._accepts(media_type):
+            return self._send_json(
+                400,
+                {
+                    "error": "missing_protocol_proposal",
+                    "message": f"Accept header must include {media_type}",
+                },
+            )
         self._send_json(
-            400,
-            {
-                "error": "unsupported_schema",
-                "supported_schemas": ["kei.tool-manifest/v3"],
-                "message": f"Unrecognized manifest schema: {schema!r}",
+            200,
+            {"added": len(tools), "updated": 0, "removed": 0, "unchanged": 0},
+            headers={
+                "X-Kei-Tool-Manifest-Schema": schema,
+                "X-Kei-Supported-Tool-Manifest-Schemas": ", ".join(
+                    TOOL_MANIFEST_MEDIA_TYPES
+                ),
             },
         )
 

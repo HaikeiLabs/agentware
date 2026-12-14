@@ -179,7 +179,7 @@ with each SDK release:
 <!-- compat:begin -->
 | agentware SDK | kei-proxy (minimum) | kei-cli (minimum) |
 | --- | --- | --- |
-| 0.21.0 | v0.13.0 | 0.6.4 |
+| 0.21.0 | v0.17.0 | 0.8.0 |
 | 0.20.0 | v0.13.0 | 0.6.0 |
 | 0.19.0 | v0.12.2 | 0.6.0 |
 | 0.18.1 | v0.11.0 | 0.6.0 |

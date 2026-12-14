@@ -332,6 +332,7 @@ class EvalRunner:
         temperature: float = 0.0,
         seed: int | None = None,
         thinking: bool | None = None,
+        reasoning_effort: str | None = None,
         top_p: float | None = None,
         top_k: int | None = None,
         client_factory: Callable[[str], BaseModelClient] | None = None,
@@ -351,6 +352,7 @@ class EvalRunner:
         self.temperature = temperature
         self.seed = seed
         self.thinking = thinking
+        self.reasoning_effort = reasoning_effort
         self.top_p = top_p
         self.top_k = top_k
         self.client_factory = client_factory
@@ -637,6 +639,8 @@ class EvalRunner:
             sampling["seed"] = self.seed
         if self.thinking is not None:
             sampling["thinking"] = self.thinking
+        if self.reasoning_effort is not None:
+            sampling["reasoning_effort"] = self.reasoning_effort
         return sampling
 
     def preflight(self, model: str) -> None:

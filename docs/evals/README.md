@@ -238,9 +238,20 @@ server's default.
 `thinking` switches the model's reasoning on or off on every request. The
 vLLM, LM Studio and llama.cpp clients send `chat_template_kwargs` with
 `enable_thinking` (Qwen's template) and `thinking` (DeepSeek V4's), both set to
-the profile's value. Each template ignores the other's key. Ollama gets
-`think`. The OpenAI and Anthropic clients send nothing. `top_p` and `top_k`
-go to every client that accepts them; OpenAI's API has no `top_k`.
+the profile's value. Each template ignores the other's key. The OpenAI
+client (also the default wire of a `backend: kei` profile) sends the same
+`chat_template_kwargs`, but only when the profile sets `thinking`, because
+OpenAI's own API rejects unknown fields; OpenAI-compatible hosts such as
+Workers AI read it. Ollama gets `think`. The Anthropic client sends nothing.
+`top_p` and `top_k` go to every client that accepts them; OpenAI's API has no
+`top_k`.
+
+`reasoning_effort` (`none`, `minimal`, `low`, `medium`, `high` or `xhigh`)
+is sent as is on every request by the OpenAI, vLLM, LM Studio and llama.cpp
+clients; each server accepts its own subset. Unset, nothing is sent and the
+server's default applies. An Anthropic or Ollama profile with it is refused,
+not silently ignored. Workers AI reasons at `xhigh` by default, which can use
+up the reply budget before the model answers; `kei-cf-qwen3.8-27b` sets `low`.
 
 Add a model by adding one entry. The endpoints are shared with other
 workers, so use `--jobs 1` unless you hold the host.
@@ -271,7 +282,7 @@ profiles:
 | `model` | Optional pin. Kei names the model; if this is set and differs, the run is blocked. |
 
 `base_url_env` is not allowed on a Kei profile. The sampling fields
-(`temperature`, `top_p`, `top_k`, `seed`, `thinking`) and `concurrency` work
+(`temperature`, `top_p`, `top_k`, `seed`, `thinking`, `reasoning_effort`) and `concurrency` work
 as for native profiles.
 
 **How the model is resolved.** The runner talks to `kei-proxy serve` over its

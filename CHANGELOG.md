@@ -5,11 +5,21 @@ one shared version across npm, PyPI, Go and crates.io.
 
 ## Unreleased
 
-## [0.21.0] - 2026-12-13
+## [0.21.0] - 2026-12-14
 
 ### Breaking changes
 
-`kei.tool-manifest/v4` is now the default tool manifest in all four SDKs: export, serialize, sync, socket registration and lint. See `docs/tool-manifest-versions.md`. v4 needs a control plane that acknowledges it and, for registration over the runtime socket, kei-proxy 0.8.0 or later.
+This release requires kei-proxy 0.17.0 or later, and kei-cli 0.8.0 or later, which bundles it. The previous minimums were kei-proxy 0.13.0 and kei-cli 0.6.0. With kei-proxy 0.13.0 to 0.16.0, the control plane does not store the audit record when a credential is released to a named tool. kei-proxy 0.16.1 fixes that; records skipped before the upgrade are not sent again. See the kei-proxy changelog. `KEI_PROXY_VERSION` is v0.17.0.
+
+Review these kei-proxy changes before you upgrade from 0.13.0:
+
+- Upgrade a self-hosted control plane first. It must accept `kei.tool-manifest/v4`, accept `subject_source`, `connector_id` and `connector_capability` on decision records, and serve connector credential locations to the runtime. An older one rejects tool registrations or decision records, and kei-proxy drops the rejected records.
+- An agent that uses the runtime without its own sign-in acts as the installation owner. Policies for the owner's Kei groups, both permits and denies, now apply to its calls to registered tools.
+- kei-proxy sends every tool registration to the control plane as v4. It upgrades a v3 manifest from an older harness, but refuses a v3 tool with a `connector_binding` route, because v4 needs a plan.
+- If your organization has an active audit encryption key, decision records now carry shell commands, encrypted to that key. Without a key, commands are still not recorded.
+- The shell policy parser accepts newlines between commands and trailing comments, which it denied before. Each line is still checked against policy. Shell deny reasons now start with the stage that decided them, so update anything that matches their text.
+
+`kei.tool-manifest/v4` is now the default tool manifest in all four SDKs: export, serialize, sync, socket registration and lint. See `docs/tool-manifest-versions.md`. v4 needs a control plane that acknowledges it.
 
 All languages:
 
@@ -62,6 +72,7 @@ Custom operation clients:
 - Python: the runtime socket client opens service-principal sessions, so a headless bot can act as a Kei service principal instead of a user. Pass `KeiProxyServicePrincipalIdentity(name=...)` or `(id=...)` to `open_session`, or `service_principal=` to `KeiProxySocketAuthorizationClient` or `select_authorization_client`, which also reads `KEI_SERVICE_PRINCIPAL_NAME` or `KEI_SERVICE_PRINCIPAL_ID`. It needs the runtime socket and never falls back to the `kei-proxy authorize` subprocess. Go, TypeScript and Rust do not have this yet.
 - The operation runners (Go, Python, TypeScript) execute Snowflake queries. For a SQL operation (`database.query.run`) over the database connector's `snowflake_key_pair` connection, the runner authorizes and releases as usual, parses the released key pair, mints a short-lived JWT in the harness, and hands the call a Snowflake SQL API connection. When the platform sends no base URL, it comes from the account. A malformed key pair fails before any provider call with an error that never contains the credential. SQL over a DSN is still `unsupported_connection`. Go's `connectors/snowflake` adds `ParseKeyPair`, `KeyPair.AccountURL`, `KeyPair.JWT` and `KeyPair.TokenSource`. The connector contracts pin moves to 0.22.0 in all three.
 - Python evals: the runner retries a model request rate limited with HTTP 429. It waits for the server's `Retry-After`, otherwise for an exponential backoff with full jitter (at most 60 seconds per wait), and gives up after 6 requests in all. Only 429 is retried: every other status, including the other 4xx, and every transport error fails at once, as before. The HTTP clients raise `ModelHTTPError` (a `RuntimeError` with the same `HTTP <status>: <body>` message) carrying `status` and `retry_after`. The benchmark counts retries in the additive v1 fields `results[].retries` and `results[].cases[].retries`.
+- Python evals: a model profile can set `reasoning_effort` (`none`, `minimal`, `low`, `medium`, `high` or `xhigh`), which the OpenAI, vLLM, LM Studio and llama.cpp clients send on every request. An Anthropic or Ollama profile that sets it is refused. The OpenAI client now also sends `thinking` through `chat_template_kwargs` when the profile sets it.
 
 ### Deprecated
 
