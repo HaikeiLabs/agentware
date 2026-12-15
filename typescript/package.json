@@ -32,7 +32,7 @@
     "build": "tsc",
     "check:package": "node scripts/check-package.mjs",
     "test": "node --experimental-vm-modules node_modules/jest/bin/jest.js",
-    "lint": "eslint src --ext .ts",
+    "lint": "eslint src",
     "format": "prettier --write \"src/**/*.ts\""
   },
   "keywords": [
@@ -48,6 +48,7 @@
     }
   ],
   "devDependencies": {
+    "@eslint/js": "^10.0.1",
     "@types/jest": "^30.0.0",
     "@typescript-eslint/eslint-plugin": "^8.75.0",
     "@typescript-eslint/parser": "^8.75.0",

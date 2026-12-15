@@ -57,7 +57,7 @@ export async function runInference(
 
   const currentMessages: Message[] = [...messages];
 
-  let lastResponse: Response | null = null;
+  let lastResponse: Response | null;
   let toolCallCounter = 0;
   let attempts = 0;
 

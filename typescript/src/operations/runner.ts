@@ -352,6 +352,9 @@ export class OperationRunner {
         error instanceof UnsupportedConnection
       )
         throw error;
+      // The cause is dropped on purpose: it can carry connector or
+      // credential detail that must not reach the caller.
+      // eslint-disable-next-line preserve-caught-error
       throw new Error("Operation execution failed");
     } finally {
       try {
