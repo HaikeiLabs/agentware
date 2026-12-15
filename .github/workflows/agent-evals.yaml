@@ -181,7 +181,7 @@ jobs:
       matrix: ${{ steps.select.outputs.matrix }}
     steps:
       # Full history for the merge base; no pull request code runs here.
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           path: _eval/repo
           fetch-depth: 0
@@ -419,13 +419,13 @@ jobs:
           jq -n --arg p "$PROFILE" --arg k "$EVAL_KIND" \
             '{profile:$p, kind:$k, status:"incomplete", message:"the eval job ended before recording a result"}' > "$OUT/status.json"
 
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           path: _eval/repo
           persist-credentials: false
 
       - name: Check out the grader
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           repository: ${{ env.EVAL_KIND == 'agent' && 'HaikeiLabs/agentware' || 'HaikeiLabs/skills' }}
           ref: ${{ env.EVAL_RUNNER_REF }}
