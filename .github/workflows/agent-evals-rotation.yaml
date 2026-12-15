@@ -1,0 +1,66 @@
+# Hourly agent-evals rotation: each run evaluates the next slice of every
+# model profile's suites, and the rolling 24-hour score per suite x model is
+# the record (HaikeiLabs/github-workflows, README "Agent evals rotation").
+# The pull request gate (agent-evals.yaml) is unchanged.
+#
+# kei-cf-glm-5.3 shares Workers AI's per-account GLM limit (20 requests a
+# minute) with the skills and kei rotations. It runs in its own UTC hours
+# only, and only when no GLM eval job is queued or running here or in
+# HaikeiLabs/skills (both public, so either can see the other). The private
+# kei repository's GLM hours are kept apart from these.
+name: Agent evals rotation
+
+on:
+  schedule:
+    # Hourly, away from the top of the hour.
+    - cron: "11 * * * *"
+  workflow_dispatch:
+    inputs:
+      hour:
+        description: Run as this UTC hour (0-23); empty uses the clock
+        default: ""
+      only-profiles:
+        description: Only these profiles (comma-separated); empty means all
+        default: ""
+
+permissions: {}
+
+# One rotation run at a time; a late run waits rather than overlapping.
+concurrency:
+  group: agent-evals-rotation
+  cancel-in-progress: false
+
+jobs:
+  rotation:
+    uses: HaikeiLabs/github-workflows/.github/workflows/agent-evals-rotation.yml@9799f492ca81c37a96c053c10d285353e63f7f56
+    permissions:
+      contents: read
+      actions: read
+      issues: write
+      id-token: write
+    with:
+      workflows-ref: 9799f492ca81c37a96c053c10d285353e63f7f56
+      kind: agent
+      suites: evals/suites/*.json
+      profiles: '["kei-gemini-flash", "kei-bedrock-qwen3-coder", "kei-cf-glm-5.3", "kei-cf-qwen3.8-27b"]'
+      report-only-profiles: '["kei-bedrock-qwen3-coder"]'
+      # GLM: every suite in one slice, three hours a day = three runs per case.
+      rate-limited-profiles: '{"kei-cf-glm-5.3": {"hours": "1,6,11", "slices": 1, "watch": ["HaikeiLabs/skills"]}}'
+      # The Cloudflare eval pool takes rotation jobs once its allowlist does;
+      # until then AGENT_EVALS_ROTATION_CF_RUNNER is unset and they run on
+      # kei-agent-evals-kei, which runs a kei-proxy as well.
+      runners: >-
+        {"kei-cf-*": "${{ vars.AGENT_EVALS_ROTATION_CF_RUNNER || 'kei-agent-evals-kei' }}",
+         "*": "kei-agent-evals-kei"}
+      # agentware 0.21.0 (#431): reasoning_effort on OpenAI-compatible wires (#432).
+      grader-repository: HaikeiLabs/agentware
+      grader-ref: 94347ecca02c3907f057547b668a7ab36b321e27
+      agent-extras: evals,aws
+      oidc-profiles: kei-cf-*
+      oidc-environment: agent-evals-cf
+      aws-role-arn: ${{ vars.AGENT_EVALS_CF_ROLE_ARN }}
+      kei-runtime-secret-id: kei/ci/agent-evals/cf-runtime-token
+      kei-control-plane-url: https://runtime.haikeilabs.com
+      threshold: "0.90"
+      hour: ${{ inputs.hour }}
+      only-profiles: ${{ inputs.only-profiles }}
