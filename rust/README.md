@@ -25,7 +25,7 @@ language supports.
 
 ## Development
 
-The workspace MSRV is Rust 1.85.0. From this directory, run:
+The workspace MSRV is Rust 1.88.0. From this directory, run:
 
 ```sh
 cargo fmt --all -- --check
