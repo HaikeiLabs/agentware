@@ -129,10 +129,6 @@ updates:
       - dependencies
     commit-message:
       prefix: "chore(deps)"
-    ignore:
-      # sha2 0.11 needs a newer rustc than the pinned 1.85 MSRV.
-      - dependency-name: sha2
-        update-types: ["version-update:semver-major", "version-update:semver-minor"]
     groups:
       cargo-minor-patch:
         update-types:
