@@ -250,6 +250,8 @@ export class Client {
   readonly #baseUrl: string;
   readonly #socketPath: string;
   readonly #timeoutMs: number;
+  // Accepted for API compatibility; not read yet.
+  // eslint-disable-next-line no-unused-private-class-members
   readonly #sseTimeoutMs: number;
   readonly #env: Record<string, string | undefined>;
   #baseUrlLoopbackValidated = false;

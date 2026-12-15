@@ -208,7 +208,7 @@ class RuntimeLinkImpl implements RuntimeLink {
       }
       if (this.controller.signal.aborted) return;
       this.transition("starting");
-      let failure: FailureClass = "runtime_unavailable";
+      let failure: FailureClass;
       try {
         failure = await this.runChild();
       } catch (e) {

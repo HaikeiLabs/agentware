@@ -321,7 +321,7 @@ function inRange(v: number, lo: number, hi: number): boolean {
 }
 
 function validateControlPlaneUrl(raw: string): void {
-  let ok = false;
+  let ok: boolean;
   try {
     const u = new URL(raw);
     ok =
