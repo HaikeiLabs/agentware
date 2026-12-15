@@ -41,8 +41,6 @@ CANONICAL_PROFILES = REPO_ROOT / "evals" / "model-profiles.yaml"
 KEI_CI_PROFILES = (
     "kei-gemini-flash",
     "kei-bedrock-qwen3-coder",
-    "kei-glm-5.3-flash",
-    "kei-qwen3.8-27b",
     "kei-cf-glm-5.3",
     "kei-cf-qwen3.8-27b",
 )
@@ -920,18 +918,20 @@ class TestProfiles:
         assert got == {
             "kei-gemini-flash": ("gemini-flash", ModelBackend.OPENAI, 2, None),
             "kei-bedrock-qwen3-coder": ("qwen3-coder-480b", ModelBackend.OPENAI, 2, None),
-            "kei-glm-5.3-flash": ("glm-5.3-flash", ModelBackend.VLLM, 2, True),
-            "kei-qwen3.8-27b": ("qwen3.8-27b", ModelBackend.LLAMACPP, 1, True),
             "kei-cf-glm-5.3": ("cf-glm-5.3", ModelBackend.OPENAI, 1, None),
             "kei-cf-qwen3.8-27b": ("cf-qwen3.8-27b", ModelBackend.OPENAI, 4, None),
         }
         assert all(profiles[n].is_kei and profiles[n].base_url_env == "" for n in KEI_CI_PROFILES)
+        # The Kei profiles of the self-hosted GLM and Qwen hosts are retired:
+        # the Workers AI profiles replaced them.
+        assert "kei-glm-5.3-flash" not in profiles
+        assert "kei-qwen3.8-27b" not in profiles
         # Qwen keeps its thinking-mode sampling; the others sample greedily.
-        qwen = profiles["kei-qwen3.8-27b"]
-        assert (qwen.temperature, qwen.top_p, qwen.top_k, qwen.seed) == (0.6, 0.95, 20, 42)
+        qwen = profiles["kei-cf-qwen3.8-27b"]
+        assert (qwen.temperature, qwen.top_p, qwen.seed) == (0.6, 0.95, 42)
         assert all(
             (profiles[n].temperature, profiles[n].seed) == (0.0, 42)
-            for n in ("kei-bedrock-qwen3-coder", "kei-glm-5.3-flash")
+            for n in ("kei-bedrock-qwen3-coder", "kei-cf-glm-5.3")
         )
         # Gemini's OpenAI-compatible endpoint rejects a `seed` field (HTTP 400
         # INVALID_ARGUMENT, "Unknown name \"seed\""), so its profile has none.
