@@ -619,7 +619,10 @@ fn tool_args_digest(args: &Value) -> String {
             }
         }
     }
-    format!("{:x}", Sha256::digest(ascii.as_bytes()))
+    Sha256::digest(ascii.as_bytes())
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
 }
 
 /// Compact JSON with object keys sorted at every nesting level — byte for byte

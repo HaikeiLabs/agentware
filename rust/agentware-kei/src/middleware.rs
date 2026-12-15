@@ -260,7 +260,10 @@ pub fn argument_digest(args: &Value) -> String {
     } else {
         "{}".into()
     };
-    format!("{:x}", Sha256::digest(canonical.as_bytes()))
+    Sha256::digest(canonical.as_bytes())
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
 }
 
 #[cfg(test)]
