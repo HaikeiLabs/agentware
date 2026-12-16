@@ -1,0 +1,24 @@
+# Re-runs an "Agent evals" run once when one of its eval shards lost its
+# self-hosted runner (Spot reclaim or drain, OOM kill): the failed jobs of
+# attempt 1 run again, and a shard that recorded a result keeps it ("Reuse
+# this shard's earlier result" in agent-evals.yaml), so a score failure stays
+# a failure. Logic and tests: HaikeiLabs/github-workflows
+# agent-evals-rerun-lost.yml (README, "Agent evals: re-run lost shards").
+name: Agent evals re-run lost shards
+
+on:
+  workflow_run:
+    workflows: ["Agent evals"]
+    types: [completed]
+
+permissions: {}
+
+jobs:
+  rerun-lost:
+    if: github.event.workflow_run.conclusion == 'failure' && github.event.workflow_run.run_attempt == 1
+    uses: HaikeiLabs/github-workflows/.github/workflows/agent-evals-rerun-lost.yml@d1f1386f263106d13ec268df623b7dfc22ff79bb
+    permissions:
+      actions: write
+      checks: read
+    with:
+      workflows-ref: d1f1386f263106d13ec268df623b7dfc22ff79bb # the same SHA as in uses
