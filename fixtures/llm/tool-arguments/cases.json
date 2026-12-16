@@ -1,0 +1,104 @@
+[
+  {
+    "name": "valid object is unchanged",
+    "arguments": "{\"issue_number\": 412}",
+    "finish_reason": "tool_calls",
+    "expected": {"arguments": {"issue_number": 412}, "repaired": false}
+  },
+  {
+    "name": "valid empty object is unchanged",
+    "arguments": "{}",
+    "finish_reason": "tool_calls",
+    "expected": {"arguments": {}, "repaired": false}
+  },
+  {
+    "name": "valid nested object is unchanged",
+    "arguments": "{\"filter\": {\"state\": \"open\"}}",
+    "finish_reason": "tool_calls",
+    "expected": {"arguments": {"filter": {"state": "open"}}, "repaired": false}
+  },
+  {
+    "name": "bedrock mantle: integer value, final brace dropped",
+    "arguments": "{\"issue_number\": 412",
+    "finish_reason": "tool_calls",
+    "expected": {"arguments": {"issue_number": 412}, "repaired": true}
+  },
+  {
+    "name": "bedrock mantle: string values, final brace dropped",
+    "arguments": "{\"entity\": \"contact\", \"record_id\": \"cust-9981\"",
+    "finish_reason": "tool_calls",
+    "expected": {"arguments": {"entity": "contact", "record_id": "cust-9981"}, "repaired": true}
+  },
+  {
+    "name": "bedrock mantle: three keys, final brace dropped",
+    "arguments": "{\"title\": \"Fix login timeout\", \"head\": \"fix/login-timeout\", \"base\": \"main\"",
+    "finish_reason": "tool_calls",
+    "expected": {"arguments": {"title": "Fix login timeout", "head": "fix/login-timeout", "base": "main"}, "repaired": true}
+  },
+  {
+    "name": "bedrock mantle: mixed values, final brace dropped",
+    "arguments": "{\"in_minutes\": 20, \"text\": \"take the bread out\"",
+    "finish_reason": "tool_calls",
+    "expected": {"arguments": {"in_minutes": 20, "text": "take the bread out"}, "repaired": true}
+  },
+  {
+    "name": "bedrock mantle: no arguments, only the opening brace",
+    "arguments": "{",
+    "finish_reason": "tool_calls",
+    "expected": {"arguments": {}, "repaired": true}
+  },
+  {
+    "name": "nested object missing only the outer brace",
+    "arguments": "{\"filter\": {\"state\": \"open\"}",
+    "finish_reason": "tool_calls",
+    "expected": {"arguments": {"filter": {"state": "open"}}, "repaired": true}
+  },
+  {
+    "name": "truncated by the token limit is not repaired",
+    "arguments": "{\"issue_number\": 41",
+    "finish_reason": "length",
+    "expected": {"error": true}
+  },
+  {
+    "name": "unclosed object without a tool_calls finish is not repaired",
+    "arguments": "{\"issue_number\": 412",
+    "finish_reason": "stop",
+    "expected": {"error": true}
+  },
+  {
+    "name": "two missing braces still fail",
+    "arguments": "{\"filter\": {\"state\": \"open\"",
+    "finish_reason": "tool_calls",
+    "expected": {"error": true}
+  },
+  {
+    "name": "unterminated string still fails",
+    "arguments": "{\"text\": \"take the bread",
+    "finish_reason": "tool_calls",
+    "expected": {"error": true}
+  },
+  {
+    "name": "trailing comma still fails",
+    "arguments": "{\"issue_number\": 412,",
+    "finish_reason": "tool_calls",
+    "expected": {"error": true}
+  },
+  {
+    "name": "single-quoted python dict still fails",
+    "arguments": "{'issue_number': 412}",
+    "finish_reason": "tool_calls",
+    "expected": {"error": true}
+  },
+  {
+    "name": "unclosed array still fails",
+    "arguments": "[1, 2",
+    "finish_reason": "tool_calls",
+    "expected": {"error": true}
+  },
+  {
+    "name": "trailing text after an object still fails",
+    "arguments": "{\"issue_number\": 412} extra",
+    "finish_reason": "tool_calls",
+    "expected": {"error": true}
+  }
+]

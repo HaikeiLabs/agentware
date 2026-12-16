@@ -143,7 +143,7 @@ func (b *serverBackend) Complete(ctx context.Context, req *Request) (*Response, 
 	}
 
 	choice := result.Choices[0]
-	toolCalls, err := fromWireToolCalls(choice.Message.ToolCalls)
+	toolCalls, err := fromWireToolCalls(choice.Message.ToolCalls, choice.FinishReason)
 	if err != nil {
 		return nil, fmt.Errorf("failed to decode tool calls: %w", err)
 	}

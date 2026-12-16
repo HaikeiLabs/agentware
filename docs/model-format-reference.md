@@ -301,6 +301,27 @@ Python and TypeScript decode that string. Go's `GenericFormatter.ParseToolCalls`
 currently drops such a call without an error (case "glm-5.3 single call,
 arguments as JSON string").
 
+#### Qwen3-Coder on Amazon Bedrock (verified 2026-12-15)
+
+Bedrock's OpenAI-compatible endpoint (`bedrock-mantle`, `/v1/chat/completions`)
+serving `qwen.qwen3-coder-480b-a35b-instruct` returns `function.arguments` as a
+JSON string with the right keys and values, but often without the final `}`:
+`{"issue_number": 412` or, for a call without arguments, `{`. It happens at
+temperature 0, with or without `seed`, with `parallel_tool_calls: false` and
+when streamed, and `finish_reason` is `"tool_calls"`. The same requests through
+Bedrock's Converse API return complete arguments, so the brace is lost in the
+endpoint's conversion of the model's tool-call text, not by the model.
+
+The OpenAI-compatible backends (Go `llm.NewServerBackend`, Python
+`OpenAIBackend`, TypeScript `OpenAIBackend`) and the eval clients parse
+arguments as strict JSON first, then repair exactly this one loss:
+`RepairToolArguments` / `repair_tool_arguments` / `repairToolArguments` appends
+one `}` when the string starts with `{`, the choice's `finish_reason` is
+`"tool_calls"`, and the result then parses as a JSON object. Nothing else is
+repaired: a `length` or `stop` finish, two missing braces, an unterminated
+string, a trailing comma or single quotes still fail as before. The cases are
+in `fixtures/llm/tool-arguments/cases.json`.
+
 ### MiniMax (`MiniMaxFormatter` in Go, Python, TypeScript and Rust)
 
 Sources: the `chat_template.jinja` of `MiniMaxAI/MiniMax-M2` (M2.1 and M2.5
