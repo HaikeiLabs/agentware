@@ -12,13 +12,44 @@ from .request import Message, ToolDefinition
 from .response import Response, TokenUsage, ToolCall
 
 
-def _decode_arguments(name: str, raw: Any) -> dict[str, Any]:
+def repair_tool_arguments(raw: str, finish_reason: str) -> str | None:
+    """Return ``raw`` with its one missing closing brace restored, or None.
+
+    Some OpenAI-compatible servers drop the final ``}`` of a complete
+    ``arguments`` object when they convert a model's native tool-call text
+    (seen on Amazon Bedrock's OpenAI-compatible endpoint serving Qwen3-Coder;
+    see ``fixtures/llm/tool-arguments``). Only that exact loss is repaired,
+    and only when the server ended the turn with ``finish_reason ==
+    "tool_calls"``: a reply cut by the token limit can stop at a value
+    boundary, and closing it would invent a wrong value. None means the
+    arguments are already valid or cannot be repaired.
+    """
+    if finish_reason != "tool_calls":
+        return None
+    stripped = raw.strip()
+    if not stripped.startswith("{"):
+        return None
+    try:
+        json.loads(stripped)
+        return None
+    except ValueError:
+        pass
+    candidate = stripped + "}"
+    try:
+        parsed = json.loads(candidate)
+    except ValueError:
+        return None
+    return candidate if isinstance(parsed, dict) else None
+
+
+def _decode_arguments(name: str, raw: Any, finish_reason: str = "") -> dict[str, Any]:
     """Decode native tool-call arguments, failing closed (mirrors #300).
 
     Arguments arrive as a JSON string (most servers) or an object (some
     servers). Missing, empty or null arguments mean no arguments. Anything
     else that is not a JSON object raises, so a malformed call is never run
-    with silently emptied arguments.
+    with silently emptied arguments. The one exception is
+    :func:`repair_tool_arguments`.
     """
     if raw is None:
         return {}
@@ -30,19 +61,23 @@ def _decode_arguments(name: str, raw: Any) -> dict[str, Any]:
         try:
             parsed = json.loads(raw)
         except ValueError as e:
-            raise ValueError(f"tool call {name!r} arguments: not valid JSON: {e}") from e
+            repaired = repair_tool_arguments(raw, finish_reason)
+            if repaired is None:
+                raise ValueError(f"tool call {name!r} arguments: not valid JSON: {e}") from e
+            parsed = json.loads(repaired)
         if not isinstance(parsed, dict):
             raise ValueError(f"tool call {name!r} arguments: not a JSON object")
         return parsed
     raise ValueError(f"tool call {name!r} arguments: not a JSON object")
 
 
-def parse_tool_calls(raw: list[dict[str, Any]]) -> list[ToolCall]:
+def parse_tool_calls(raw: list[dict[str, Any]], finish_reason: str = "") -> list[ToolCall]:
     """Parse native calls, keeping ids and opaque provider metadata.
 
     Fails closed (mirrors Go #300): a nameless call or arguments that are
     not a JSON object raise ValueError instead of yielding a call with
-    silently emptied arguments.
+    silently emptied arguments. ``finish_reason`` is the choice's; only
+    ``"tool_calls"`` allows :func:`repair_tool_arguments`.
     """
     calls = []
     for tc in raw:
@@ -54,7 +89,7 @@ def parse_tool_calls(raw: list[dict[str, Any]]) -> list[ToolCall]:
             ToolCall(
                 id=tc.get("id", ""),
                 name=name,
-                arguments=_decode_arguments(name, function.get("arguments")),
+                arguments=_decode_arguments(name, function.get("arguments"), finish_reason),
                 metadata=tc.get("extra_content"),
                 _metadata_present="extra_content" in tc,
             )
@@ -135,7 +170,9 @@ class OpenAIBackend:
         return Response(
             content=msg.get("content") or "",
             reasoning=msg.get("reasoning_content") or "",
-            tool_calls=parse_tool_calls(msg.get("tool_calls") or []),
+            tool_calls=parse_tool_calls(
+                msg.get("tool_calls") or [], choice.get("finish_reason") or ""
+            ),
             finish_reason=choice.get("finish_reason") or "",
             usage_tokens=TokenUsage(
                 prompt_tokens=usage.get("prompt_tokens", 0),

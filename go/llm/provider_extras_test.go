@@ -30,7 +30,7 @@ func TestProviderExtrasFixtures(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.Name, func(t *testing.T) {
-			calls, err := fromWireToolCalls(tc.Response.Choices[0].Message.ToolCalls)
+			calls, err := fromWireToolCalls(tc.Response.Choices[0].Message.ToolCalls, "")
 			if err != nil {
 				t.Fatal(err)
 			}

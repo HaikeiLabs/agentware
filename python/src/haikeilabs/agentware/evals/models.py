@@ -14,6 +14,8 @@ from dataclasses import dataclass
 from enum import Enum
 from typing import Any
 
+from haikeilabs.agentware.llm.openai_backend import repair_tool_arguments
+
 
 class ModelBackend(str, Enum):
     OPENAI = "openai"
@@ -81,6 +83,18 @@ class ModelResult:
 # ``top_k``, so its client sends only ``top_p``.
 def thinking_template_kwargs(thinking: bool) -> dict[str, bool]:
     return {"enable_thinking": thinking, "thinking": thinking}
+
+
+def _wire_arguments(raw: Any, finish_reason: str) -> Any:
+    """A tool call's ``arguments`` as graded: what the server sent, except
+    an object that lost only its final ``}`` in a ``tool_calls`` finish,
+    which is closed by the SDK's one repair (``repair_tool_arguments``).
+    Anything else is left as sent, so the grader still fails it."""
+    if isinstance(raw, str):
+        repaired = repair_tool_arguments(raw, finish_reason or "")
+        if repaired is not None:
+            return repaired
+    return raw
 
 
 class BaseModelClient(ABC):
@@ -170,7 +184,9 @@ class OpenAIClient(BaseModelClient):
                     {
                         "id": tc["id"],
                         "name": tc["function"]["name"],
-                        "arguments": tc["function"]["arguments"],
+                        "arguments": _wire_arguments(
+                            tc["function"]["arguments"], choice.get("finish_reason", "")
+                        ),
                         **({"metadata": tc["extra_content"]} if "extra_content" in tc else {}),
                     }
                 )
@@ -460,7 +476,9 @@ class VLLMClient(BaseModelClient):
                     {
                         "id": tc["id"],
                         "name": tc["function"]["name"],
-                        "arguments": tc["function"]["arguments"],
+                        "arguments": _wire_arguments(
+                            tc["function"]["arguments"], choice.get("finish_reason", "")
+                        ),
                         **({"metadata": tc["extra_content"]} if "extra_content" in tc else {}),
                     }
                 )
@@ -557,7 +575,9 @@ class LlamaCPPClient(VLLMClient):
                 {
                     "id": tc.get("id", ""),
                     "name": tc.get("function", {}).get("name", ""),
-                    "arguments": tc.get("function", {}).get("arguments", ""),
+                    "arguments": _wire_arguments(
+                        tc.get("function", {}).get("arguments", ""), choice.get("finish_reason", "")
+                    ),
                     **({"metadata": tc["extra_content"]} if "extra_content" in tc else {}),
                 }
             )

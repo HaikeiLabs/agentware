@@ -84,21 +84,65 @@ interface OpenAIChatCompletion {
   };
 }
 
+function asObject(text: string): Record<string, unknown> | undefined {
+  try {
+    const parsed: unknown = JSON.parse(text);
+    if (typeof parsed === "object" && parsed !== null && !Array.isArray(parsed)) {
+      return parsed as Record<string, unknown>;
+    }
+  } catch {
+    // not JSON
+  }
+  return undefined;
+}
+
+/**
+ * Returns `raw` with its one missing closing brace restored, or undefined.
+ *
+ * Some OpenAI-compatible servers drop the final `}` of a complete arguments
+ * object when they convert a model's native tool-call text (seen on Amazon
+ * Bedrock's OpenAI-compatible endpoint serving Qwen3-Coder; see
+ * fixtures/llm/tool-arguments). Only that exact loss is repaired, and only
+ * when the server ended the turn with `finish_reason: "tool_calls"`: a reply
+ * cut by the token limit can stop at a value boundary, and closing it would
+ * invent a wrong value. Undefined means the arguments are already valid or
+ * cannot be repaired.
+ */
+export function repairToolArguments(raw: string, finishReason: string): string | undefined {
+  if (finishReason !== "tool_calls") {
+    return undefined;
+  }
+  const trimmed = raw.trim();
+  if (!trimmed.startsWith("{")) {
+    return undefined;
+  }
+  try {
+    JSON.parse(trimmed);
+    return undefined;
+  } catch {
+    // only invalid arguments are candidates
+  }
+  const candidate = `${trimmed}}`;
+  return asObject(candidate) ? candidate : undefined;
+}
+
 export function parseToolArguments(
   raw: string | null | undefined,
-  maxBytes: number
+  maxBytes: number,
+  finishReason = ""
 ): Record<string, unknown> {
   if (!raw) {
     return {};
   }
   const bounded = raw.length > maxBytes ? raw.slice(0, maxBytes) : raw;
-  try {
-    const parsed: unknown = JSON.parse(bounded);
-    if (typeof parsed === "object" && parsed !== null && !Array.isArray(parsed)) {
-      return parsed as Record<string, unknown>;
-    }
-  } catch {
-    // fall through to raw fallback
+  const parsed = asObject(bounded);
+  if (parsed) {
+    return parsed;
+  }
+  // Never repair text this function truncated itself.
+  const repaired = bounded === raw ? repairToolArguments(raw, finishReason) : undefined;
+  if (repaired !== undefined) {
+    return asObject(repaired) as Record<string, unknown>;
   }
   return { _raw: bounded };
 }
@@ -278,7 +322,8 @@ export class OpenAIBackend implements AsyncBackend {
           name,
           arguments: parseToolArguments(
             tc.function?.arguments,
-            this.maxToolArgBytes
+            this.maxToolArgBytes,
+            choice?.finish_reason ?? ""
           ),
         });
       }

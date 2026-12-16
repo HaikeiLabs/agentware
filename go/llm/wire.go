@@ -89,14 +89,15 @@ type wireResponseToolCall struct {
 // fromWireToolCalls maps response tool_calls to ToolCall, keeping the ID so
 // the tool result can answer it with tool_call_id. Arguments that are not a
 // JSON object (or a string holding one) are an error, so a malformed call is
-// never run with empty arguments.
-func fromWireToolCalls(calls []wireResponseToolCall) ([]ToolCall, error) {
+// never run with empty arguments. finishReason is the choice's; only
+// "tool_calls" allows the one repair in RepairToolArguments.
+func fromWireToolCalls(calls []wireResponseToolCall, finishReason string) ([]ToolCall, error) {
 	if len(calls) == 0 {
 		return nil, nil
 	}
 	out := make([]ToolCall, 0, len(calls))
 	for _, c := range calls {
-		args, err := decodeWireArguments(c.Function.Arguments)
+		args, err := decodeWireArguments(c.Function.Arguments, finishReason)
 		if err != nil {
 			return nil, fmt.Errorf("tool call %q arguments: %w", c.Function.Name, err)
 		}
@@ -105,7 +106,7 @@ func fromWireToolCalls(calls []wireResponseToolCall) ([]ToolCall, error) {
 	return out, nil
 }
 
-func decodeWireArguments(raw json.RawMessage) (map[string]any, error) {
+func decodeWireArguments(raw json.RawMessage, finishReason string) (map[string]any, error) {
 	trimmed := strings.TrimSpace(string(raw))
 	if trimmed == "" || trimmed == "null" || trimmed == `""` {
 		return map[string]any{}, nil
@@ -121,8 +122,41 @@ func decodeWireArguments(raw json.RawMessage) (map[string]any, error) {
 	if strings.TrimSpace(encoded) == "" {
 		return map[string]any{}, nil
 	}
-	if err := json.Unmarshal([]byte(encoded), &args); err != nil || args == nil {
-		return nil, fmt.Errorf("arguments string is not a JSON object")
+	if err := json.Unmarshal([]byte(encoded), &args); err == nil && args != nil {
+		return args, nil
 	}
-	return args, nil
+	if repaired, ok := RepairToolArguments(encoded, finishReason); ok {
+		args = nil
+		if err := json.Unmarshal([]byte(repaired), &args); err == nil && args != nil {
+			return args, nil
+		}
+	}
+	return nil, fmt.Errorf("arguments string is not a JSON object")
+}
+
+// RepairToolArguments returns raw with its one missing closing brace
+// restored, and true, when that is the only thing wrong with it.
+//
+// Some OpenAI-compatible servers drop the final "}" of a complete arguments
+// object when they convert a model's native tool-call text (seen on Amazon
+// Bedrock's OpenAI-compatible endpoint serving Qwen3-Coder; see
+// fixtures/llm/tool-arguments). Only that exact loss is repaired, and only
+// when the server ended the turn with finish_reason "tool_calls": a reply cut
+// by the token limit can stop at a value boundary, and closing it would
+// invent a wrong value. It returns "", false when raw is already valid or
+// cannot be repaired.
+func RepairToolArguments(raw, finishReason string) (string, bool) {
+	if finishReason != "tool_calls" {
+		return "", false
+	}
+	trimmed := strings.TrimSpace(raw)
+	if !strings.HasPrefix(trimmed, "{") || json.Valid([]byte(trimmed)) {
+		return "", false
+	}
+	candidate := trimmed + "}"
+	var obj map[string]any
+	if err := json.Unmarshal([]byte(candidate), &obj); err != nil || obj == nil {
+		return "", false
+	}
+	return candidate, true
 }
