@@ -54,7 +54,7 @@ env:
   # serve collector's decision flush. Its archive checksum must be in
   # fixtures/kei/KEI_PROXY_SHA256. KEI_PROXY_VERSION stays the SDK's
   # compatibility pin (README table) and drives the examples job.
-  AUDIT_PROXY_VERSION: '0.6.3'
+  AUDIT_PROXY_VERSION: '0.18.0'
 
 jobs:
   examples-vs-real-proxy:
@@ -257,7 +257,7 @@ jobs:
         run: |
           NUM="${INPUT_VERSION:-$AUDIT_PROXY_VERSION}"
           if ! echo "$NUM" | grep -qE '^[0-9]+\.[0-9]+\.[0-9]+$'; then
-            echo "::error::kei-proxy version '$NUM' does not match semver (e.g. 0.6.3)"
+            echo "::error::kei-proxy version '$NUM' does not match semver (e.g. 0.18.0)"
             exit 1
           fi
           ARCHIVE="kei-proxy_${NUM}_Linux_x86_64.tar.gz"
