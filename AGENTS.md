@@ -77,18 +77,18 @@ Each language implementation contains the same packages (Go names shown; Python/
 - **Adapters** — wrap agent backends behind a unified interface: Go `go/adapters/{adk,hermes}`; Python `python/adapters/{hermes,kitaru,pydantic}` (each with its own `pyproject.toml`). See `python/adapters/README.md`.
 - **`memory/`** (Go) — "wiki memory": an LLM-maintained, ontology-constrained markdown wiki scoped per user. `memory.Vault` resolves per-user directories (`<root>/<user>/wiki/` + `raw/`) with path-boundary containment; `memory/page` parses frontmatter + typed wikilinks and emits the A-box as N-Triples; `memory/ontology` loads the read-only T-box and validates pages, returning structured `Violation` diagnostics. RDF handling uses `github.com/soypete/ontology-go`. The T-box lives in the `ontologies/` git submodule (`git submodule update --init` after cloning) and is read-only: missing terms go in `SCHEMA_GAPS.md`, never invented. The page contract is in `SCHEMA.md`.
 - **`kei/`** (Python) — the KEI integration surface for third-party harnesses: `HarnessContract`, auth providers, proxy config, and `KeiProxyEvaluator`, a `PolicyEvaluator` that fails closed on every path that is not an explicit affirmative (`permit`/`allow`). See `docs/harness-contract.md`.
-- **Tenant-side distributed proxy** — agentware provides local tool middleware, delegation, semantic tool bindings, and proxy integration. The distributed proxy is the **connector/provider runtime and policy enforcement point**; Kei is a **metadata-only control plane** (registration, auth *references*, tool bindings, scopes, audit metadata). ABAC is called for **metadata policy decisions only** — it never executes writes or serves/store credentials. Provider payloads/results, customer content, credentials, embeddings, and indexes never enter Kei. See `docs/tenant-proxy-reference.md`.
+- **Tenant-side distributed proxy** — see the metadata-only control-plane boundary in “Before Planning” and `docs/tenant-proxy-reference.md`.
 
 ## Code Style Guidelines
 
 ### General Principles
 
-- Write idiomatic Go — follow standard library conventions
+- Write idiomatic code for the language being changed; follow that language's existing formatter, linter, and conventions.
 - Keep functions small and focused (single responsibility)
 - Prefer composition over inheritance
 - Use interfaces for abstraction; define them early
 
-### Naming Conventions
+### Go naming conventions
 
 - **Packages**: lowercase, short, e.g., `middleware`, `policy`, `audit`
 - **Interfaces**: `ToolExecutor`, `Policy`, `Auditor` — noun-based, noter-like
@@ -97,14 +97,14 @@ Each language implementation contains the same packages (Go names shown; Python/
 - **Constants**: `MaxToolCallsPerMinute`, `DefaultTimeout` — PascalCase for exported, camelCase for unexported
 - **Types**: `ToolDefinition`, `ToolResult` — PascalCase
 
-### Imports
+### Go imports
 
 - Standard library first, then third-party, then internal
 - Group imports: stdlib | external | internal
 - Use explicit imports (no dot imports)
 - Add newline between import groups
 
-### Error Handling
+### Go error handling
 
 - Return descriptive errors — include context
 - Use sentinel errors for expected conditions: `ErrToolNotFound`, `ErrPolicyDenied`
@@ -112,14 +112,14 @@ Each language implementation contains the same packages (Go names shown; Python/
 - Never silently ignore errors with `_`
 - Handle errors at the appropriate level
 
-### Context Usage
+### Go context usage
 
 - Pass `context.Context` as first argument to functions that may timeout or be canceled
 - Use `context.TODO()` when context is not yet available
 - Set timeouts for external calls
 - Check `ctx.Err()` in long-running operations
 
-### Logging
+### Go logging
 
 - Use structured logging (zap or zerolog)
 - Include request IDs for traceability
@@ -128,8 +128,8 @@ Each language implementation contains the same packages (Go names shown; Python/
 
 ### Documentation
 
-- Document all exported symbols with doc comments
-- Include usage examples for complex APIs
+- Document public APIs using the conventions of the language and package.
+- Include usage examples for complex APIs.
 
 ---
 
@@ -142,7 +142,6 @@ Each language implementation contains the same packages (Go names shown; Python/
 5. **Fail Closed**: Missing context, unknown decisions, and unreachable policy endpoints deny — never allow
 6. **Rate Limiting**: Track per-tool, per-user usage
 7. **Config Hierarchy**: Project -> User -> Defaults
-8. **Metadata-Only Control Plane**: Kei holds metadata (bindings, auth refs, scopes, audit) — never provider payloads, customer content, credentials, embeddings, or indexes
 
 ## Docs and Design References
 
@@ -151,7 +150,7 @@ Each language implementation contains the same packages (Go names shown; Python/
 - `docs/harness-contract.md` — the contract third-party agent builders implement against.
 - `SCHEMA.md` — the wiki-memory page contract. `SCHEMA_GAPS.md` — **active**: ontology terms the read-only T-box lacks; add entries here rather than inventing terms locally.
 - The wiki-memory design rationale (`DECISIONS.md`, explaining why `go/memory` is shaped as it is) was removed from the tree and remains in git history.
-- Contribution work is coordinated on [Discord](https://discord.gg/g6QaTYWXDa): discuss plans, decisions and progress there. Do not log them in files in this repo.
+- Use [Discord](https://discord.gg/g6QaTYWXDa) for active coordination when appropriate. Capture durable decisions in the shared Wiki; don't copy routine status into repo docs.
 - `docs/{go,python,typescript}/` — usage examples per language.
 - Staleness warning: older docs reference the pre-rename packages `middleware-py` / `middleware_py`. The actual Python package is `haikeilabs.agentware` (`pedro_agentware` remains a deprecated alias); actual Go types live in `go/middleware` (e.g. `middleware.Decision`, `tools.Result`). Trust the code over the docs.
 
