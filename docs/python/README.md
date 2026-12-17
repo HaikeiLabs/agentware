@@ -308,14 +308,39 @@ tool that breaks these rules raises `ValueError` before anything is sent. See
 
 ### Connector operation errors
 
-`OperationRunner.run()` raises `OperationProviderError` (a `RuntimeError`) for
-validated generated provider errors. It exposes `operation_id`, the mapped
-`kind`, HTTP `status`, and `retryable`; it never includes provider response
-bodies or original exception text. Contract violations use the separate
+`OperationRunner.run()` raises `OperationProviderError` (a `RuntimeError`)
+when the provider answers with an error status or the request fails before
+any status, so a caller can tell a missing resource from an outage without
+matching the message:
+
+```python
+from haikeilabs.agentware.operations import OperationProviderError
+
+try:
+    issue = await runner.run(caller, ops.OP_GET_ISSUE, request, tool=..., tool_args=...)
+except OperationProviderError as error:
+    if error.kind == "not_found":
+        issue = None           # an expected answer, not a failure
+    elif error.retryable:
+        ...                    # 429, 502, 503, 504: retry later
+    else:
+        raise
+```
+
+It exposes `operation_id`, `kind`, `status` and `retryable`. `kind` is the
+connector contract's error kind for the HTTP status: `invalid` (400, 422),
+`unauthorized` (401), `forbidden` (403), `not_found` (404), `conflict` (409),
+`rate_limited` (429), `unavailable` (5xx) or `unspecified`, unless the
+operation's contract maps that status differently. A request that got no
+status (connect, TLS or timeout failure) has `kind` `transport` and `status`
+`None`. The message starts with `Operation execution failed`, followed by the
+operation id, kind and status, so code that caught the generic `RuntimeError`
+keeps working. It never includes provider response bodies, original exception
+text or a credential. Contract violations use the separate
 `OperationContractViolationError`. Unrecognized, malformed, or subclassed
 errors become the generic `RuntimeError("Operation execution failed")`.
 These errors are raised without retaining the original provider exception as
-`__context__`.
+`__context__`. The audit record for any of them is `allow` / `error`.
 
 For the fail-closed design principles — the decision table,
 `KEI_PROXY_DISABLED` as fail-closed (never an allow switch), protected tool calls vs

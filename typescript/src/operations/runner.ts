@@ -94,6 +94,90 @@ export class OperationContractViolation extends Error {
     this.name = "OperationContractViolation";
   }
 }
+const GENERIC_FAILURE = "Operation execution failed";
+/** The connector contracts' error kinds for a provider HTTP status. */
+const PROVIDER_ERROR_KINDS = new Set([
+  "unspecified",
+  "invalid",
+  "unauthorized",
+  "forbidden",
+  "not_found",
+  "conflict",
+  "rate_limited",
+  "unavailable",
+]);
+const SAFE_OPERATION_ID = /^[a-z0-9_]+(\.[a-z0-9_]+)*$/;
+/** The generated HTTP connection's only transport failure message. */
+const TRANSPORT_FAILURE_MESSAGE = "connection: transport failed";
+/**
+ * A provider failure, typed so a caller can tell `not_found` from a real
+ * outage. `kind` is the connector contract's error kind for the provider's
+ * HTTP status (`not_found`, `unauthorized`, `forbidden`, `invalid`,
+ * `conflict`, `rate_limited`, `unavailable` for 5xx, `unspecified`), or
+ * `transport` when the request got no HTTP status; `status` is then
+ * undefined. The message starts with "Operation execution failed", like the
+ * generic error it refines, and holds only these fields: never a provider
+ * body, the original error or a credential.
+ */
+export class OperationProviderError extends Error {
+  constructor(
+    readonly operationId: string,
+    readonly kind: string,
+    readonly status: number | undefined,
+    readonly retryable: boolean,
+  ) {
+    if (
+      typeof operationId !== "string" ||
+      !SAFE_OPERATION_ID.test(operationId) ||
+      typeof kind !== "string" ||
+      typeof retryable !== "boolean" ||
+      !(kind === "transport"
+        ? status === undefined
+        : PROVIDER_ERROR_KINDS.has(kind) &&
+          Number.isInteger(status) &&
+          (status as number) >= 100 &&
+          (status as number) <= 599)
+    )
+      throw new TypeError("Invalid provider operation error metadata");
+    super(
+      `${GENERIC_FAILURE} (${operationId}): ${
+        status === undefined ? kind : `${kind}, status ${status}`
+      }`,
+    );
+    this.name = "OperationProviderError";
+  }
+}
+/**
+ * The typed error for an exact generated ConnectionError or the generated
+ * transport failure on this operation, or undefined for anything else.
+ */
+function providerError(
+  opId: string,
+  error: unknown,
+): OperationProviderError | undefined {
+  try {
+    if (
+      error instanceof ConnectionError &&
+      Object.getPrototypeOf(error) === ConnectionError.prototype &&
+      error.opId === opId
+    )
+      return new OperationProviderError(
+        opId,
+        error.kind,
+        error.status,
+        error.retryable,
+      );
+    if (
+      error instanceof Error &&
+      Object.getPrototypeOf(error) === Error.prototype &&
+      error.message === TRANSPORT_FAILURE_MESSAGE
+    )
+      return new OperationProviderError(opId, "transport", undefined, false);
+  } catch {
+    /* Malformed metadata stays the generic failure. */
+  }
+  return undefined;
+}
 /** Enrollment details are passed back to the caller without logging. */
 export class EnrollmentRequired extends Error {
   constructor(readonly enrollment: unknown) {
@@ -339,6 +423,8 @@ export class OperationRunner {
           error.kind === "contract_violation"
         )
           throw new OperationContractViolation(op.id, error.status);
+        const typed = providerError(op.id, error);
+        if (typed) throw typed;
         throw error;
       }
       outcome = "success";
@@ -347,6 +433,7 @@ export class OperationRunner {
       if (
         error instanceof OperationDenied ||
         error instanceof OperationContractViolation ||
+        error instanceof OperationProviderError ||
         error instanceof EnrollmentRequired ||
         error instanceof ConnectRequired ||
         error instanceof UnsupportedConnection
@@ -355,7 +442,7 @@ export class OperationRunner {
       // The cause is dropped on purpose: it can carry connector or
       // credential detail that must not reach the caller.
       // eslint-disable-next-line preserve-caught-error
-      throw new Error("Operation execution failed");
+      throw new Error(GENERIC_FAILURE);
     } finally {
       try {
         this.audit?.({

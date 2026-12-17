@@ -243,6 +243,40 @@ result, err := toolsync.SyncDocument(ctx, manifest, cfg, len(packs) > 0)
 The Python, TypeScript and Go clients are compared in
 `docs/kei-runtime-socket-parity.md`.
 
+## Connector operation errors
+
+`operations.Run` returns an `*operations.OperationProviderError` when the
+provider answers with an error status or the request fails before any
+status, so a caller can tell a missing resource from an outage without
+matching the message:
+
+```go
+issue, err := operations.Run(ctx, runner, caller, githubops.OpGetIssue, call, req,
+    operations.WithToolCall(tool, args, nil))
+var pe *operations.OperationProviderError
+if errors.As(err, &pe) && pe.Kind == "not_found" {
+    issue, err = nil, nil // an expected answer, not a failure
+}
+if err != nil {
+    return err // errors.Is(err, operations.ErrProviderError) for any provider failure
+}
+```
+
+It carries `Kind`, `OperationID`, `Status` and `Retryable`. `Kind` is the
+connector contract's error kind for the HTTP status: `invalid` (400, 422),
+`unauthorized` (401), `forbidden` (403), `not_found` (404), `conflict` (409),
+`rate_limited` (429), `unavailable` (5xx) or `unspecified`, unless the
+operation's contract maps that status differently. A request that got no
+status (connect, TLS, timeout or cancellation) has `Kind`
+`operations.KindTransport` and `Status` 0, and unwraps to
+`context.DeadlineExceeded` or `context.Canceled` when that ended it. A status
+error still unwraps to the generated `*connection.Error`. `Error()` starts
+with `operation execution failed`, followed by the operation id, kind and
+status; it never carries the response body, the provider address or a
+credential. A write that returns 2xx without its proof fields is an
+`*operations.OperationContractViolationError` instead. The audit record for
+either is `allow` / `error`.
+
 ## MCP route client
 
 Use `mcproute.NewClient` to call a connector's MCP route through the local

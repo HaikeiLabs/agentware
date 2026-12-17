@@ -5,6 +5,13 @@ one shared version across npm, PyPI, Go and crates.io.
 
 ## Unreleased
 
+### Fixed
+
+- The operation runners now tell a caller what the provider answered instead of a bare "Operation execution failed", so a caller can tell a 404 from a real failure without matching the message. A provider error status, or a request that fails before any status, raises a typed provider error with the same shape in every language: Python `OperationProviderError` (a `RuntimeError`), TypeScript `OperationProviderError` (extends `Error`), Go `*operations.OperationProviderError` (also `errors.Is(err, operations.ErrProviderError)`). Like the contract violation, each carries `kind`, the operation id, the HTTP status and `retryable`, never the response body or a credential. `kind` is the connector contract's error kind (`not_found`, `unauthorized`, `forbidden`, `invalid`, `conflict`, `rate_limited`, `unavailable` for 5xx, `unspecified`), or `transport` with no status (Python `None`, TypeScript `undefined`, Go `0`) when the request got no HTTP status. The message still starts with "Operation execution failed" (Go: "operation execution failed"), followed by the operation id, kind and status. The audit record is unchanged: `allow` / `error`.
+  - Python: 0.21.1 added `OperationProviderError` for status errors with the message "Provider operation failed"; the message now starts with "Operation execution failed" again, and transport failures, which were the generic `RuntimeError`, are now typed too. Its `status` is `int | None`.
+  - TypeScript: status and transport failures were the generic `Error("Operation execution failed")`.
+  - Go: status and transport failures were the wrapped provider error. A status error still unwraps to the generated `*connection.Error`; a transport error now unwraps only to `context.DeadlineExceeded` or `context.Canceled` when that ended it, and no longer carries the provider address.
+
 ## [0.21.0] - 2026-12-14
 
 ### Breaking changes
