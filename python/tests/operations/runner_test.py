@@ -508,6 +508,31 @@ async def test_unexpected_provider_exception_is_sanitized_and_audited() -> None:
     assert audit == [OperationAudit(ops.OP_GET_ISSUE.id, "allow", "error")]
 
 
+async def test_string_subclass_provider_kind_is_not_trusted_or_formatted() -> None:
+    class MaliciousKind(str):
+        def __format__(self, format_spec: str) -> str:
+            return SECRET
+
+    class Queries:
+        async def get_issue(self, request: issues_pb2.GetIssueRequest) -> Any:
+            raise OperationError(ops.OP_GET_ISSUE.id, MaliciousKind("not_found"), 404)
+
+    audit: list[OperationAudit] = []
+    runner = make_runner(
+        FakeSocketClient(), make_connectors(lambda _: Queries()), Provider(), audit
+    )
+
+    with pytest.raises(RuntimeError, match="^Operation execution failed$") as excinfo:
+        await runner.run(CALLER, ops.OP_GET_ISSUE, make_request())
+
+    error = excinfo.value
+    assert error.__context__ is None
+    assert SECRET not in (
+        str(error) + repr(error) + repr(audit) + "".join(traceback.format_exception(error))
+    )
+    assert audit == [OperationAudit(ops.OP_GET_ISSUE.id, "allow", "error")]
+
+
 async def test_malformed_generated_error_fields_are_not_trusted() -> None:
     class Queries:
         async def get_issue(self, request: issues_pb2.GetIssueRequest) -> Any:

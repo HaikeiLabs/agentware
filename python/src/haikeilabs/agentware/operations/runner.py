@@ -67,6 +67,7 @@ __all__ = [
 _PLACEHOLDER = re.compile(r"\{[a-zA-Z_][a-zA-Z0-9_]*\}")
 _ALL_DOTS = re.compile(r"^\.+$")
 _SAFE_REASON = re.compile(r"[a-z][a-z0-9_]{0,99}")
+_SAFE_OPERATION_ID = re.compile(r"[a-z0-9_]+(?:\.[a-z0-9_]+)*")
 _PROVIDER_ERROR_KINDS = frozenset(
     {
         "unspecified",
@@ -192,12 +193,22 @@ class OperationProviderError(RuntimeError):
 
     ``operation_id``, ``kind``, ``status`` and ``retryable`` are copied only
     from validated fields on the exact generated ``OperationError`` type.
-    The message is fixed-format metadata; provider bodies and exception text
-    are never included.
+    The message is constant; provider bodies and exception text are never
+    included.
     """
 
     def __init__(self, operation_id: str, kind: str, status: int, retryable: bool) -> None:
-        super().__init__(f"Provider operation failed ({kind}, status {status})")
+        if (
+            type(operation_id) is not str
+            or _SAFE_OPERATION_ID.fullmatch(operation_id) is None
+            or type(kind) is not str
+            or kind not in _PROVIDER_ERROR_KINDS
+            or type(status) is not int
+            or not 100 <= status <= 599
+            or type(retryable) is not bool
+        ):
+            raise ValueError("Invalid provider operation error metadata")
+        super().__init__("Provider operation failed")
         self.operation_id = operation_id
         self.kind = kind
         self.status = status
@@ -327,20 +338,26 @@ def _safe_reason(value: Any, fallback: str) -> str:
 
 def _safe_operation_error(operation_id: str, error: OperationError) -> Exception:
     """Copy safe metadata from an exact generated error, or return generic failure."""
-    if type(error) is not OperationError:
+    if (
+        type(operation_id) is not str
+        or _SAFE_OPERATION_ID.fullmatch(operation_id) is None
+        or type(error) is not OperationError
+    ):
         return RuntimeError("Operation execution failed")
     fields = vars(error)
     kind = fields.get("kind")
     status = fields.get("status")
     error_op_id = fields.get("op_id")
     retryable = fields.get("retryable")
+    if type(kind) is not str or type(error_op_id) is not str:
+        return RuntimeError("Operation execution failed")
     if kind == CONTRACT_VIOLATION:
         if error_op_id == operation_id and type(status) is int and 200 <= status < 300:
             return OperationContractViolationError(operation_id, status)
         return RuntimeError("Operation execution failed")
     if (
         error_op_id == operation_id
-        and isinstance(kind, str)
+        and type(kind) is str
         and kind in _PROVIDER_ERROR_KINDS
         and type(status) is int
         and 100 <= status <= 599
