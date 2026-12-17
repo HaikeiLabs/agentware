@@ -410,6 +410,10 @@ class KeiProxyEvaluator:
             # them the modern contract; any exception still fails closed above.
             return authorize(*base_args, **context)
 
+        if "agent_run_id" in signature.parameters:
+            context["agent_run_id"] = caller.agent_run_id
+            context["parent_agent_run_id"] = caller.parent_agent_run_id
+
         try:
             signature.bind(*base_args, **context)
         except TypeError as modern_error:

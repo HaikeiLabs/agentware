@@ -33,6 +33,18 @@ const createCaller = (overrides: Partial<CallerContext> = {}): CallerContext => 
 });
 
 describe("CallerContext delegation", () => {
+  it("creates distinct UUIDv7 runs linked across two delegations", () => {
+    const root = createCallerContext(createCaller());
+    const child = root.delegate();
+    const grandchild = child.delegate();
+    const ids = [root.agent_run_id, child.agent_run_id, grandchild.agent_run_id];
+    expect(new Set(ids).size).toBe(3);
+    for (const id of ids) expect(id).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
+    expect(root.parent_agent_run_id || "").toBe("");
+    expect(child.parent_agent_run_id).toBe(root.agent_run_id);
+    expect(grandchild.parent_agent_run_id).toBe(child.agent_run_id);
+    expect(grandchild.delegation_depth).toBe(2);
+  });
   it("preserves the invoking subject, increments depth, and does not mutate the parent", () => {
     const parent = createCallerContext(createCaller({ invoking_subject: "U_HUMAN" }));
     const child = parent.delegate("span-parent");

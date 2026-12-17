@@ -354,6 +354,20 @@ async def test_forget_session_makes_the_next_open_put_again() -> None:
 # Authorize ----------------------------------------------------------------
 
 
+async def test_authorize_serializes_run_trace() -> None:
+    daemon = FakeDaemon()
+    client = daemon.client()
+    session = await client.open_session(ADA)
+    root = CallerContext()
+    child = root.delegate()
+    await client.authorize(session, tool="read", agent_run_id=root.agent_run_id)
+    await client.authorize(session, tool="read", agent_run_id=child.agent_run_id, parent_agent_run_id=root.agent_run_id)
+    bodies = daemon.bodies("/v1/authorize")
+    assert bodies[0]["trace"] == {"agent_run_id": root.agent_run_id, "linkage": "none"}
+    assert bodies[1]["trace"] == {"agent_run_id": child.agent_run_id, "parent_agent_run_id": root.agent_run_id, "linkage": "sdk"}
+    assert "agent_run_id" not in bodies[1]
+
+
 async def test_authorize_sends_the_request_schema_in_the_session_and_no_user() -> None:
     daemon = FakeDaemon()
     client = daemon.client()
@@ -838,7 +852,7 @@ def test_the_evaluator_allows_over_the_socket() -> None:
     assert "agent_id" not in body
     assert set(body) <= {
         "schema", "tool", "action", "resource", "span_id", "parent_span",
-        "delegation_depth", "framework", "tool_args_digest",
+        "delegation_depth", "framework", "tool_args_digest", "trace",
     }  # fmt: skip
 
 

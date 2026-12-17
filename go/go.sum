@@ -4,6 +4,8 @@ github.com/HaikeiLabs/kei-connector-contracts/gen/go v0.22.0 h1:bGixWo2cGYJTXQ0U
 github.com/HaikeiLabs/kei-connector-contracts/gen/go v0.22.0/go.mod h1:Gs22cepQwigMzdAQYIfYG7h2Q5uS+2nPCsgXumjPEMg=
 github.com/google/go-cmp v0.7.0 h1:wk8382ETsv4JYUZwIsn6YpYiWiBsYLSJiTsyBybVuN8=
 github.com/google/go-cmp v0.7.0/go.mod h1:pXiqmnSA92OHEEa9HXL2W4E7lf9JzCmGVUdgjX3N/iU=
+github.com/google/uuid v1.6.0 h1:NIvaJDMOsjHA8n1jAhLSgzrAzy1Hgr+hNrb57e+94F0=
+github.com/google/uuid v1.6.0/go.mod h1:TIyPZe4MgqvfeYDBFedMoGGpEw/LqOeaOT+nhxU+yHo=
 github.com/soypete/ontology-go v0.0.0-20260730193222-0c5ba6ae2cd5 h1:4mePEU1WwbXK2MGIAcjOWX4gmNi261Go9QNg3sA6/mA=
 github.com/soypete/ontology-go v0.0.0-20260730193222-0c5ba6ae2cd5/go.mod h1:+BZoiJwLiTKf1T9tzoT37PDtuEXtrOZW6iUuY/CXPjU=
 google.golang.org/protobuf v1.36.12 h1:pJOKDDOyeXErUroCihFAd5LQuwXBSpVnKGrj5o/fwxc=

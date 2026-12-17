@@ -283,6 +283,14 @@ func (c *Client) Authorize(ctx context.Context, session Session, req evaluator.A
 		return nil, fmt.Errorf("authorize: %w", ErrInvalidAuthorize)
 	}
 	body := map[string]any{"schema": AuthorizeRequestSchema, "tool": req.Tool}
+	if req.AgentRunID != "" {
+		trace := map[string]string{"agent_run_id": req.AgentRunID, "linkage": "none"}
+		if req.ParentAgentRunID != "" {
+			trace["parent_agent_run_id"] = req.ParentAgentRunID
+			trace["linkage"] = "sdk"
+		}
+		body["trace"] = trace
+	}
 	if req.ConnectorID != "" {
 		body["connector"] = map[string]string{"connector_id": req.ConnectorID, "capability": req.Capability}
 	}

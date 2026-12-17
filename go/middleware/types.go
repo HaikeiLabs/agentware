@@ -1,6 +1,10 @@
 package middleware
 
-import "time"
+import (
+	"time"
+
+	"github.com/google/uuid"
+)
 
 type Action string
 
@@ -25,15 +29,28 @@ const RedactedPlaceholder = "[REDACTED]"
 // Trusted defaults to false (fail-closed): a caller that was never explicitly
 // marked trusted is untrusted.
 type CallerContext struct {
-	UserID          string            `json:"user_id"`
-	SessionID       string            `json:"session_id"`
-	Role            string            `json:"role"`
-	Source          string            `json:"source"`
-	Trusted         bool              `json:"trusted"`
-	Metadata        map[string]string `json:"metadata,omitempty"`
-	InvokingSubject string            `json:"invoking_subject"`
-	ParentSpan      string            `json:"parent_span,omitempty"`
-	DelegationDepth int               `json:"delegation_depth"`
+	UserID           string            `json:"user_id"`
+	SessionID        string            `json:"session_id"`
+	Role             string            `json:"role"`
+	Source           string            `json:"source"`
+	Trusted          bool              `json:"trusted"`
+	Metadata         map[string]string `json:"metadata,omitempty"`
+	InvokingSubject  string            `json:"invoking_subject"`
+	ParentSpan       string            `json:"parent_span,omitempty"`
+	DelegationDepth  int               `json:"delegation_depth"`
+	AgentRunID       string            `json:"agent_run_id,omitempty"`
+	ParentAgentRunID string            `json:"parent_agent_run_id,omitempty"`
+}
+
+// NewCallerContext creates a root caller context with a fresh agent run ID.
+func NewCallerContext() CallerContext { return CallerContext{AgentRunID: newAgentRunID()} }
+
+func newAgentRunID() string {
+	id, err := uuid.NewV7()
+	if err != nil {
+		panic(err)
+	}
+	return id.String()
 }
 
 // Delegate returns the context a subagent spawned by this caller should run
@@ -49,6 +66,8 @@ func (c CallerContext) Delegate(parentSpan string) CallerContext {
 		parentSpan = c.ParentSpan
 	}
 	c.ParentSpan = parentSpan
+	c.ParentAgentRunID = c.AgentRunID
+	c.AgentRunID = newAgentRunID()
 	c.DelegationDepth++
 	return c
 }
