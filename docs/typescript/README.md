@@ -203,3 +203,35 @@ await syncToolManifest(manifest, ToolManifestSyncConfig.fromEnv(), { expectTools
 
 The Python, TypeScript and Go clients are compared in
 `docs/kei-runtime-socket-parity.md`.
+
+## Connector operation errors
+
+`OperationRunner.run()` rejects with an `OperationProviderError` (it extends
+`Error`) when the provider answers with an error status or the request fails
+before any status, so a caller can tell a missing resource from an outage
+without matching the message:
+
+```typescript
+import { OperationProviderError } from "@haikeilabs/agentware";
+
+try {
+  issue = await runner.run(caller, OP_GET_ISSUE, request, { tool, toolArgs });
+} catch (error) {
+  if (error instanceof OperationProviderError && error.kind === "not_found") {
+    issue = undefined; // an expected answer, not a failure
+  } else throw error;
+}
+```
+
+It carries `operationId`, `kind`, `status` and `retryable`. `kind` is the
+connector contract's error kind for the HTTP status: `invalid` (400, 422),
+`unauthorized` (401), `forbidden` (403), `not_found` (404), `conflict` (409),
+`rate_limited` (429), `unavailable` (5xx) or `unspecified`, unless the
+operation's contract maps that status differently. A request that got no
+status has `kind` `transport` and `status` `undefined`. The message starts
+with `Operation execution failed`, followed by the operation id, kind and
+status; it never carries the response body, the original error or a
+credential, and the error has no `cause`. A write that returns 2xx without its
+proof fields is an `OperationContractViolation` instead. Any other failure is
+still the generic `Error("Operation execution failed")`. The audit record is
+`allow` / `error`.

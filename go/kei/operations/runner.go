@@ -19,7 +19,9 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net"
 	"net/http"
+	"net/url"
 	"regexp"
 	"strings"
 	"time"
@@ -199,6 +201,81 @@ func contractViolation(opID string, err error) *OperationContractViolationError 
 	return &OperationContractViolationError{Kind: "contract_violation", OperationID: opID, Status: ce.Status}
 }
 
+// ErrProviderError is the sentinel an *OperationProviderError unwraps to,
+// for errors.Is.
+var ErrProviderError = errors.New("operation provider error")
+
+// KindTransport is the OperationProviderError kind for a request that got
+// no HTTP status: connect, TLS, timeout or cancellation.
+const KindTransport = "transport"
+
+// providerErrorKinds are the connector contracts' error kinds for a provider
+// HTTP status.
+var providerErrorKinds = map[string]bool{
+	"unspecified": true, "invalid": true, "unauthorized": true, "forbidden": true,
+	"not_found": true, "conflict": true, "rate_limited": true, "unavailable": true,
+}
+
+// OperationProviderError is returned when the provider answers an operation
+// with an error status, or the request fails before any status. Kind is the
+// connector contract's error kind for the status (not_found, unauthorized,
+// forbidden, invalid, conflict, rate_limited, unavailable for 5xx,
+// unspecified), or KindTransport with Status 0. It carries the operation id,
+// the status and whether the contract marks it retryable, never the response
+// body, the provider's address or a credential.
+//
+// It unwraps to ErrProviderError and, as before, to the generated
+// *connection.Error for a status; a transport failure unwraps to
+// context.Canceled or context.DeadlineExceeded when that ended it.
+type OperationProviderError struct {
+	Kind        string
+	OperationID string
+	Status      int
+	Retryable   bool
+	cause       error
+}
+
+func (e *OperationProviderError) Error() string {
+	if e.Kind == KindTransport {
+		return "operation execution failed (" + e.OperationID + "): " + e.Kind
+	}
+	return fmt.Sprintf("operation execution failed (%s): %s, status %d", e.OperationID, e.Kind, e.Status)
+}
+
+func (e *OperationProviderError) Unwrap() []error {
+	if e.cause == nil {
+		return []error{ErrProviderError}
+	}
+	return []error{ErrProviderError, e.cause}
+}
+
+// providerError reports the typed error for the generated operation's
+// provider status error or a transport failure, or nil for any other error.
+func providerError(opID string, err error) *OperationProviderError {
+	var ce *connection.Error
+	if errors.As(err, &ce) {
+		kind := strings.ToLower(strings.TrimPrefix(ce.Kind.String(), "ERROR_KIND_"))
+		if ce.OpID != opID || !providerErrorKinds[kind] || ce.Status < 100 || ce.Status > 599 {
+			return nil
+		}
+		// *connection.Error holds only the op id, kind and status.
+		return &OperationProviderError{Kind: kind, OperationID: opID, Status: ce.Status, Retryable: ce.Retryable, cause: ce}
+	}
+	var ue *url.Error
+	var ne net.Error
+	if !errors.As(err, &ue) && !errors.As(err, &ne) {
+		return nil
+	}
+	pe := &OperationProviderError{Kind: KindTransport, OperationID: opID}
+	switch {
+	case errors.Is(err, context.DeadlineExceeded):
+		pe.cause = context.DeadlineExceeded
+	case errors.Is(err, context.Canceled):
+		pe.cause = context.Canceled
+	}
+	return pe
+}
+
 // ErrUnsupportedConnection is returned for connection kinds the runner
 // cannot execute (SQL over a DSN: the runner opens no database pool; SQL
 // over a Snowflake key-pair connection is supported).
@@ -374,6 +451,11 @@ func Run[Req, Resp proto.Message](ctx context.Context, r *Runner, caller middlew
 		if cv := contractViolation(op.ID, err); cv != nil {
 			r.logger.WarnContext(ctx, "operation contract violation", "operation", op.ID, "status", cv.Status)
 			return zero, cv
+		}
+		if pe := providerError(op.ID, err); pe != nil {
+			r.logger.WarnContext(ctx, "operation provider error", "operation", op.ID,
+				"kind", pe.Kind, "status", pe.Status)
+			return zero, pe
 		}
 		return zero, fmt.Errorf("operation execution failed: %w", err)
 	}

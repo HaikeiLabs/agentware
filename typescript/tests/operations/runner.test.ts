@@ -14,6 +14,7 @@ import {
   EnrollmentRequired,
   ConnectRequired,
   UnsupportedConnection,
+  OperationProviderError,
 } from "../../src/operations/index.js";
 
 const session = { source: "test", externalId: "user", sessionId: "s" };
@@ -35,6 +36,11 @@ async function setup(status = 200, bindingVersion?: string) {
   server = createServer((req, res) => {
     requests++;
     expect(req.headers.authorization).toBe(`Bearer ${secret}`);
+    // Status 0 simulates a transport failure: the socket closes with no response.
+    if (status === 0) {
+      req.socket.destroy();
+      return;
+    }
     res.writeHead(status, { "content-type": "application/json" });
     res.end(
       status === 200 ? JSON.stringify({ number: 2, title: "issue" }) : secret,
@@ -233,6 +239,96 @@ describe("OperationRunner", () => {
         JSON.stringify([String(error), logs, x.audit.mock.calls]),
       ).not.toContain(secret);
       expect(x.requests()).toBe(1);
+    },
+  );
+  it.each([
+    [404, "not_found", false],
+    [401, "unauthorized", false],
+    [409, "conflict", false],
+    [429, "rate_limited", true],
+    [500, "unavailable", false],
+    [503, "unavailable", true],
+  ] as const)(
+    "raises a typed provider error for HTTP %s",
+    async (status, kind, retryable) => {
+      const x = await setup(status);
+      const error = await x.runner
+        .run(caller, OP_GET_ISSUE, request)
+        .catch((e: unknown) => e);
+      expect(error).toBeInstanceOf(Error);
+      expect(error).toBeInstanceOf(OperationProviderError);
+      const e = error as OperationProviderError;
+      expect(e.name).toBe("OperationProviderError");
+      expect([e.operationId, e.kind, e.status, e.retryable]).toEqual([
+        OP_GET_ISSUE.id,
+        kind,
+        status,
+        retryable,
+      ]);
+      expect(e.message.startsWith("Operation execution failed")).toBe(true);
+      expect(e.message).toContain(OP_GET_ISSUE.id);
+      expect(e.message).toContain(kind);
+      expect(e.message).toContain(String(status));
+      expect(e.cause).toBeUndefined();
+      expect(
+        JSON.stringify([String(e), e.stack, { ...e }, x.audit.mock.calls]),
+      ).not.toContain(secret);
+      expect(x.audit).toHaveBeenCalledWith({
+        operationId: OP_GET_ISSUE.id,
+        decision: "allow",
+        outcome: "error",
+      });
+    },
+  );
+  it("raises a typed transport error with no status", async () => {
+    const x = await setup(0);
+    const error = await x.runner
+      .run(caller, OP_GET_ISSUE, request)
+      .catch((e: unknown) => e);
+    expect(error).toBeInstanceOf(OperationProviderError);
+    const e = error as OperationProviderError;
+    expect([e.operationId, e.kind, e.status, e.retryable]).toEqual([
+      OP_GET_ISSUE.id,
+      "transport",
+      undefined,
+      false,
+    ]);
+    expect(e.message.startsWith("Operation execution failed")).toBe(true);
+    expect(e.cause).toBeUndefined();
+    expect(JSON.stringify([String(e), { ...e }])).not.toContain(secret);
+    expect(x.audit).toHaveBeenCalledWith({
+      operationId: OP_GET_ISSUE.id,
+      decision: "allow",
+      outcome: "error",
+    });
+    expect(x.requests()).toBe(1);
+  });
+  it("keeps an unrecognized provider failure generic", async () => {
+    const x = await setup();
+    x.build.mockImplementation(
+      () =>
+        ({
+          getIssue: () => Promise.reject(new Error(secret)),
+        }) as unknown as GithubQueries,
+    );
+    const error = await x.runner
+      .run(caller, OP_GET_ISSUE, request)
+      .catch((e: unknown) => e);
+    expect(error).not.toBeInstanceOf(OperationProviderError);
+    expect((error as Error).message).toBe("Operation execution failed");
+  });
+  it.each([
+    ["transport", 404],
+    ["not_found", undefined],
+    ["server_error", 500],
+    ["not_found", 404.5],
+  ] as const)(
+    "rejects inconsistent provider error metadata %s %s",
+    (kind, status) => {
+      expect(
+        () =>
+          new OperationProviderError("github.issues.get", kind, status, false),
+      ).toThrow(TypeError);
     },
   );
   it("renders an explicit resource template override", async () => {

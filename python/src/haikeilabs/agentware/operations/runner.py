@@ -34,7 +34,7 @@ from urllib.parse import quote
 
 import httpx
 from google.protobuf.message import Message
-from kei.connection import Op
+from kei.connection import Op, TransportError
 from kei.connection.errors import CONTRACT_VIOLATION, OperationError
 from kei.contracts.v1 import options_pb2
 
@@ -80,6 +80,10 @@ _PROVIDER_ERROR_KINDS = frozenset(
         "unavailable",
     }
 )
+# A request that never got an HTTP status: connect, TLS, timeout, or a
+# response over the size limit. Not a contract kind; it carries no status.
+TRANSPORT = "transport"
+_GENERIC_FAILURE = "Operation execution failed"
 
 
 class OperationSocketClient(Protocol):
@@ -191,28 +195,39 @@ class OperationDeniedError(Exception):
 class OperationProviderError(RuntimeError):
     """A sanitized provider failure, also a :class:`RuntimeError` for compatibility.
 
-    ``operation_id``, ``kind``, ``status`` and ``retryable`` are copied only
-    from validated fields on the exact generated ``OperationError`` type.
-    The message is constant; provider bodies and exception text are never
-    included.
+    ``kind`` is the connector contract's error kind for the provider's HTTP
+    status (``not_found``, ``unauthorized``, ``forbidden``, ``invalid``,
+    ``conflict``, ``rate_limited``, ``unavailable`` for 5xx, ``unspecified``),
+    or ``transport`` when the request got no HTTP status at all; ``status`` is
+    then ``None``. ``operation_id``, ``kind``, ``status`` and ``retryable``
+    are copied only from validated fields on the exact generated error types.
+    The message starts with ``Operation execution failed``, like the generic
+    error it refines, and holds only those fields: never a provider body,
+    exception text or credential.
     """
 
-    def __init__(self, operation_id: str, kind: str, status: int, retryable: bool) -> None:
+    def __init__(self, operation_id: str, kind: str, status: int | None, retryable: bool) -> None:
         if (
             type(operation_id) is not str
             or _SAFE_OPERATION_ID.fullmatch(operation_id) is None
             or type(kind) is not str
-            or kind not in _PROVIDER_ERROR_KINDS
-            or type(status) is not int
-            or not 100 <= status <= 599
             or type(retryable) is not bool
+            or not _valid_kind_status(kind, status)
         ):
             raise ValueError("Invalid provider operation error metadata")
-        super().__init__("Provider operation failed")
+        detail = kind if status is None else f"{kind}, status {status}"
+        super().__init__(f"{_GENERIC_FAILURE} ({operation_id}): {detail}")
         self.operation_id = operation_id
         self.kind = kind
         self.status = status
         self.retryable = retryable
+
+
+def _valid_kind_status(kind: str, status: object) -> bool:
+    """A contract kind needs an HTTP error status; ``transport`` has none."""
+    if kind == TRANSPORT:
+        return status is None
+    return kind in _PROVIDER_ERROR_KINDS and type(status) is int and 100 <= status <= 599
 
 
 class OperationContractViolationError(Exception):
@@ -343,18 +358,18 @@ def _safe_operation_error(operation_id: str, error: OperationError) -> Exception
         or _SAFE_OPERATION_ID.fullmatch(operation_id) is None
         or type(error) is not OperationError
     ):
-        return RuntimeError("Operation execution failed")
+        return RuntimeError(_GENERIC_FAILURE)
     fields = vars(error)
     kind = fields.get("kind")
     status = fields.get("status")
     error_op_id = fields.get("op_id")
     retryable = fields.get("retryable")
     if type(kind) is not str or type(error_op_id) is not str:
-        return RuntimeError("Operation execution failed")
+        return RuntimeError(_GENERIC_FAILURE)
     if kind == CONTRACT_VIOLATION:
         if error_op_id == operation_id and type(status) is int and 200 <= status < 300:
             return OperationContractViolationError(operation_id, status)
-        return RuntimeError("Operation execution failed")
+        return RuntimeError(_GENERIC_FAILURE)
     if (
         error_op_id == operation_id
         and type(kind) is str
@@ -364,7 +379,22 @@ def _safe_operation_error(operation_id: str, error: OperationError) -> Exception
         and type(retryable) is bool
     ):
         return OperationProviderError(operation_id, kind, status, retryable)
-    return RuntimeError("Operation execution failed")
+    return RuntimeError(_GENERIC_FAILURE)
+
+
+def _safe_transport_error(operation_id: str, error: Exception) -> Exception:
+    """A typed ``transport`` error when the exact generated ``TransportError``
+    (raised directly, or as the cause of the generated ``ValueError`` wrapper)
+    ended the request; anything else is the generic failure."""
+    transport = error if type(error) is TransportError else error.__cause__
+    if (
+        type(error) not in (TransportError, ValueError)
+        or type(transport) is not TransportError
+        or type(operation_id) is not str
+        or _SAFE_OPERATION_ID.fullmatch(operation_id) is None
+    ):
+        return RuntimeError(_GENERIC_FAILURE)
+    return OperationProviderError(operation_id, TRANSPORT, None, False)
 
 
 def _check_decision(response: Mapping[str, Any]) -> None:
@@ -547,6 +577,10 @@ class OperationRunner:
                     response = await method(request)
                 except OperationError as error:
                     operation_error = _safe_operation_error(op.id, error)
+                except (TransportError, ValueError) as error:
+                    # The generated call_http re-raises a TransportError as
+                    # ValueError(...) from it; any other ValueError stays generic.
+                    operation_error = _safe_transport_error(op.id, error)
                 if operation_error is not None:
                     # Raise only after leaving the handler: ``from None`` hides
                     # display of __context__, but Python still retains it there.
@@ -565,7 +599,7 @@ class OperationRunner:
         ):
             raise
         except Exception:
-            execution_failure = RuntimeError("Operation execution failed")
+            execution_failure = RuntimeError(_GENERIC_FAILURE)
         finally:
             try:
                 if self._audit is not None:

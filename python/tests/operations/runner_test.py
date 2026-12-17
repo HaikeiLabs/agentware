@@ -139,13 +139,16 @@ class FakeSocketClient:
 class Provider:
     """A fake GitHub server: asserts the released credential is on the wire."""
 
-    def __init__(self, status: int = 200) -> None:
+    def __init__(self, status: int = 200, *, transport_error: bool = False) -> None:
         self.status = status
+        self.transport_error = transport_error
         self.requests = 0
 
     def handler(self, request: httpx.Request) -> httpx.Response:
         self.requests += 1
         assert request.headers["authorization"] == f"Bearer {SECRET}"
+        if self.transport_error:
+            raise httpx.ConnectError(f"connection refused {SECRET}", request=request)
         if self.status == 200:
             return httpx.Response(200, json={"number": 2, "title": "issue"})
         return httpx.Response(self.status, text=SECRET)
@@ -455,6 +458,107 @@ async def test_provider_errors_preserve_only_typed_safe_metadata(status: int, ki
     )
     assert audit == [OperationAudit(ops.OP_GET_ISSUE.id, "allow", "error")]
     assert provider.requests == 1
+
+
+def assert_no_secret(error: BaseException, audit: list[OperationAudit]) -> None:
+    assert SECRET not in (
+        str(error)
+        + repr(error)
+        + repr(vars(error))
+        + repr(audit)
+        + "".join(traceback.format_exception(error))
+    )
+
+
+@pytest.mark.parametrize(
+    ("status", "kind", "retryable"),
+    [
+        (404, "not_found", False),
+        (401, "unauthorized", False),
+        (409, "conflict", False),
+        (429, "rate_limited", True),
+        (500, "unavailable", False),
+        (503, "unavailable", True),
+    ],
+)
+async def test_provider_error_is_typed_and_keeps_the_generic_message_prefix(
+    status: int, kind: str, retryable: bool
+) -> None:
+    queries, _ = make_queries_spy()
+    provider = Provider(status=status)
+    audit: list[OperationAudit] = []
+    runner = make_runner(FakeSocketClient(), make_connectors(queries), provider, audit)
+
+    # Callers that caught the old generic RuntimeError keep working.
+    with pytest.raises(RuntimeError) as excinfo:
+        await runner.run(CALLER, ops.OP_GET_ISSUE, make_request())
+
+    error = excinfo.value
+    assert isinstance(error, OperationProviderError)
+    assert (error.operation_id, error.kind, error.status, error.retryable) == (
+        ops.OP_GET_ISSUE.id,
+        kind,
+        status,
+        retryable,
+    )
+    assert str(error).startswith("Operation execution failed")
+    assert ops.OP_GET_ISSUE.id in str(error)
+    assert kind in str(error)
+    assert str(status) in str(error)
+    assert_no_secret(error, audit)
+    assert audit == [OperationAudit(ops.OP_GET_ISSUE.id, "allow", "error")]
+
+
+async def test_transport_failure_is_a_typed_provider_error_without_status() -> None:
+    queries, _ = make_queries_spy()
+    provider = Provider(transport_error=True)
+    audit: list[OperationAudit] = []
+    runner = make_runner(FakeSocketClient(), make_connectors(queries), provider, audit)
+
+    with pytest.raises(OperationProviderError) as excinfo:
+        await runner.run(CALLER, ops.OP_GET_ISSUE, make_request())
+
+    error = excinfo.value
+    assert isinstance(error, RuntimeError)
+    assert (error.operation_id, error.kind, error.status, error.retryable) == (
+        ops.OP_GET_ISSUE.id,
+        "transport",
+        None,
+        False,
+    )
+    assert str(error).startswith("Operation execution failed")
+    assert error.__context__ is None
+    assert error.__cause__ is None
+    assert_no_secret(error, audit)
+    assert audit == [OperationAudit(ops.OP_GET_ISSUE.id, "allow", "error")]
+    assert provider.requests == 1
+
+
+async def test_value_error_without_a_transport_cause_stays_generic() -> None:
+    class Queries:
+        async def get_issue(self, request: issues_pb2.GetIssueRequest) -> Any:
+            raise ValueError(SECRET) from KeyError(SECRET)
+
+    audit: list[OperationAudit] = []
+    runner = make_runner(
+        FakeSocketClient(), make_connectors(lambda _: Queries()), Provider(), audit
+    )
+
+    with pytest.raises(RuntimeError, match="^Operation execution failed$") as excinfo:
+        await runner.run(CALLER, ops.OP_GET_ISSUE, make_request())
+
+    assert not isinstance(excinfo.value, OperationProviderError)
+    assert_no_secret(excinfo.value, audit)
+    assert audit == [OperationAudit(ops.OP_GET_ISSUE.id, "allow", "error")]
+
+
+@pytest.mark.parametrize(
+    ("kind", "status"),
+    [("transport", 404), ("not_found", None), ("server_error", 500), ("not_found", True)],
+)
+def test_provider_error_rejects_inconsistent_metadata(kind: str, status: Any) -> None:
+    with pytest.raises(ValueError):
+        OperationProviderError("github.issues.get", kind, status, False)
 
 
 async def test_malicious_operation_error_subclass_is_not_trusted() -> None:
