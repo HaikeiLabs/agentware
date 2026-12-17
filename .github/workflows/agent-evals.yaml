@@ -419,6 +419,33 @@ jobs:
           jq -n --arg p "$PROFILE" --arg k "$EVAL_KIND" \
             '{profile:$p, kind:$k, status:"incomplete", message:"the eval job ended before recording a result"}' > "$OUT/status.json"
 
+      # On a re-run (HaikeiLabs/github-workflows agent-evals-rerun-lost, after
+      # a shard lost its runner), GitHub re-runs every failed shard. A shard
+      # that recorded a result in an earlier attempt keeps it and does not run
+      # again, so a score failure stays a failure; only a shard that recorded
+      # nothing (its runner died first) is evaluated anew.
+      - name: Look for this shard's earlier result
+        id: earlier
+        if: github.run_attempt > 1
+        continue-on-error: true
+        uses: actions/download-artifact@v8
+        with:
+          name: agent-evals-${{ env.EVAL_KIND }}-${{ matrix.profile }}-shard-${{ matrix.shard }}
+          path: _eval/earlier
+
+      - name: Reuse this shard's earlier result
+        id: reuse
+        if: steps.earlier.outcome == 'success'
+        run: |
+          status=$(jq -r '.status // ""' _eval/earlier/status.json 2>/dev/null || true)
+          case "$status" in
+            ok|below|unreachable|error)
+              echo "attempt $GITHUB_RUN_ATTEMPT reuses this shard's earlier result: $status"
+              echo "status=$status" >> "$GITHUB_OUTPUT"
+              ;;
+            *) echo "the earlier attempt recorded no result (${status:-none}): running the shard" ;;
+          esac
+
       - uses: actions/checkout@v7
         with:
           path: _eval/repo
@@ -437,7 +464,7 @@ jobs:
       # the nightly shard runs up to 110 minutes.
       - name: Assume the Cloudflare eval role
         id: cf-aws
-        if: startsWith(matrix.profile, 'kei-cf-')
+        if: startsWith(matrix.profile, 'kei-cf-') && steps.reuse.outputs.status == ''
         uses: aws-actions/configure-aws-credentials@dc15517bef6b1d2dbba9c6871a971c61ecfbc08e # v6.3.2
         with:
           role-to-assume: ${{ env.CF_EVAL_ROLE_ARN }}
@@ -453,7 +480,7 @@ jobs:
       # reduced to non-secret status fields. Fails closed: without the socket
       # the shard reports blocked.
       - name: Start kei-proxy for the Cloudflare profiles
-        if: startsWith(matrix.profile, 'kei-cf-')
+        if: startsWith(matrix.profile, 'kei-cf-') && steps.reuse.outputs.status == ''
         env:
           AWS_ACCESS_KEY_ID: ${{ steps.cf-aws.outputs.aws-access-key-id }}
           AWS_SECRET_ACCESS_KEY: ${{ steps.cf-aws.outputs.aws-secret-access-key }}
@@ -510,6 +537,7 @@ jobs:
       # and preflights the model itself (exit 2 when it cannot).
       - name: Probe the model server
         id: probe
+        if: steps.reuse.outputs.status == ''
         run: |
           case "$EVAL_KIND" in
             # The repository's own profiles win; agentware's are canonical.
@@ -766,7 +794,7 @@ jobs:
           echo "status=$status" >> "$GITHUB_OUTPUT"
 
       - name: Upload results
-        if: always()
+        if: always() && steps.reuse.outputs.status == ''
         uses: actions/upload-artifact@v7
         with:
           name: agent-evals-${{ env.EVAL_KIND }}-${{ matrix.profile }}-shard-${{ matrix.shard }}
@@ -776,10 +804,12 @@ jobs:
             _eval/out/status.json
           if-no-files-found: warn
           retention-days: 30
+          # A re-run attempt replaces what a lost attempt left.
+          overwrite: true
 
       - name: Check the outcome
         env:
-          STATUS: ${{ steps.probe.outputs.reachable == 'false' && 'unreachable' || steps.agent.outputs.status || steps.skill.outputs.status }}
+          STATUS: ${{ steps.reuse.outputs.status || steps.probe.outputs.reachable == 'false' && 'unreachable' || steps.agent.outputs.status || steps.skill.outputs.status }}
         run: |
           case "$STATUS" in
             ok) echo "all suites >= $EVAL_THRESHOLD on $PROFILE" ;;
