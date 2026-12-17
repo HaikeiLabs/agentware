@@ -123,6 +123,15 @@ describe("KeiProxySocketAuthorizeClient", () => {
     expect(sessions).toBe(1);
   });
 
+  test("sends root and child run identifiers only inside trace", async () => {
+    const session = await client.openSession({ source: "teams", externalId: "aad-id" });
+    await client.authorize(session, { ...request, agentRunId: "root" });
+    expect(authorizeBody.trace).toEqual({ agent_run_id: "root", linkage: "none" });
+    await client.authorize(session, { ...request, agentRunId: "child", parentAgentRunId: "root" });
+    expect(authorizeBody.trace).toEqual({ agent_run_id: "child", parent_agent_run_id: "root", linkage: "sdk" });
+    expect(authorizeBody.agent_run_id).toBeUndefined();
+  });
+
   test("pins a host-selected agent to a separate named authorization session", async () => {
     const agentId = "agent-selected";
     const session = await client.openSession({ source: "teams", externalId: "aad-id", agentId });

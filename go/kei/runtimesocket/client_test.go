@@ -100,6 +100,30 @@ func TestEvaluatorOverTheSocket(t *testing.T) {
 	})
 }
 
+func TestAuthorizeRunTrace(t *testing.T) {
+	d := startDaemon(t, sessionAnswer, permitAnswer, permitAnswer)
+	client, err := SelectAuthorizationClient("openwebui", SelectOptions{Env: tokenEnv(d.path)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	root := middleware.NewCallerContext()
+	root.UserID = "ada"
+	child := root.Delegate("")
+	e := evaluator.NewKeiProxyEvaluator(client)
+	e.Evaluate("tool", nil, root)
+	e.Evaluate("tool", nil, child)
+	reqs := d.requests()
+	for i, want := range []map[string]any{{"agent_run_id": root.AgentRunID, "linkage": "none"}, {"agent_run_id": child.AgentRunID, "parent_agent_run_id": root.AgentRunID, "linkage": "sdk"}} {
+		body := reqs[i+1].Body.(map[string]any)
+		if !reflect.DeepEqual(body["trace"], want) {
+			t.Fatalf("trace = %v, want %v", body["trace"], want)
+		}
+		if _, ok := body["agent_run_id"]; ok {
+			t.Fatal("run ID outside trace")
+		}
+	}
+}
+
 func TestAuthorizeSendsLocalConnectorPlanInputs(t *testing.T) {
 	d := startDaemon(t, sessionAnswer, permitAnswer)
 	c := &Client{Env: tokenEnv(d.path)}

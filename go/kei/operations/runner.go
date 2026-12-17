@@ -392,17 +392,19 @@ func Run[Req, Resp proto.Message](ctx context.Context, r *Runner, caller middlew
 		authzConnector, authzCapability = "", ""
 	}
 	authz, err := r.client.Authorize(ctx, evaluator.AuthorizeRequest{
-		UserID:          r.userID,
-		InvokingSubject: r.userID,
-		Tool:            rc.tool,
-		Resource:        resource,
-		ParentSpan:      caller.ParentSpan,
-		DelegationDepth: caller.DelegationDepth,
-		BindingVersion:  r.cfg.BindingVersion,
-		ConnectorID:     authzConnector,
-		Capability:      authzCapability,
-		ToolArgs:        rc.toolArgs,
-		ToolContext:     rc.toolContext,
+		UserID:           r.userID,
+		InvokingSubject:  r.userID,
+		Tool:             rc.tool,
+		Resource:         resource,
+		ParentSpan:       caller.ParentSpan,
+		DelegationDepth:  caller.DelegationDepth,
+		AgentRunID:       caller.AgentRunID,
+		ParentAgentRunID: caller.ParentAgentRunID,
+		BindingVersion:   r.cfg.BindingVersion,
+		ConnectorID:      authzConnector,
+		Capability:       authzCapability,
+		ToolArgs:         rc.toolArgs,
+		ToolContext:      rc.toolContext,
 	})
 	if err != nil {
 		r.logger.WarnContext(ctx, "operation authorize failed", "operation", op.ID)

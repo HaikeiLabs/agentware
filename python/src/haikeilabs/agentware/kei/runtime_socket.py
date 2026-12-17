@@ -300,6 +300,8 @@ class KeiProxySocketAuthorizeClient:
         span_id: str = "",
         parent_span: str = "",
         delegation_depth: int = 0,
+        agent_run_id: str = "",
+        parent_agent_run_id: str = "",
         framework: str = "",
         tool_args_digest: str = "",
         connector_id: str = "",
@@ -335,6 +337,11 @@ class KeiProxySocketAuthorizeClient:
             raise ValueError("an exact connector target requires a non-empty resource")
 
         request: dict[str, Any] = {"schema": AUTHORIZE_REQUEST_SCHEMA, "tool": tool}
+        if agent_run_id:
+            trace = {"agent_run_id": agent_run_id, "linkage": "none"}
+            if parent_agent_run_id:
+                trace.update(parent_agent_run_id=parent_agent_run_id, linkage="sdk")
+            request["trace"] = trace
         if connector_id:
             request["connector"] = {"connector_id": connector_id, "capability": capability}
         optional: dict[str, Any] = {
@@ -750,6 +757,8 @@ class KeiProxySocketAuthorizationClient:
         invoking_subject: str = "",
         parent_span: str = "",
         delegation_depth: int = 0,
+        agent_run_id: str = "",
+        parent_agent_run_id: str = "",
         agent_version: str = "",
         framework: str = "",
         tool_args_digest: str = "",
@@ -771,6 +780,8 @@ class KeiProxySocketAuthorizationClient:
                 span_id=span_id,
                 parent_span=parent_span,
                 delegation_depth=delegation_depth,
+                agent_run_id=agent_run_id,
+                parent_agent_run_id=parent_agent_run_id,
                 framework=framework,
                 tool_args_digest=tool_args_digest,
                 connector_id=connector_id,

@@ -32,7 +32,7 @@ from haikeilabs.agentware.middleware.types import Action, CallerContext
 TOKEN = "kei_rt_contract-secret-token-0123456789"
 AUTHORIZE_FIELDS = {
     "schema", "tool", "action", "resource", "connector", "span_id",
-    "parent_span", "delegation_depth", "framework", "tool_args_digest", "shell_command",
+    "parent_span", "delegation_depth", "framework", "tool_args_digest", "shell_command", "trace",
 }  # fmt: skip
 CREDENTIAL_RELEASE_FIELDS = {
     "schema", "tool", "resource", "connector", "span_id", "parent_span",

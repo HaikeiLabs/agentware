@@ -1,5 +1,6 @@
 """Tests for CallerContext delegation fields (Go parity)."""
 
+import re
 import sys
 
 sys.path.insert(0, "src")
@@ -17,6 +18,19 @@ from haikeilabs.agentware.middleware import (
 def test_defaults_are_fail_closed():
     """An unpopulated context must not be trusted."""
     assert CallerContext().trusted is False
+
+
+def test_agent_run_id_delegation():
+    root = CallerContext()
+    child = root.delegate()
+    grandchild = child.delegate()
+    ids = [c.agent_run_id for c in (root, child, grandchild)]
+    assert len(set(ids)) == 3
+    assert all(re.fullmatch(r"[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}", i) for i in ids)
+    assert root.parent_agent_run_id == ""
+    assert child.parent_agent_run_id == root.agent_run_id
+    assert grandchild.parent_agent_run_id == child.agent_run_id
+    assert grandchild.delegation_depth == 2
 
 
 def test_has_go_parity_delegation_fields():

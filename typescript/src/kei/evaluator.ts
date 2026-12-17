@@ -72,6 +72,8 @@ export interface KeiProxyAuthorizeRequest {
   invokingSubject: string;
   parentSpan: string;
   delegationDepth: number;
+  agentRunId?: string;
+  parentAgentRunId?: string;
   agentVersion: string;
   framework: string;
   toolArgsDigest: string;
@@ -250,6 +252,8 @@ export class KeiProxyEvaluator {
       invokingSubject: userId,
       parentSpan: caller.parent_span ?? "",
       delegationDepth: caller.delegation_depth ?? 0,
+      agentRunId: caller.agent_run_id,
+      parentAgentRunId: caller.parent_agent_run_id,
       agentVersion: meta.agent_version ?? "",
       framework: meta.framework || caller.source || "",
       toolArgsDigest: keiProxyToolArgsDigest(args),

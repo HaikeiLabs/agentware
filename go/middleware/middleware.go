@@ -162,6 +162,9 @@ const tokenUsageKey contextKey = "token_usage"
 const frameworkKey contextKey = "framework"
 
 func WithCallerContext(ctx context.Context, caller CallerContext) context.Context {
+	if caller.AgentRunID == "" {
+		caller.AgentRunID = newAgentRunID()
+	}
 	return context.WithValue(ctx, callerContextKey, caller)
 }
 

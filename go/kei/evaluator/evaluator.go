@@ -73,14 +73,16 @@ func (e *AuthorizeError) Error() string {
 
 // AuthorizeRequest is the canonical audit context sent with one call.
 type AuthorizeRequest struct {
-	UserID          string
-	Tool            string
-	Action          string
-	Resource        string
-	SpanID          string
-	InvokingSubject string
-	ParentSpan      string
-	DelegationDepth int
+	UserID           string
+	Tool             string
+	Action           string
+	Resource         string
+	SpanID           string
+	InvokingSubject  string
+	ParentSpan       string
+	DelegationDepth  int
+	AgentRunID       string
+	ParentAgentRunID string
 	// BindingVersion is the optional version of the installed tool binding
 	// (from the tool manifest's binding version); when set it is sent on
 	// authorize and kei-proxy denies binding_stale on a mismatch. Omitted
@@ -179,19 +181,21 @@ func (e *KeiProxyEvaluator) Evaluate(toolName string, args map[string]any, calle
 		framework = caller.Source
 	}
 	req := AuthorizeRequest{
-		UserID:          userID,
-		Tool:            toolName,
-		Action:          action,
-		Resource:        resource,
-		SpanID:          caller.Metadata["span_id"],
-		InvokingSubject: userID,
-		ParentSpan:      caller.ParentSpan,
-		DelegationDepth: caller.DelegationDepth,
-		AgentVersion:    caller.Metadata["agent_version"],
-		Framework:       framework,
-		ToolArgsDigest:  ToolArgsDigest(args),
-		Resources:       resources,
-		WorkspaceID:     caller.Metadata["workspace_id"],
+		UserID:           userID,
+		Tool:             toolName,
+		Action:           action,
+		Resource:         resource,
+		SpanID:           caller.Metadata["span_id"],
+		InvokingSubject:  userID,
+		ParentSpan:       caller.ParentSpan,
+		DelegationDepth:  caller.DelegationDepth,
+		AgentRunID:       caller.AgentRunID,
+		ParentAgentRunID: caller.ParentAgentRunID,
+		AgentVersion:     caller.Metadata["agent_version"],
+		Framework:        framework,
+		ToolArgsDigest:   ToolArgsDigest(args),
+		Resources:        resources,
+		WorkspaceID:      caller.Metadata["workspace_id"],
 	}
 
 	response, err := e.client.Authorize(context.Background(), req)

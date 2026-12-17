@@ -139,6 +139,8 @@ export type KeiProxySocketAuthorizeRequest = Pick<
       | "spanId"
       | "parentSpan"
       | "delegationDepth"
+      | "agentRunId"
+      | "parentAgentRunId"
       | "framework"
       | "toolArgsDigest"
     >
@@ -316,6 +318,11 @@ export class KeiProxySocketAuthorizeClient {
       schema: AUTHORIZE_REQUEST_SCHEMA,
       tool: input.tool,
     };
+    if (input.agentRunId) {
+      request.trace = input.parentAgentRunId
+        ? { agent_run_id: input.agentRunId, parent_agent_run_id: input.parentAgentRunId, linkage: "sdk" }
+        : { agent_run_id: input.agentRunId, linkage: "none" };
+    }
     if (input.connectorId)
       request.connector = { connector_id: input.connectorId, capability: input.capability };
     const optional: JsonObject = {

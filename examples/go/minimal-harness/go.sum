@@ -1,2 +1,2 @@
-github.com/haikeilabs/agentware/go v0.0.0-20261016173530-336b40ac8281 h1:/wiuI5vggIX1CYo7E2Ehk5UsN69Dg8p9gemdFGb/8ag=
-github.com/haikeilabs/agentware/go v0.0.0-20261016173530-336b40ac8281/go.mod h1:GVVZeR6DTOTheuOMo/nTe0UUCWqdzfC0miiOg5WeOe0=
+github.com/google/uuid v1.6.0 h1:NIvaJDMOsjHA8n1jAhLSgzrAzy1Hgr+hNrb57e+94F0=
+github.com/google/uuid v1.6.0/go.mod h1:TIyPZe4MgqvfeYDBFedMoGGpEw/LqOeaOT+nhxU+yHo=

@@ -1,3 +1,5 @@
+import { v7 as uuidv7 } from "uuid";
+
 export enum MessageType {
   SYSTEM_PROMPT = "system_prompt",
   USER_INPUT = "user_input",
@@ -38,6 +40,8 @@ export interface CallerContext {
   parent_span?: string;
   /** 0 for a direct call; incremented at each delegation hop. */
   delegation_depth?: number;
+  agent_run_id?: string;
+  parent_agent_run_id?: string;
   /** Available on contexts created by createCallerContext and delegate(). */
   delegate?: (parentSpan?: string) => DelegableCallerContext;
 }
@@ -50,6 +54,7 @@ export type DelegableCallerContext = CallerContext & {
 export function createCallerContext(caller: CallerContext): DelegableCallerContext {
   return attachDelegation({
     ...caller,
+    agent_run_id: caller.agent_run_id || uuidv7(),
     metadata: caller.metadata ? { ...caller.metadata } : undefined,
   });
 }
@@ -58,6 +63,8 @@ export function createCallerContext(caller: CallerContext): DelegableCallerConte
 export function delegateCallerContext(caller: CallerContext, parentSpan = ""): DelegableCallerContext {
   return attachDelegation({
     ...caller,
+    agent_run_id: uuidv7(),
+    parent_agent_run_id: caller.agent_run_id,
     metadata: caller.metadata ? { ...caller.metadata } : undefined,
     parent_span: parentSpan || caller.parent_span || "",
     delegation_depth: (caller.delegation_depth ?? 0) + 1,

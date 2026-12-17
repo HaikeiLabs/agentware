@@ -1,9 +1,19 @@
 """Middleware types."""
 
+import sys
 from dataclasses import dataclass, field, replace
 from datetime import datetime
 from enum import Enum
 from typing import Any
+
+
+def _new_agent_run_id() -> str:
+    if sys.version_info < (3, 14):
+        from uuid6 import uuid7
+    else:
+        from uuid import uuid7
+
+    return str(uuid7())
 
 
 class MessageType(str, Enum):
@@ -67,6 +77,8 @@ class CallerContext:
     agent_version: str = ""
     framework: str = ""
     workspace_id: str = ""
+    agent_run_id: str = field(default_factory=_new_agent_run_id)
+    parent_agent_run_id: str = ""
 
     def delegate(self, span: str = "", **overrides: Any) -> "CallerContext":
         """Return the context a subagent spawned by this caller should run under.
@@ -79,6 +91,8 @@ class CallerContext:
         attribution loss this field exists to prevent.
         """
         overrides.pop("invoking_subject", None)
+        overrides.pop("agent_run_id", None)
+        overrides.pop("parent_agent_run_id", None)
         overrides.setdefault("metadata", self.metadata)
         overrides["metadata"] = dict(overrides["metadata"])
         return replace(
@@ -86,6 +100,8 @@ class CallerContext:
             parent_span=span or self.span_id or self.parent_span,
             delegation_depth=self.delegation_depth + 1,
             span_id="",
+            agent_run_id=_new_agent_run_id(),
+            parent_agent_run_id=self.agent_run_id,
             **overrides,
         )
 
