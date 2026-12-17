@@ -9,12 +9,14 @@ an audit record.
 
 import json
 import logging
+import traceback
 from collections.abc import Callable, Mapping
 from typing import Any
 
 import httpx
 import pytest
 from kei.connection import HttpConnection
+from kei.connection.errors import OperationError
 from kei.connectors.github.v1 import issues_pb2, ops
 from kei.connectors.linear.v1 import issues_pb2 as linear_issues_pb2
 from kei.connectors.linear.v1 import ops as linear_ops
@@ -30,6 +32,7 @@ from haikeilabs.agentware.operations import (
     OperationBinding,
     OperationContractViolationError,
     OperationDeniedError,
+    OperationProviderError,
     OperationRunner,
     UnsupportedConnectionError,
 )
@@ -362,7 +365,8 @@ async def test_deny_builds_no_connection() -> None:
     socket = FakeSocketClient(
         authorize_result={"decision": "deny", "reason_code": "connector_not_named"}
     )
-    runner = make_runner(socket, make_connectors(queries), provider)
+    audit: list[OperationAudit] = []
+    runner = make_runner(socket, make_connectors(queries), provider, audit)
 
     with pytest.raises(OperationDeniedError) as excinfo:
         await runner.run(CALLER, ops.OP_GET_ISSUE, make_request())
@@ -371,6 +375,7 @@ async def test_deny_builds_no_connection() -> None:
     assert socket.release_calls == []
     assert built == []
     assert provider.requests == 0
+    assert audit == [OperationAudit(ops.OP_GET_ISSUE.id, "deny", "denied")]
 
 
 @pytest.mark.parametrize(
@@ -420,6 +425,132 @@ async def test_release_failure_timeout_unavailable_deny(failure: str) -> None:
 
     assert built == []
     assert provider.requests == 0
+
+
+@pytest.mark.parametrize(("status", "kind"), [(404, "not_found"), (403, "forbidden")])
+async def test_provider_errors_preserve_only_typed_safe_metadata(status: int, kind: str) -> None:
+    queries, _ = make_queries_spy()
+    provider = Provider(status=status)
+    audit: list[OperationAudit] = []
+    runner = make_runner(FakeSocketClient(), make_connectors(queries), provider, audit)
+
+    with pytest.raises(OperationProviderError) as excinfo:
+        await runner.run(CALLER, ops.OP_GET_ISSUE, make_request())
+
+    error = excinfo.value
+    assert (error.operation_id, error.kind, error.status, error.retryable) == (
+        ops.OP_GET_ISSUE.id,
+        kind,
+        status,
+        False,
+    )
+    assert isinstance(error, RuntimeError)
+    assert error.__context__ is None
+    assert SECRET not in (
+        str(error)
+        + repr(error)
+        + repr(error.__dict__)
+        + repr(audit)
+        + "".join(traceback.format_exception(error))
+    )
+    assert audit == [OperationAudit(ops.OP_GET_ISSUE.id, "allow", "error")]
+    assert provider.requests == 1
+
+
+async def test_malicious_operation_error_subclass_is_not_trusted() -> None:
+    class MaliciousOperationError(OperationError):
+        def __str__(self) -> str:
+            return SECRET
+
+    class Queries:
+        async def get_issue(self, request: issues_pb2.GetIssueRequest) -> Any:
+            error = MaliciousOperationError(ops.OP_GET_ISSUE.id, "not_found", 404)
+            error.kind = "not_found"
+            error.status = 404
+            error.op_id = ops.OP_GET_ISSUE.id
+            error.retryable = False
+            raise error
+
+    provider = Provider()
+    audit: list[OperationAudit] = []
+    runner = make_runner(FakeSocketClient(), make_connectors(lambda _: Queries()), provider, audit)
+
+    with pytest.raises(RuntimeError, match="^Operation execution failed$") as excinfo:
+        await runner.run(CALLER, ops.OP_GET_ISSUE, make_request())
+
+    error = excinfo.value
+    assert error.__context__ is None
+    assert SECRET not in (
+        str(error) + repr(error) + repr(audit) + "".join(traceback.format_exception(error))
+    )
+    assert audit == [OperationAudit(ops.OP_GET_ISSUE.id, "allow", "error")]
+    assert provider.requests == 0
+
+
+async def test_unexpected_provider_exception_is_sanitized_and_audited() -> None:
+    class Queries:
+        async def get_issue(self, request: issues_pb2.GetIssueRequest) -> Any:
+            raise RuntimeError(SECRET)
+
+    audit: list[OperationAudit] = []
+    runner = make_runner(
+        FakeSocketClient(), make_connectors(lambda _: Queries()), Provider(), audit
+    )
+
+    with pytest.raises(RuntimeError, match="^Operation execution failed$") as excinfo:
+        await runner.run(CALLER, ops.OP_GET_ISSUE, make_request())
+
+    error = excinfo.value
+    assert error.__context__ is None
+    assert SECRET not in (
+        str(error) + repr(error) + repr(audit) + "".join(traceback.format_exception(error))
+    )
+    assert audit == [OperationAudit(ops.OP_GET_ISSUE.id, "allow", "error")]
+
+
+async def test_string_subclass_provider_kind_is_not_trusted_or_formatted() -> None:
+    class MaliciousKind(str):
+        def __format__(self, format_spec: str) -> str:
+            return SECRET
+
+    class Queries:
+        async def get_issue(self, request: issues_pb2.GetIssueRequest) -> Any:
+            raise OperationError(ops.OP_GET_ISSUE.id, MaliciousKind("not_found"), 404)
+
+    audit: list[OperationAudit] = []
+    runner = make_runner(
+        FakeSocketClient(), make_connectors(lambda _: Queries()), Provider(), audit
+    )
+
+    with pytest.raises(RuntimeError, match="^Operation execution failed$") as excinfo:
+        await runner.run(CALLER, ops.OP_GET_ISSUE, make_request())
+
+    error = excinfo.value
+    assert error.__context__ is None
+    assert SECRET not in (
+        str(error) + repr(error) + repr(audit) + "".join(traceback.format_exception(error))
+    )
+    assert audit == [OperationAudit(ops.OP_GET_ISSUE.id, "allow", "error")]
+
+
+async def test_malformed_generated_error_fields_are_not_trusted() -> None:
+    class Queries:
+        async def get_issue(self, request: issues_pb2.GetIssueRequest) -> Any:
+            error = OperationError(ops.OP_GET_ISSUE.id, "not_found", 404)
+            error.kind = SECRET
+            error.status = True  # bool is an int subclass; do not accept it as a status.
+            raise error
+
+    audit: list[OperationAudit] = []
+    runner = make_runner(
+        FakeSocketClient(), make_connectors(lambda _: Queries()), Provider(), audit
+    )
+
+    with pytest.raises(RuntimeError, match="^Operation execution failed$") as excinfo:
+        await runner.run(CALLER, ops.OP_GET_ISSUE, make_request())
+
+    assert SECRET not in str(excinfo.value) + repr(excinfo.value) + repr(audit)
+    assert audit == [OperationAudit(ops.OP_GET_ISSUE.id, "allow", "error")]
 
 
 @pytest.mark.parametrize("status", [401, 500])
@@ -691,6 +822,7 @@ async def test_write_missing_its_proof_field_is_a_contract_violation(
 
     error = excinfo.value
     assert error.kind == "contract_violation"
+    assert error.__context__ is None
     assert error.operation_id == "linear.issues.create"
     assert error.status == 200
     assert str(error) == "Operation contract violation (linear.issues.create)"

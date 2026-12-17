@@ -20,8 +20,10 @@ Fail-closed: anything that is not an explicit allow (``allow``/``permit``)
 raises :class:`OperationDeniedError`; a failed authorize or release denies before
 any provider request. A write whose 2xx response lacks a ``result_required``
 proof field raises :class:`OperationContractViolationError`, never a result. The credential never appears in a log line, an error
-message or an audit record: errors carry reason codes only, and the audit
-record is metadata only (operation id, decision, outcome).
+message or an audit record: provider failures expose only validated operation
+id, mapped kind, HTTP status and retryability; untrusted error metadata is
+replaced with a generic failure. The audit record is metadata only (operation
+id, decision, outcome).
 """
 
 import re
@@ -56,6 +58,7 @@ __all__ = [
     "OperationBinding",
     "OperationContractViolationError",
     "OperationDeniedError",
+    "OperationProviderError",
     "OperationRunner",
     "OperationSocketClient",
     "operation_meta",
@@ -64,6 +67,19 @@ __all__ = [
 _PLACEHOLDER = re.compile(r"\{[a-zA-Z_][a-zA-Z0-9_]*\}")
 _ALL_DOTS = re.compile(r"^\.+$")
 _SAFE_REASON = re.compile(r"[a-z][a-z0-9_]{0,99}")
+_SAFE_OPERATION_ID = re.compile(r"[a-z0-9_]+(?:\.[a-z0-9_]+)*")
+_PROVIDER_ERROR_KINDS = frozenset(
+    {
+        "unspecified",
+        "invalid",
+        "unauthorized",
+        "forbidden",
+        "not_found",
+        "conflict",
+        "rate_limited",
+        "unavailable",
+    }
+)
 
 
 class OperationSocketClient(Protocol):
@@ -170,6 +186,33 @@ class OperationDeniedError(Exception):
         super().__init__(f"Operation denied ({reason_code})")
         self.reason_code = reason_code
         self.decision = decision
+
+
+class OperationProviderError(RuntimeError):
+    """A sanitized provider failure, also a :class:`RuntimeError` for compatibility.
+
+    ``operation_id``, ``kind``, ``status`` and ``retryable`` are copied only
+    from validated fields on the exact generated ``OperationError`` type.
+    The message is constant; provider bodies and exception text are never
+    included.
+    """
+
+    def __init__(self, operation_id: str, kind: str, status: int, retryable: bool) -> None:
+        if (
+            type(operation_id) is not str
+            or _SAFE_OPERATION_ID.fullmatch(operation_id) is None
+            or type(kind) is not str
+            or kind not in _PROVIDER_ERROR_KINDS
+            or type(status) is not int
+            or not 100 <= status <= 599
+            or type(retryable) is not bool
+        ):
+            raise ValueError("Invalid provider operation error metadata")
+        super().__init__("Provider operation failed")
+        self.operation_id = operation_id
+        self.kind = kind
+        self.status = status
+        self.retryable = retryable
 
 
 class OperationContractViolationError(Exception):
@@ -293,6 +336,37 @@ def _safe_reason(value: Any, fallback: str) -> str:
     return fallback
 
 
+def _safe_operation_error(operation_id: str, error: OperationError) -> Exception:
+    """Copy safe metadata from an exact generated error, or return generic failure."""
+    if (
+        type(operation_id) is not str
+        or _SAFE_OPERATION_ID.fullmatch(operation_id) is None
+        or type(error) is not OperationError
+    ):
+        return RuntimeError("Operation execution failed")
+    fields = vars(error)
+    kind = fields.get("kind")
+    status = fields.get("status")
+    error_op_id = fields.get("op_id")
+    retryable = fields.get("retryable")
+    if type(kind) is not str or type(error_op_id) is not str:
+        return RuntimeError("Operation execution failed")
+    if kind == CONTRACT_VIOLATION:
+        if error_op_id == operation_id and type(status) is int and 200 <= status < 300:
+            return OperationContractViolationError(operation_id, status)
+        return RuntimeError("Operation execution failed")
+    if (
+        error_op_id == operation_id
+        and type(kind) is str
+        and kind in _PROVIDER_ERROR_KINDS
+        and type(status) is int
+        and 100 <= status <= 599
+        and type(retryable) is bool
+    ):
+        return OperationProviderError(operation_id, kind, status, retryable)
+    return RuntimeError("Operation execution failed")
+
+
 def _check_decision(response: Mapping[str, Any]) -> None:
     """Only an explicit ``allow``/``permit`` passes; everything else raises."""
     decision = response.get("decision")
@@ -369,6 +443,8 @@ class OperationRunner:
         """
         decision: Literal["allow", "deny"] = "deny"
         outcome: Literal["success", "denied", "error"] = "denied"
+        execution_failure: RuntimeError | None = None
+        response: Any = None
         try:
             if caller is None or op is None or not isinstance(getattr(op, "id", None), str):
                 raise OperationDeniedError("invalid_context")
@@ -466,33 +542,41 @@ class OperationRunner:
                 method = getattr(queries, _snake(meta.method_name), None)
                 if not callable(method):
                     raise RuntimeError("Generated operation method is unavailable")
+                operation_error: Exception | None = None
                 try:
                     response = await method(request)
                 except OperationError as error:
-                    if error.kind == CONTRACT_VIOLATION:
-                        raise OperationContractViolationError(op.id, error.status) from None
-                    raise
+                    operation_error = _safe_operation_error(op.id, error)
+                if operation_error is not None:
+                    # Raise only after leaving the handler: ``from None`` hides
+                    # display of __context__, but Python still retains it there.
+                    raise operation_error from None
             finally:
                 if own_client is not None:
                     await own_client.aclose()
             outcome = "success"
-            return response
         except (
             OperationDeniedError,
             OperationContractViolationError,
+            OperationProviderError,
             EnrollmentRequiredError,
             ConnectRequiredError,
             UnsupportedConnectionError,
         ):
             raise
         except Exception:
-            raise RuntimeError("Operation execution failed") from None
+            execution_failure = RuntimeError("Operation execution failed")
         finally:
             try:
                 if self._audit is not None:
                     self._audit(OperationAudit(_operation_id(op), decision, outcome))
             except Exception:
                 pass  # Audit sinks cannot expose execution data or alter results.
+        if execution_failure is not None:
+            # Leave the handler before raising; ``from None`` alone retains
+            # the active exception in __context__.
+            raise execution_failure from None
+        return response
 
 
 def _operation_id(op: Op | None) -> str:
