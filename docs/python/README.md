@@ -306,6 +306,17 @@ the plan with `ToolSpec(plan=...)` or the `plan` key of a registry registration.
 tool that breaks these rules raises `ValueError` before anything is sent. See
 [Tool manifest format (v4)](../tool-manifest-versions.md) for a full plan.
 
+### Connector operation errors
+
+`OperationRunner.run()` raises `OperationProviderError` (a `RuntimeError`) for
+validated generated provider errors. It exposes `operation_id`, the mapped
+`kind`, HTTP `status`, and `retryable`; it never includes provider response
+bodies or original exception text. Contract violations use the separate
+`OperationContractViolationError`. Unrecognized, malformed, or subclassed
+errors become the generic `RuntimeError("Operation execution failed")`.
+These errors are raised without retaining the original provider exception as
+`__context__`.
+
 For the fail-closed design principles — the decision table,
 `KEI_PROXY_DISABLED` as fail-closed (never an allow switch), protected tool calls vs
 local calls that Kei doesn't check, and testing patterns — see `docs/fail-closed-design.md`.

@@ -9,6 +9,7 @@ an audit record.
 
 import json
 import logging
+import traceback
 from collections.abc import Callable, Mapping
 from typing import Any
 
@@ -443,7 +444,15 @@ async def test_provider_errors_preserve_only_typed_safe_metadata(status: int, ki
         status,
         False,
     )
-    assert SECRET not in str(error) + repr(error) + repr(error.__dict__) + repr(audit)
+    assert isinstance(error, RuntimeError)
+    assert error.__context__ is None
+    assert SECRET not in (
+        str(error)
+        + repr(error)
+        + repr(error.__dict__)
+        + repr(audit)
+        + "".join(traceback.format_exception(error))
+    )
     assert audit == [OperationAudit(ops.OP_GET_ISSUE.id, "allow", "error")]
     assert provider.requests == 1
 
@@ -469,7 +478,11 @@ async def test_malicious_operation_error_subclass_is_not_trusted() -> None:
     with pytest.raises(RuntimeError, match="^Operation execution failed$") as excinfo:
         await runner.run(CALLER, ops.OP_GET_ISSUE, make_request())
 
-    assert SECRET not in str(excinfo.value) + repr(excinfo.value) + repr(audit)
+    error = excinfo.value
+    assert error.__context__ is None
+    assert SECRET not in (
+        str(error) + repr(error) + repr(audit) + "".join(traceback.format_exception(error))
+    )
     assert audit == [OperationAudit(ops.OP_GET_ISSUE.id, "allow", "error")]
     assert provider.requests == 0
 
@@ -487,7 +500,11 @@ async def test_unexpected_provider_exception_is_sanitized_and_audited() -> None:
     with pytest.raises(RuntimeError, match="^Operation execution failed$") as excinfo:
         await runner.run(CALLER, ops.OP_GET_ISSUE, make_request())
 
-    assert SECRET not in str(excinfo.value) + repr(excinfo.value) + repr(audit)
+    error = excinfo.value
+    assert error.__context__ is None
+    assert SECRET not in (
+        str(error) + repr(error) + repr(audit) + "".join(traceback.format_exception(error))
+    )
     assert audit == [OperationAudit(ops.OP_GET_ISSUE.id, "allow", "error")]
 
 
@@ -780,6 +797,7 @@ async def test_write_missing_its_proof_field_is_a_contract_violation(
 
     error = excinfo.value
     assert error.kind == "contract_violation"
+    assert error.__context__ is None
     assert error.operation_id == "linear.issues.create"
     assert error.status == 200
     assert str(error) == "Operation contract violation (linear.issues.create)"
