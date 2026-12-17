@@ -20,8 +20,10 @@ Fail-closed: anything that is not an explicit allow (``allow``/``permit``)
 raises :class:`OperationDeniedError`; a failed authorize or release denies before
 any provider request. A write whose 2xx response lacks a ``result_required``
 proof field raises :class:`OperationContractViolationError`, never a result. The credential never appears in a log line, an error
-message or an audit record: errors carry reason codes only, and the audit
-record is metadata only (operation id, decision, outcome).
+message or an audit record: provider failures expose only validated operation
+id, mapped kind, HTTP status and retryability; untrusted error metadata is
+replaced with a generic failure. The audit record is metadata only (operation
+id, decision, outcome).
 """
 
 import re
@@ -56,6 +58,7 @@ __all__ = [
     "OperationBinding",
     "OperationContractViolationError",
     "OperationDeniedError",
+    "OperationProviderError",
     "OperationRunner",
     "OperationSocketClient",
     "operation_meta",
@@ -64,6 +67,18 @@ __all__ = [
 _PLACEHOLDER = re.compile(r"\{[a-zA-Z_][a-zA-Z0-9_]*\}")
 _ALL_DOTS = re.compile(r"^\.+$")
 _SAFE_REASON = re.compile(r"[a-z][a-z0-9_]{0,99}")
+_PROVIDER_ERROR_KINDS = frozenset(
+    {
+        "unspecified",
+        "invalid",
+        "unauthorized",
+        "forbidden",
+        "not_found",
+        "conflict",
+        "rate_limited",
+        "unavailable",
+    }
+)
 
 
 class OperationSocketClient(Protocol):
@@ -170,6 +185,17 @@ class OperationDeniedError(Exception):
         super().__init__(f"Operation denied ({reason_code})")
         self.reason_code = reason_code
         self.decision = decision
+
+
+class OperationProviderError(Exception):
+    """A provider failure carrying only validated generated error metadata."""
+
+    def __init__(self, operation_id: str, kind: str, status: int, retryable: bool) -> None:
+        super().__init__(f"Provider operation failed ({kind}, status {status})")
+        self.operation_id = operation_id
+        self.kind = kind
+        self.status = status
+        self.retryable = retryable
 
 
 class OperationContractViolationError(Exception):
@@ -469,9 +495,27 @@ class OperationRunner:
                 try:
                     response = await method(request)
                 except OperationError as error:
-                    if error.kind == CONTRACT_VIOLATION:
-                        raise OperationContractViolationError(op.id, error.status) from None
-                    raise
+                    if type(error) is not OperationError:
+                        raise RuntimeError("Operation execution failed") from None
+                    fields = vars(error)
+                    kind = fields.get("kind")
+                    status = fields.get("status")
+                    error_op_id = fields.get("op_id")
+                    retryable = fields.get("retryable")
+                    if kind == CONTRACT_VIOLATION:
+                        if error_op_id == op.id and type(status) is int and 200 <= status < 300:
+                            raise OperationContractViolationError(op.id, status) from None
+                        raise RuntimeError("Operation execution failed") from None
+                    if (
+                        error_op_id == op.id
+                        and isinstance(kind, str)
+                        and kind in _PROVIDER_ERROR_KINDS
+                        and type(status) is int
+                        and 100 <= status <= 599
+                        and type(retryable) is bool
+                    ):
+                        raise OperationProviderError(op.id, kind, status, retryable) from None
+                    raise RuntimeError("Operation execution failed") from None
             finally:
                 if own_client is not None:
                     await own_client.aclose()
@@ -480,6 +524,7 @@ class OperationRunner:
         except (
             OperationDeniedError,
             OperationContractViolationError,
+            OperationProviderError,
             EnrollmentRequiredError,
             ConnectRequiredError,
             UnsupportedConnectionError,
