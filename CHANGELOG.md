@@ -5,6 +5,20 @@ one shared version across npm, PyPI, Go and crates.io.
 
 ## Unreleased
 
+## [0.22.0] - 2026-12-18
+
+The minimum versions are unchanged: kei-proxy 0.17.0 and kei-cli 0.8.0.
+
+### Breaking changes
+
+- Python: the operation runner passes `agent_run_id` and `parent_agent_run_id` to the socket client. A custom `OperationSocketClient` must accept both keyword arguments on `authorize` and on `release_credential`.
+
+### Added
+
+- Agent run IDs (Go, Python, TypeScript). A caller context carries the ID of its agent run and of the parent run (`AgentRunID` / `ParentAgentRunID` in Go, `agent_run_id` / `parent_agent_run_id` in Python and TypeScript). A root context gets a fresh UUIDv7, and each delegation gets a new run whose parent is the delegating run. Go adds `middleware.NewCallerContext`.
+- The runtime socket clients (Go, Python, TypeScript) send the agent run as `trace` on authorize and credential release, but only when kei-proxy lists `trace_v1` in the session's `features`. Other kei-proxy versions refuse the field, so the call goes ahead without it and nothing changes for them. If a request with `trace` is refused as `invalid_request`, the client reopens the session once and rebuilds the request; if the new session also accepts `trace`, a second refusal is an error. A session value you build yourself does not send `trace` unless you set `AcceptsTrace` (Go), `accepts_trace` (Python) or `acceptsTrace` (TypeScript). Rust has no agent run IDs yet.
+- Tool calls that belong to one run share one ID. The Go inference executor uses one run per `Execute`, and the Go MCP server one per `Serve`. Python's `AuditedToolClient` sends no run ID for a call made without a `caller`; pass `caller` to name the run.
+
 ### Fixed
 
 - The operation runners now tell a caller what the provider answered instead of a bare "Operation execution failed", so a caller can tell a 404 from a real failure without matching the message. A provider error status, or a request that fails before any status, raises a typed provider error with the same shape in every language: Python `OperationProviderError` (a `RuntimeError`), TypeScript `OperationProviderError` (extends `Error`), Go `*operations.OperationProviderError` (also `errors.Is(err, operations.ErrProviderError)`). Like the contract violation, each carries `kind`, the operation id, the HTTP status and `retryable`, never the response body or a credential. `kind` is the connector contract's error kind (`not_found`, `unauthorized`, `forbidden`, `invalid`, `conflict`, `rate_limited`, `unavailable` for 5xx, `unspecified`), or `transport` with no status (Python `None`, TypeScript `undefined`, Go `0`) when the request got no HTTP status. The message still starts with "Operation execution failed" (Go: "operation execution failed"), followed by the operation id, kind and status. The audit record is unchanged: `allow` / `error`.
