@@ -120,6 +120,8 @@ class FakeSocketClient:
         tool: str = "",
         parent_span: str = "",
         delegation_depth: int = 0,
+        agent_run_id: str = "",
+        parent_agent_run_id: str = "",
         tool_args: Mapping[str, Any] | None = None,
         tool_context: Mapping[str, Any] | None = None,
     ) -> dict[str, Any]:
@@ -131,6 +133,8 @@ class FakeSocketClient:
                 "tool": tool,
                 "parent_span": parent_span,
                 "delegation_depth": delegation_depth,
+                "agent_run_id": agent_run_id,
+                "parent_agent_run_id": parent_agent_run_id,
                 "tool_args": tool_args,
                 "tool_context": tool_context,
             }
@@ -246,6 +250,8 @@ async def test_allow_then_call() -> None:
             "tool": "issue",
             "parent_span": "p",
             "delegation_depth": 1,
+            "agent_run_id": CALLER.agent_run_id,
+            "parent_agent_run_id": CALLER.parent_agent_run_id,
             "tool_args": TOOL_ARGS,
             "tool_context": TOOL_CONTEXT,
         }

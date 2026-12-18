@@ -100,8 +100,26 @@ func TestEvaluatorOverTheSocket(t *testing.T) {
 	})
 }
 
+// A caller that sets no run ID still gets one by default, so against a proxy
+// that does not accept trace it must be authorized without it.
+func TestAuthorizeOmitsTheDefaultRunForAnOlderProxy(t *testing.T) {
+	d := startDaemon(t, sessionAnswer, permitAnswer)
+	client, err := SelectAuthorizationClient("openwebui", SelectOptions{Env: tokenEnv(d.path)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	caller, _ := middleware.CallerFromContext(middleware.WithCallerContext(context.Background(), middleware.CallerContext{InvokingSubject: "ada"}))
+	if got := evaluator.NewKeiProxyEvaluator(client).Evaluate("tool", nil, caller); got.Action != middleware.ActionAllow {
+		t.Fatalf("decision = %+v, want allow", got)
+	}
+	if trace, ok := d.requests()[1].Body.(map[string]any)["trace"]; ok {
+		t.Fatalf("sent trace %v to a proxy that does not accept it", trace)
+	}
+}
+
 func TestAuthorizeRunTrace(t *testing.T) {
-	d := startDaemon(t, sessionAnswer, permitAnswer, permitAnswer)
+	traceSession := jsonResponse(201, map[string]any{"schema": SessionSchema, "session_id": "sess-1", "features": []string{"trace_v1"}})
+	d := startDaemon(t, traceSession, permitAnswer, permitAnswer)
 	client, err := SelectAuthorizationClient("openwebui", SelectOptions{Env: tokenEnv(d.path)})
 	if err != nil {
 		t.Fatal(err)

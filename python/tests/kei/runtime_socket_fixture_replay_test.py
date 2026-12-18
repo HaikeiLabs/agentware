@@ -173,7 +173,10 @@ def _absent_socket_path() -> str:
 
 
 def _session(args: dict[str, Any]) -> rs.KeiProxySocketSession:
-    return rs.KeiProxySocketSession(args["source"], args["external_id"], args["session_id"])
+    return rs.KeiProxySocketSession(
+        args["source"], args["external_id"], args["session_id"],
+        accepts_trace=args.get("accepts_trace", False),
+    )
 
 
 def _release_result(body: dict[str, Any]) -> dict[str, Any]:
@@ -220,6 +223,8 @@ async def _run_op(client: rs.KeiProxySocketAuthorizeClient, op: str, args: dict[
             span_id=request.get("span_id", ""),
             parent_span=request.get("parent_span", ""),
             delegation_depth=request.get("delegation_depth", 0),
+            agent_run_id=request.get("agent_run_id", ""),
+            parent_agent_run_id=request.get("parent_agent_run_id", ""),
             framework=request.get("framework", ""),
             tool_args_digest=request.get("tool_args_digest", ""),
             connector_id=request.get("connector_id", ""),
@@ -236,6 +241,8 @@ async def _run_op(client: rs.KeiProxySocketAuthorizeClient, op: str, args: dict[
             span_id=request.get("span_id", ""),
             parent_span=request.get("parent_span", ""),
             delegation_depth=request.get("delegation_depth", 0),
+            agent_run_id=request.get("agent_run_id", ""),
+            parent_agent_run_id=request.get("parent_agent_run_id", ""),
             framework=request.get("framework", ""),
             tool_args_digest=request.get("tool_args_digest", ""),
             tool_args=request.get("tool_args"),

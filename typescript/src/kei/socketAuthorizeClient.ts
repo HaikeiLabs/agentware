@@ -82,6 +82,10 @@ export interface KeiProxyAgentConfig {
   connectors: KeiProxyAgentConnector[];
 }
 export const SESSION_NOT_FOUND = "session_not_found";
+/** The daemon's code for a request it refuses to decode. */
+const INVALID_REQUEST = "invalid_request";
+/** Session feature of a daemon that accepts trace on authorize and credential release. */
+const TRACE_FEATURE = "trace_v1";
 export const DEFAULT_SOCKET_TIMEOUT_MS = 10_000;
 export const DEFAULT_MODEL_TIMEOUT_MS = 120_000;
 
@@ -118,6 +122,11 @@ export interface KeiProxySocketIdentity {
 
 export interface KeiProxySocketSession extends KeiProxySocketIdentity {
   readonly sessionId: string;
+  /**
+   * The daemon listed `trace_v1` in the session's features. Only then are agent
+   * run IDs sent: an older kei-proxy refuses a request that carries them.
+   */
+  readonly acceptsTrace?: boolean;
 }
 
 /**
@@ -174,6 +183,8 @@ export interface KeiProxySocketCredentialReleaseRequest {
   spanId?: string;
   parentSpan?: string;
   delegationDepth?: number;
+  agentRunId?: string;
+  parentAgentRunId?: string;
   framework?: string;
   toolArgsDigest?: string;
   /** Local-only inputs for complete connector-plan authorization. */
@@ -265,11 +276,14 @@ export class KeiProxySocketAuthorizeClient {
         "the daemon returned an invalid session",
       );
     }
+    const acceptsTrace =
+      Array.isArray(body.features) && body.features.includes(TRACE_FEATURE);
     const session: KeiProxySocketSession = Object.freeze({
       source,
       externalId,
       agentId,
       sessionId: body.session_id,
+      ...(acceptsTrace ? { acceptsTrace } : {}),
     });
     this.sessions.set(key, session);
     return session;
@@ -318,11 +332,6 @@ export class KeiProxySocketAuthorizeClient {
       schema: AUTHORIZE_REQUEST_SCHEMA,
       tool: input.tool,
     };
-    if (input.agentRunId) {
-      request.trace = input.parentAgentRunId
-        ? { agent_run_id: input.agentRunId, parent_agent_run_id: input.parentAgentRunId, linkage: "sdk" }
-        : { agent_run_id: input.agentRunId, linkage: "none" };
-    }
     if (input.connectorId)
       request.connector = { connector_id: input.connectorId, capability: input.capability };
     const optional: JsonObject = {
@@ -341,6 +350,7 @@ export class KeiProxySocketAuthorizeClient {
     if (input.toolContext !== undefined) request.tool_context = input.toolContext;
 
     for (let attempt = 0; attempt < 2; attempt++) {
+      const sentTrace = setTrace(request, session, input);
       let response: JsonObject;
       try {
         response = jsonObject(
@@ -353,7 +363,7 @@ export class KeiProxySocketAuthorizeClient {
         if (
           attempt === 0 &&
           error instanceof KeiProxySocketError &&
-          error.code === SESSION_NOT_FOUND
+          needsReopen(error, sentTrace)
         ) {
           session = await this.reopen(session);
           continue;
@@ -424,6 +434,7 @@ export class KeiProxySocketAuthorizeClient {
     if (input.toolContext !== undefined) request.tool_context = input.toolContext;
 
     for (let attempt = 0; attempt < 2; attempt++) {
+      const sentTrace = setTrace(request, session, input);
       let response: JsonObject;
       try {
         response = jsonObject(
@@ -436,7 +447,7 @@ export class KeiProxySocketAuthorizeClient {
         if (
           attempt === 0 &&
           error instanceof KeiProxySocketError &&
-          error.code === SESSION_NOT_FOUND
+          needsReopen(error, sentTrace)
         ) {
           session = await this.reopen(session);
           continue;
@@ -864,6 +875,36 @@ function transportError(
   return new KeiProxySocketError(
     "proxy_unavailable",
     `the kei-proxy daemon is unreachable at socket ${socketPath} (${kind}); install with: ${PROXY_INSTALL_COMMAND}`,
+  );
+}
+
+/**
+ * Put the agent run in `request`, or remove it when `session` does not accept
+ * trace, and return whether it is there. Runs before every attempt, because a
+ * reopened session can differ.
+ */
+function setTrace(
+  request: JsonObject,
+  session: KeiProxySocketSession,
+  run: { agentRunId?: string; parentAgentRunId?: string },
+): boolean {
+  delete request.trace;
+  if (!run.agentRunId || !session.acceptsTrace) return false;
+  request.trace = run.parentAgentRunId
+    ? { agent_run_id: run.agentRunId, parent_agent_run_id: run.parentAgentRunId, linkage: "sdk" }
+    : { agent_run_id: run.agentRunId, linkage: "none" };
+  return true;
+}
+
+/**
+ * Whether a new session can cure `error`: the daemon lost this one, or it
+ * refused a request that carried trace, which is what a proxy rolled back to a
+ * version without trace does.
+ */
+function needsReopen(error: KeiProxySocketError, sentTrace: boolean): boolean {
+  return (
+    error.code === SESSION_NOT_FOUND ||
+    (sentTrace && error.code === INVALID_REQUEST)
   );
 }
 
