@@ -93,6 +93,9 @@ class AuditedToolClient:
                 source=self.source,
                 invoking_subject=user_id,
                 metadata={"channel_id": channel_id, "guild_id": guild_id or ""},
+                # One call cannot know which run it belongs to, and a fresh ID
+                # would make every call its own root run.
+                agent_run_id="",
             )
 
         # The span identifies this exact tool authorization/execution pair.
