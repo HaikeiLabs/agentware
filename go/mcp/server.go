@@ -34,6 +34,8 @@ func NewServer(registry *tools.ToolRegistry, caller middleware.CallerContext) *S
 // Serve reads newline-delimited JSON-RPC requests from r and writes
 // responses to w until EOF. Notifications (no id) get no response.
 func (s *Server) Serve(ctx context.Context, r io.Reader, w io.Writer) error {
+	// Set once, so every tool call of the session belongs to one agent run.
+	ctx = middleware.WithCallerContext(ctx, s.caller)
 	scanner := bufio.NewScanner(r)
 	scanner.Buffer(make([]byte, 0, 64*1024), 16*1024*1024)
 	enc := json.NewEncoder(w)
@@ -123,7 +125,6 @@ func (s *Server) callTool(ctx context.Context, params json.RawMessage) (any, *rp
 	if p.Arguments == nil {
 		p.Arguments = map[string]any{}
 	}
-	ctx = middleware.WithCallerContext(ctx, s.caller)
 	res, err := tool.Execute(ctx, p.Arguments)
 	if err != nil {
 		return nil, &rpcError{Code: codeInternal, Message: err.Error()}

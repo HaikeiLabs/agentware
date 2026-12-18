@@ -23,6 +23,8 @@ func (e *inferenceExecutor) Execute(ctx context.Context, req ExecuteRequest) (*E
 	iterations := 0
 	toolCallsMade := 0
 
+	// Set once, so every tool call of this Execute belongs to one agent run.
+	toolCtx := middleware.WithCallerContext(ctx, req.CallerCtx)
 	for iterations < maxIterations {
 		select {
 		case <-ctx.Done():
@@ -128,7 +130,6 @@ func (e *inferenceExecutor) Execute(ctx context.Context, req ExecuteRequest) (*E
 		}
 
 		for _, tc := range toolCalls {
-			toolCtx := middleware.WithCallerContext(ctx, req.CallerCtx)
 			result, err := e.config.ToolExec.Execute(toolCtx, tc.Name, tc.Args)
 			if err != nil {
 				result = &tools.Result{
