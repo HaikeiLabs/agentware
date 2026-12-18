@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -36,6 +37,11 @@ const (
 	CredentialReleaseResponseSchema = "kei.credential-release-response/v1"
 	// SessionNotFound is the daemon code for a session it no longer knows.
 	SessionNotFound = "session_not_found"
+	// InvalidRequest is the daemon code for a request it refuses to decode.
+	InvalidRequest = "invalid_request"
+	// TraceFeature is the session feature of a daemon that accepts trace on
+	// authorize and credential release.
+	TraceFeature = "trace_v1"
 
 	// DefaultTimeout bounds session, authorize, model-list and status calls.
 	DefaultTimeout = 10 * time.Second
@@ -66,8 +72,11 @@ type ReleaseRequest struct {
 	SpanID          string
 	ParentSpan      string
 	DelegationDepth int
-	Framework       string
-	ToolArgsDigest  string
+	// AgentRunID and ParentAgentRunID name the agent run, as on authorize.
+	AgentRunID       string
+	ParentAgentRunID string
+	Framework        string
+	ToolArgsDigest   string
 	// ToolArgs and ToolContext are local-only inputs for complete plan checks.
 	ToolArgs    map[string]any
 	ToolContext map[string]any
@@ -114,6 +123,10 @@ type Session struct {
 	Source     string
 	ExternalID string
 	SessionID  string
+	// AcceptsTrace reports that the daemon listed trace_v1 in the session's
+	// features: only then are agent run IDs sent, because an older kei-proxy
+	// refuses a request that carries them.
+	AcceptsTrace bool
 }
 
 // Identity returns the identity the session was opened for.
@@ -213,7 +226,11 @@ func (c *Client) OpenSession(ctx context.Context, identity Identity) (Session, e
 	if body["schema"] != SessionSchema || sessionID == "" {
 		return Session{}, malformed("the daemon returned an invalid session")
 	}
-	session := Session{Source: identity.Source, ExternalID: identity.ExternalID, SessionID: sessionID}
+	features, _ := body["features"].([]any)
+	session := Session{
+		Source: identity.Source, ExternalID: identity.ExternalID, SessionID: sessionID,
+		AcceptsTrace: slices.Contains(features, any(TraceFeature)),
+	}
 	c.mu.Lock()
 	if c.sessions == nil {
 		c.sessions = make(map[[2]string]Session)
@@ -260,6 +277,31 @@ func (c *Client) reopen(ctx context.Context, stale Session) (Session, error) {
 	return c.OpenSession(ctx, stale.Identity())
 }
 
+// setTrace puts the agent run in body for session, or removes it when the
+// session's daemon does not accept trace, and reports whether it is there. It
+// runs before every attempt, because a reopened session can differ.
+func setTrace(body map[string]any, session Session, runID, parentRunID string) bool {
+	if runID == "" || !session.AcceptsTrace {
+		delete(body, "trace")
+		return false
+	}
+	trace := map[string]string{"agent_run_id": runID, "linkage": "none"}
+	if parentRunID != "" {
+		trace["parent_agent_run_id"] = parentRunID
+		trace["linkage"] = "sdk"
+	}
+	body["trace"] = trace
+	return true
+}
+
+// needsReopen reports whether err can be cured by a new session: the daemon
+// lost this one, or it refused a request that carried trace, which is what a
+// proxy rolled back to a version without trace does.
+func needsReopen(err error, sentTrace bool) bool {
+	var se *Error
+	return errors.As(err, &se) && (se.Code == SessionNotFound || (sentTrace && se.Code == InvalidRequest))
+}
+
 func validSession(s Session) error {
 	if s.Source == "" || s.ExternalID == "" || s.SessionID == "" {
 		return ErrInvalidSession
@@ -283,14 +325,6 @@ func (c *Client) Authorize(ctx context.Context, session Session, req evaluator.A
 		return nil, fmt.Errorf("authorize: %w", ErrInvalidAuthorize)
 	}
 	body := map[string]any{"schema": AuthorizeRequestSchema, "tool": req.Tool}
-	if req.AgentRunID != "" {
-		trace := map[string]string{"agent_run_id": req.AgentRunID, "linkage": "none"}
-		if req.ParentAgentRunID != "" {
-			trace["parent_agent_run_id"] = req.ParentAgentRunID
-			trace["linkage"] = "sdk"
-		}
-		body["trace"] = trace
-	}
 	if req.ConnectorID != "" {
 		body["connector"] = map[string]string{"connector_id": req.ConnectorID, "capability": req.Capability}
 	}
@@ -318,14 +352,14 @@ func (c *Client) Authorize(ctx context.Context, session Session, req evaluator.A
 	}
 
 	for attempt := 0; attempt < 2; attempt++ {
+		sentTrace := setTrace(body, session, req.AgentRunID, req.ParentAgentRunID)
 		resp, err := c.send(ctx, http.MethodPost, "/v1/authorize", session.SessionID, body, c.timeout())
 		var answer map[string]any
 		if err == nil {
 			answer, err = resp.object()
 		}
 		if err != nil {
-			var se *Error
-			if attempt == 0 && errors.As(err, &se) && se.Code == SessionNotFound {
+			if attempt == 0 && needsReopen(err, sentTrace) {
 				if session, err = c.reopen(ctx, session); err != nil {
 					return nil, err
 				}
@@ -393,14 +427,14 @@ func (c *Client) ReleaseCredential(ctx context.Context, session Session, req Rel
 	}
 
 	for attempt := 0; attempt < 2; attempt++ {
+		sentTrace := setTrace(body, session, req.AgentRunID, req.ParentAgentRunID)
 		resp, err := c.send(ctx, http.MethodPost, "/v1/credentials:release", session.SessionID, body, c.timeout())
 		var data map[string]any
 		if err == nil {
 			data, err = resp.object()
 		}
 		if err != nil {
-			var se *Error
-			if attempt == 0 && errors.As(err, &se) && se.Code == SessionNotFound {
+			if attempt == 0 && needsReopen(err, sentTrace) {
 				if session, err = c.reopen(ctx, session); err != nil {
 					return nil, err
 				}

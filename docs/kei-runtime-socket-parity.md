@@ -44,6 +44,14 @@ cannot drift apart.
   Requests in a session carry `X-Kei-Session` and never name the user. A
   `session_not_found` answer (a 404 error code, or an authorize deny with
   that `reason_code`) reopens the session once. A second miss fails closed.
+- **Agent runs.** `authorize` and `release_credential` send the caller's agent
+  run as `trace` (`agent_run_id`, `parent_agent_run_id`, `linkage`) only when
+  the session response listed `trace_v1` in `features`. An older kei-proxy
+  refuses the field, so without the feature the call goes ahead without it. If
+  a request that carried `trace` is answered `invalid_request`, the client
+  reopens the session once and rebuilds the request for the new session, which
+  covers a proxy rollback. A malformed run still fails closed. Rust has no
+  agent run IDs yet and never sends `trace`.
 - **Model profile selection.** `agent_id` and `profile_id` are query parameters on
   `GET /v1/model-config`, `/v1/model-profiles`, and `/v1/models`. The chat
   completion selector, when used, is supplied in the JSON request fields

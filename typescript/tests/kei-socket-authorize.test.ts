@@ -2,7 +2,7 @@ import { createServer, type Server } from "node:http";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { KeiProxySocketAuthorizeClient } from "../src/index.js";
+import { KeiProxyEvaluator, KeiProxySocketAuthorizeClient, createCallerContext } from "../src/index.js";
 import type { KeiProxyAuthorizeRequest } from "../src/index.js";
 import { registerToolSpecs, serializeManifestV3 } from "../src/toolspec/index.js";
 
@@ -34,6 +34,7 @@ describe("KeiProxySocketAuthorizeClient", () => {
   let authorizeBody: any = null;
   let sessionMissingOnce = false;
   let stall = false;
+  let features: string[] | undefined;
   let onAuthorize: ((req: any) => void) | undefined;
   let registrations: unknown[] = [];
   let modelRequests: string[] = [];
@@ -41,7 +42,7 @@ describe("KeiProxySocketAuthorizeClient", () => {
   beforeEach(async () => {
     dir = mkdtempSync(join(tmpdir(), "kei-socket-test-"));
     socketPath = join(dir, "runtime.sock");
-    sessions = 0; sessionBodies.length = 0; authorizations = 0; failStatus = 0; malformed = false; unauthorized = false; decision = "permit"; credentialReleaseDecision = undefined; credentialReleaseResponse = undefined; credentialReleaseBody = null; authorizeBody = null; sessionMissingOnce = false; stall = false; onAuthorize = undefined; registrations = []; modelRequests = [];
+    sessions = 0; sessionBodies.length = 0; authorizations = 0; failStatus = 0; malformed = false; unauthorized = false; decision = "permit"; credentialReleaseDecision = undefined; credentialReleaseResponse = undefined; credentialReleaseBody = null; authorizeBody = null; sessionMissingOnce = false; stall = false; features = undefined; onAuthorize = undefined; registrations = []; modelRequests = [];
     server = createServer((req, res) => {
       if (unauthorized || req.headers.authorization !== `Bearer ${token}`) { res.writeHead(401).end(); return; }
       const chunks: Buffer[] = [];
@@ -64,7 +65,7 @@ describe("KeiProxySocketAuthorizeClient", () => {
           sessionBodies.push(body);
           expect(req.method).toBe("PUT");
           expect(body).toMatchObject({ schema: "kei.session/v2", source: "teams", external_id: expect.any(String) });
-          res.writeHead(201, { "Content-Type": "application/json" }).end(JSON.stringify({ schema: "kei.session/v2", session_id: `s${sessions}`, agent_id: body.agent_id ?? "agent-default" }));
+          res.writeHead(201, { "Content-Type": "application/json" }).end(JSON.stringify({ schema: "kei.session/v2", session_id: `s${sessions}`, agent_id: body.agent_id ?? "agent-default", features }));
           return;
         }
         if (req.url === "/v1/tools:register") {
@@ -123,7 +124,16 @@ describe("KeiProxySocketAuthorizeClient", () => {
     expect(sessions).toBe(1);
   });
 
+  test("sends no default run to an older proxy", async () => {
+    const session = await client.openSession({ source: "teams", externalId: "aad-id" });
+    const evaluator = new KeiProxyEvaluator({ authorize: (r) => client.authorize(session, r) });
+    const decision = await evaluator.evaluate("read", {}, createCallerContext({ invoking_subject: "aad-id", trusted: false }));
+    expect(decision.action).toBe("allow");
+    expect(authorizeBody).not.toHaveProperty("trace");
+  });
+
   test("sends root and child run identifiers only inside trace", async () => {
+    features = ["trace_v1"];
     const session = await client.openSession({ source: "teams", externalId: "aad-id" });
     await client.authorize(session, { ...request, agentRunId: "root" });
     expect(authorizeBody.trace).toEqual({ agent_run_id: "root", linkage: "none" });

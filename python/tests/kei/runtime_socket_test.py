@@ -354,8 +354,22 @@ async def test_forget_session_makes_the_next_open_put_again() -> None:
 # Authorize ----------------------------------------------------------------
 
 
+def test_the_evaluator_sends_no_default_run_to_an_older_proxy() -> None:
+    # Every CallerContext has a run ID by default, so a caller that never asked
+    # for tracing must still be authorized by a proxy that refuses trace.
+    daemon = FakeDaemon()
+    evaluator = KeiProxyEvaluator(KeiProxySocketAuthorizationClient("openwebui", daemon.client()))
+    decision = evaluator.evaluate("read", {}, CallerContext(invoking_subject="ada"))
+    assert decision.action is Action.ALLOW
+    assert "trace" not in daemon.bodies("/v1/authorize")[0]
+
+
 async def test_authorize_serializes_run_trace() -> None:
     daemon = FakeDaemon()
+    daemon.routes[("PUT", "/v1/session")] = httpx.Response(
+        201,
+        json={"schema": "kei.session/v2", "session_id": "sess-1", "features": ["trace_v1"]},
+    )
     client = daemon.client()
     session = await client.open_session(ADA)
     root = CallerContext()

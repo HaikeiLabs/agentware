@@ -181,6 +181,10 @@ fn runtime_socket_supported_client_cases_replay() {
     let fixture = load_contract("runtime-socket/client-cases.json").unwrap();
     let token = fixture["token"].as_str().unwrap();
     for case in fixture["cases"].as_array().unwrap() {
+        // This SDK has no agent run IDs, so it never sends trace.
+        if case["requires"] == "trace_v1" {
+            continue;
+        }
         let name = case["name"].as_str().unwrap();
         let path =
             std::env::temp_dir().join(format!("kei-{}-{}.sock", std::process::id(), name.len()));
