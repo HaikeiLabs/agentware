@@ -417,14 +417,16 @@ func Run[Req, Resp proto.Message](ctx context.Context, r *Runner, caller middlew
 	}
 
 	rel, err := r.client.ReleaseCredential(ctx, r.userID, runtimesocket.ReleaseRequest{
-		Tool:            rc.tool,
-		ConnectorID:     connectorID,
-		Capability:      capability,
-		Resource:        resource,
-		ParentSpan:      caller.ParentSpan,
-		DelegationDepth: caller.DelegationDepth,
-		ToolArgs:        rc.toolArgs,
-		ToolContext:     rc.toolContext,
+		Tool:             rc.tool,
+		ConnectorID:      connectorID,
+		Capability:       capability,
+		Resource:         resource,
+		ParentSpan:       caller.ParentSpan,
+		DelegationDepth:  caller.DelegationDepth,
+		AgentRunID:       caller.AgentRunID,
+		ParentAgentRunID: caller.ParentAgentRunID,
+		ToolArgs:         rc.toolArgs,
+		ToolContext:      rc.toolContext,
 	})
 	if err != nil {
 		r.logger.WarnContext(ctx, "credential release failed", "operation", op.ID)

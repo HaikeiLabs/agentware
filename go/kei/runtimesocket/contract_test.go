@@ -53,28 +53,31 @@ type stepArgs struct {
 	ProfileID  string         `json:"profile_id"`
 	Payload    map[string]any `json:"payload"`
 	Session    struct {
-		Source     string `json:"source"`
-		ExternalID string `json:"external_id"`
-		SessionID  string `json:"session_id"`
+		Source       string `json:"source"`
+		ExternalID   string `json:"external_id"`
+		SessionID    string `json:"session_id"`
+		AcceptsTrace bool   `json:"accepts_trace"`
 	} `json:"session"`
 	Request struct {
-		Tool            string         `json:"tool"`
-		Action          string         `json:"action"`
-		Resource        string         `json:"resource"`
-		SpanID          string         `json:"span_id"`
-		ParentSpan      string         `json:"parent_span"`
-		DelegationDepth int            `json:"delegation_depth"`
-		Framework       string         `json:"framework"`
-		ToolArgsDigest  string         `json:"tool_args_digest"`
-		ConnectorID     string         `json:"connector_id"`
-		Capability      string         `json:"capability"`
-		ToolArgs        map[string]any `json:"tool_args"`
-		ToolContext     map[string]any `json:"tool_context"`
+		Tool             string         `json:"tool"`
+		Action           string         `json:"action"`
+		Resource         string         `json:"resource"`
+		SpanID           string         `json:"span_id"`
+		ParentSpan       string         `json:"parent_span"`
+		DelegationDepth  int            `json:"delegation_depth"`
+		Framework        string         `json:"framework"`
+		ToolArgsDigest   string         `json:"tool_args_digest"`
+		ConnectorID      string         `json:"connector_id"`
+		Capability       string         `json:"capability"`
+		ToolArgs         map[string]any `json:"tool_args"`
+		ToolContext      map[string]any `json:"tool_context"`
+		AgentRunID       string         `json:"agent_run_id"`
+		ParentAgentRunID string         `json:"parent_agent_run_id"`
 	} `json:"request"`
 }
 
 func (a stepArgs) session() Session {
-	return Session{Source: a.Session.Source, ExternalID: a.Session.ExternalID, SessionID: a.Session.SessionID}
+	return Session{Source: a.Session.Source, ExternalID: a.Session.ExternalID, SessionID: a.Session.SessionID, AcceptsTrace: a.Session.AcceptsTrace}
 }
 
 // runStep runs one fixture op and returns its result in fixture form.
@@ -97,6 +100,7 @@ func runStep(ctx context.Context, c *Client, op string, a stepArgs) (any, error)
 			Tool: r.Tool, Action: r.Action, Resource: r.Resource, SpanID: r.SpanID,
 			ParentSpan: r.ParentSpan, DelegationDepth: r.DelegationDepth,
 			Framework: r.Framework, ToolArgsDigest: r.ToolArgsDigest,
+			AgentRunID: r.AgentRunID, ParentAgentRunID: r.ParentAgentRunID,
 		})
 	case "list_models":
 		return c.ListModels(ctx, "", "")
@@ -122,6 +126,7 @@ func runStep(ctx context.Context, c *Client, op string, a stepArgs) (any, error)
 			Resource: r.Resource, SpanID: r.SpanID, ParentSpan: r.ParentSpan,
 			DelegationDepth: r.DelegationDepth, Framework: r.Framework,
 			ToolArgsDigest: r.ToolArgsDigest, ToolArgs: r.ToolArgs, ToolContext: r.ToolContext,
+			AgentRunID: r.AgentRunID, ParentAgentRunID: r.ParentAgentRunID,
 		})
 	case "agent_config":
 		return c.AgentConfig(ctx)

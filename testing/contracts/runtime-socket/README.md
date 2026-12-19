@@ -51,8 +51,9 @@ For each case:
    `{"KEI_RUNTIME_TOKEN": <file token>}`) and timeout `case.timeout_ms`
    (default `constants.socket.default_timeout_ms`).
 3. Run `steps` in order on that one client. Arguments are snake_case;
-   `session` is `{source, external_id, session_id}`, `request` holds the
-   authorize fields. Expectations:
+   `session` is `{source, external_id, session_id}`, plus `accepts_trace: true`
+   for a session whose daemon listed `trace_v1` in its `features`; `request`
+   holds the authorize or release fields. Expectations:
    - `{"result": X}`: the call returns `X` (`open_session` → `{session_id}`,
      `close_session` / `forget_session` → `null`,
      `stream_chat_completion` → the list of yielded lines).
@@ -63,6 +64,9 @@ For each case:
      a plain `error`), raised before any request.
 4. The recorded requests must equal `exchanges[*].request` exactly, and every
    recorded `Authorization` header must be `Bearer <file token>`.
+
+A case with `"requires": "trace_v1"` covers sending an agent run as `trace`.
+An SDK that has no agent run IDs (Rust) skips those cases, and only those.
 
 ## Running `tool-sync-cases.json`
 

@@ -125,6 +125,8 @@ class OperationSocketClient(Protocol):
         tool: str = "",
         parent_span: str = "",
         delegation_depth: int = 0,
+        agent_run_id: str = "",
+        parent_agent_run_id: str = "",
         tool_args: Mapping[str, Any] | None = None,
         tool_context: Mapping[str, Any] | None = None,
     ) -> Mapping[str, Any]: ...
@@ -549,6 +551,8 @@ class OperationRunner:
                     tool=tool,
                     parent_span=parent_span,
                     delegation_depth=delegation_depth,
+                    agent_run_id=caller.agent_run_id,
+                    parent_agent_run_id=caller.parent_agent_run_id,
                     **plan_inputs,
                 )
             except Exception:

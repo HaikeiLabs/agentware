@@ -127,11 +127,13 @@ func testConfig(baseURL string) ConnectorConfig {
 
 func testCaller() middleware.CallerContext {
 	return middleware.CallerContext{
-		UserID:          "user-1",
-		InvokingSubject: "user-1",
-		Source:          "test",
-		ParentSpan:      "span-parent",
-		DelegationDepth: 2,
+		UserID:           "user-1",
+		InvokingSubject:  "user-1",
+		Source:           "test",
+		ParentSpan:       "span-parent",
+		DelegationDepth:  2,
+		AgentRunID:       "run-child",
+		ParentAgentRunID: "run-root",
 	}
 }
 
@@ -236,6 +238,9 @@ func TestAllowThenCall(t *testing.T) {
 		t.Fatalf("release calls = %d, want 1", len(fc.releaseReqs))
 	}
 	rr := fc.releaseReqs[0]
+	if rr.AgentRunID != "run-child" || rr.ParentAgentRunID != "run-root" {
+		t.Errorf("release run = %q parent %q, want run-child and run-root", rr.AgentRunID, rr.ParentAgentRunID)
+	}
 	if rr.ConnectorID != "github" || rr.Capability != "github.issues.get" || rr.Resource != "repos/octo/repo" {
 		t.Errorf("release req = %+v", rr)
 	}

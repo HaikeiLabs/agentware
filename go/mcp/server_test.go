@@ -137,3 +137,25 @@ func TestUnknownMethodAndTool(t *testing.T) {
 		t.Errorf("expected rpc errors, got %v", rs)
 	}
 }
+
+// runIDTool records the agent run ID each call executed under.
+type runIDTool struct{ runs []string }
+
+func (*runIDTool) Name() string        { return "run_id" }
+func (*runIDTool) Description() string { return "Record the agent run ID" }
+func (r *runIDTool) Execute(ctx context.Context, _ map[string]any) (*tools.Result, error) {
+	caller, _ := middleware.CallerFromContext(ctx)
+	r.runs = append(r.runs, caller.AgentRunID)
+	return &tools.Result{Success: true}, nil
+}
+
+func TestServeRunsEveryToolCallUnderOneAgentRun(t *testing.T) {
+	tool := &runIDTool{}
+	registry := tools.NewToolRegistry()
+	registry.Register(tool)
+	call := `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"run_id","arguments":{}}}`
+	drive(t, NewServer(registry, middleware.CallerContext{UserID: "ada"}), call, call)
+	if len(tool.runs) != 2 || tool.runs[0] == "" || tool.runs[1] != tool.runs[0] {
+		t.Fatalf("run IDs = %q, want the same ID twice", tool.runs)
+	}
+}

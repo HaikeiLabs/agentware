@@ -88,6 +88,10 @@ CREDENTIAL_RELEASE_RESPONSE_SCHEMA = "kei.credential-release-response/v1"
 POLICY_BUNDLE_STATUS_SCHEMA = "kei.policy-bundle-status/v1"
 AGENT_CONFIG_SCHEMA = "kei.agent-config/v1"
 SESSION_NOT_FOUND = "session_not_found"
+INVALID_REQUEST = "invalid_request"
+"""The daemon's code for a request it refuses to decode."""
+TRACE_FEATURE = "trace_v1"
+"""Session feature of a daemon that accepts trace on authorize and credential release."""
 
 DEFAULT_SOCKET_TIMEOUT = 10.0
 DEFAULT_MODEL_TIMEOUT = 120.0
@@ -160,12 +164,16 @@ class KeiProxySocketSession:
 
     A user session carries ``source`` and ``external_id``; a service-principal
     session leaves them empty and carries ``service_principal``.
+    ``accepts_trace`` is whether the daemon listed ``trace_v1`` in the session's
+    ``features``: only then are agent run IDs sent, because an older kei-proxy
+    refuses a request that carries them.
     """
 
     source: str
     external_id: str
     session_id: str
     service_principal: KeiProxyServicePrincipalIdentity | None = None
+    accepts_trace: bool = False
 
     @property
     def identity(self) -> SessionIdentity:
@@ -272,7 +280,14 @@ class KeiProxySocketAuthorizeClient:
             raise KeiProxySocketError(
                 "malformed_response", "the daemon returned an invalid session"
             )
-        session = KeiProxySocketSession(source, external_id, session_id, principal)
+        features = body.get("features")
+        session = KeiProxySocketSession(
+            source,
+            external_id,
+            session_id,
+            principal,
+            accepts_trace=isinstance(features, list) and TRACE_FEATURE in features,
+        )
         self._sessions[key] = session
         return session
 
@@ -337,11 +352,6 @@ class KeiProxySocketAuthorizeClient:
             raise ValueError("an exact connector target requires a non-empty resource")
 
         request: dict[str, Any] = {"schema": AUTHORIZE_REQUEST_SCHEMA, "tool": tool}
-        if agent_run_id:
-            trace = {"agent_run_id": agent_run_id, "linkage": "none"}
-            if parent_agent_run_id:
-                trace.update(parent_agent_run_id=parent_agent_run_id, linkage="sdk")
-            request["trace"] = trace
         if connector_id:
             request["connector"] = {"connector_id": connector_id, "capability": capability}
         optional: dict[str, Any] = {
@@ -361,6 +371,7 @@ class KeiProxySocketAuthorizeClient:
             request["tool_context"] = dict(tool_context)
 
         for attempt in range(2):
+            sent_trace = _set_trace(request, session, agent_run_id, parent_agent_run_id)
             try:
                 response = _json_object(
                     await self._send(
@@ -368,7 +379,7 @@ class KeiProxySocketAuthorizeClient:
                     )
                 )
             except KeiProxySocketError as exc:
-                if attempt == 0 and exc.code == SESSION_NOT_FOUND:
+                if attempt == 0 and _needs_reopen(exc, sent_trace):
                     session = await self._reopen(session)
                     continue
                 raise
@@ -397,6 +408,8 @@ class KeiProxySocketAuthorizeClient:
         span_id: str = "",
         parent_span: str = "",
         delegation_depth: int = 0,
+        agent_run_id: str = "",
+        parent_agent_run_id: str = "",
         framework: str = "",
         tool_args_digest: str = "",
         tool_args: Mapping[str, Any] | None = None,
@@ -447,6 +460,7 @@ class KeiProxySocketAuthorizeClient:
             request["tool_context"] = dict(tool_context)
 
         for attempt in range(2):
+            sent_trace = _set_trace(request, session, agent_run_id, parent_agent_run_id)
             try:
                 response = _json_object(
                     await self._send(
@@ -457,7 +471,7 @@ class KeiProxySocketAuthorizeClient:
                     )
                 )
             except KeiProxySocketError as exc:
-                if attempt == 0 and exc.code == SESSION_NOT_FOUND:
+                if attempt == 0 and _needs_reopen(exc, sent_trace):
                     session = await self._reopen(session)
                     continue
                 raise
@@ -801,6 +815,8 @@ class KeiProxySocketAuthorizationClient:
         span_id: str = "",
         parent_span: str = "",
         delegation_depth: int = 0,
+        agent_run_id: str = "",
+        parent_agent_run_id: str = "",
         framework: str = "",
         tool_args_digest: str = "",
         tool_args: Mapping[str, Any] | None = None,
@@ -825,6 +841,8 @@ class KeiProxySocketAuthorizationClient:
                 span_id=span_id,
                 parent_span=parent_span,
                 delegation_depth=delegation_depth,
+                agent_run_id=agent_run_id,
+                parent_agent_run_id=parent_agent_run_id,
                 framework=framework,
                 tool_args_digest=tool_args_digest,
                 tool_args=tool_args,
@@ -939,6 +957,36 @@ def _transport_error(exc: BaseException, socket_path: str) -> KeiProxySocketErro
         "proxy_unavailable",
         f"the kei-proxy daemon is unreachable at socket {socket_path} ({type(exc).__name__}); install with: {_PROXY_INSTALL_COMMAND}",
     )
+
+
+def _set_trace(
+    request: dict[str, Any],
+    session: KeiProxySocketSession,
+    agent_run_id: str,
+    parent_agent_run_id: str,
+) -> bool:
+    """Put the agent run in ``request``, or remove it when ``session`` does not accept trace.
+
+    Returns whether it is there. Runs before every attempt, because a reopened
+    session can differ.
+    """
+    request.pop("trace", None)
+    if not agent_run_id or not session.accepts_trace:
+        return False
+    trace = {"agent_run_id": agent_run_id, "linkage": "none"}
+    if parent_agent_run_id:
+        trace.update(parent_agent_run_id=parent_agent_run_id, linkage="sdk")
+    request["trace"] = trace
+    return True
+
+
+def _needs_reopen(exc: KeiProxySocketError, sent_trace: bool) -> bool:
+    """Whether a new session can cure ``exc``.
+
+    Either the daemon lost this session, or it refused a request that carried
+    trace, which is what a proxy rolled back to a version without trace does.
+    """
+    return exc.code == SESSION_NOT_FOUND or (sent_trace and exc.code == INVALID_REQUEST)
 
 
 def _status_error(status: int, code: str) -> KeiProxySocketError:

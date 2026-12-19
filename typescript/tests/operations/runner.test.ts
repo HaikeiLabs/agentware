@@ -18,7 +18,13 @@ import {
 } from "../../src/operations/index.js";
 
 const session = { source: "test", externalId: "user", sessionId: "s" };
-const caller = { trusted: false, parent_span: "p", delegation_depth: 1 };
+const caller = {
+  trusted: false,
+  parent_span: "p",
+  delegation_depth: 1,
+  agent_run_id: "run-child",
+  parent_agent_run_id: "run-root",
+};
 const request = create(GetIssueRequestSchema, {
   owner: "acme",
   repository: "repo",
@@ -130,6 +136,8 @@ describe("OperationRunner", () => {
         capability: "github.issues.get",
         resource: "repos/acme/repo",
         tool: "issue",
+        agentRunId: "run-child",
+        parentAgentRunId: "run-root",
       }),
     );
     expect(x.requests()).toBe(1);

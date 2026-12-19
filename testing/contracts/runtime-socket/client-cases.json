@@ -2762,6 +2762,1389 @@
           }
         }
       ]
+    },
+    {
+      "name": "authorize_sends_a_root_run_when_the_session_accepts_trace",
+      "requires": "trace_v1",
+      "steps": [
+        {
+          "op": "authorize",
+          "args": {
+            "session": {
+              "source": "openwebui",
+              "external_id": "ada",
+              "session_id": "sess-1",
+              "accepts_trace": true
+            },
+            "request": {
+              "tool": "github.get_issue",
+              "agent_run_id": "01a28a59-f111-7b0c-a812-6e300a53fb18"
+            }
+          },
+          "expect": {
+            "result": {
+              "schema": "kei.authorize-response/v1",
+              "decision": "permit",
+              "policy_id": "p-allow",
+              "bundle_state": "fresh"
+            }
+          }
+        }
+      ],
+      "exchanges": [
+        {
+          "request": {
+            "method": "POST",
+            "path": "/v1/authorize",
+            "session": "sess-1",
+            "body": {
+              "schema": "kei.authorize-request/v1",
+              "tool": "github.get_issue",
+              "trace": {
+                "agent_run_id": "01a28a59-f111-7b0c-a812-6e300a53fb18",
+                "linkage": "none"
+              }
+            }
+          },
+          "response": {
+            "status": 200,
+            "body": {
+              "schema": "kei.authorize-response/v1",
+              "decision": "permit",
+              "policy_id": "p-allow",
+              "bundle_state": "fresh"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "authorize_sends_a_delegated_run_with_its_parent",
+      "requires": "trace_v1",
+      "steps": [
+        {
+          "op": "authorize",
+          "args": {
+            "session": {
+              "source": "openwebui",
+              "external_id": "ada",
+              "session_id": "sess-1",
+              "accepts_trace": true
+            },
+            "request": {
+              "tool": "github.get_issue",
+              "agent_run_id": "01a28a59-f113-7dee-823b-f1fff7c5477d",
+              "parent_agent_run_id": "01a28a59-f111-7b0c-a812-6e300a53fb18"
+            }
+          },
+          "expect": {
+            "result": {
+              "schema": "kei.authorize-response/v1",
+              "decision": "permit",
+              "policy_id": "p-allow",
+              "bundle_state": "fresh"
+            }
+          }
+        }
+      ],
+      "exchanges": [
+        {
+          "request": {
+            "method": "POST",
+            "path": "/v1/authorize",
+            "session": "sess-1",
+            "body": {
+              "schema": "kei.authorize-request/v1",
+              "tool": "github.get_issue",
+              "trace": {
+                "agent_run_id": "01a28a59-f113-7dee-823b-f1fff7c5477d",
+                "parent_agent_run_id": "01a28a59-f111-7b0c-a812-6e300a53fb18",
+                "linkage": "sdk"
+              }
+            }
+          },
+          "response": {
+            "status": 200,
+            "body": {
+              "schema": "kei.authorize-response/v1",
+              "decision": "permit",
+              "policy_id": "p-allow",
+              "bundle_state": "fresh"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "authorize_without_a_run_id_sends_no_trace",
+      "steps": [
+        {
+          "op": "authorize",
+          "args": {
+            "session": {
+              "source": "openwebui",
+              "external_id": "ada",
+              "session_id": "sess-1",
+              "accepts_trace": true
+            },
+            "request": {
+              "tool": "github.get_issue"
+            }
+          },
+          "expect": {
+            "result": {
+              "schema": "kei.authorize-response/v1",
+              "decision": "permit",
+              "policy_id": "p-allow",
+              "bundle_state": "fresh"
+            }
+          }
+        }
+      ],
+      "exchanges": [
+        {
+          "request": {
+            "method": "POST",
+            "path": "/v1/authorize",
+            "session": "sess-1",
+            "body": {
+              "schema": "kei.authorize-request/v1",
+              "tool": "github.get_issue"
+            }
+          },
+          "response": {
+            "status": 200,
+            "body": {
+              "schema": "kei.authorize-response/v1",
+              "decision": "permit",
+              "policy_id": "p-allow",
+              "bundle_state": "fresh"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "authorize_omits_the_run_when_the_session_does_not_accept_trace",
+      "steps": [
+        {
+          "op": "authorize",
+          "args": {
+            "session": {
+              "source": "openwebui",
+              "external_id": "ada",
+              "session_id": "sess-1"
+            },
+            "request": {
+              "tool": "github.get_issue",
+              "agent_run_id": "01a28a59-f113-7dee-823b-f1fff7c5477d",
+              "parent_agent_run_id": "01a28a59-f111-7b0c-a812-6e300a53fb18"
+            }
+          },
+          "expect": {
+            "result": {
+              "schema": "kei.authorize-response/v1",
+              "decision": "permit",
+              "policy_id": "p-allow",
+              "bundle_state": "fresh"
+            }
+          }
+        }
+      ],
+      "exchanges": [
+        {
+          "request": {
+            "method": "POST",
+            "path": "/v1/authorize",
+            "session": "sess-1",
+            "body": {
+              "schema": "kei.authorize-request/v1",
+              "tool": "github.get_issue"
+            }
+          },
+          "response": {
+            "status": 200,
+            "body": {
+              "schema": "kei.authorize-response/v1",
+              "decision": "permit",
+              "policy_id": "p-allow",
+              "bundle_state": "fresh"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "authorize_starts_sending_the_run_after_a_proxy_upgrade",
+      "requires": "trace_v1",
+      "steps": [
+        {
+          "op": "authorize",
+          "args": {
+            "session": {
+              "source": "openwebui",
+              "external_id": "ada",
+              "session_id": "sess-1"
+            },
+            "request": {
+              "tool": "github.get_issue",
+              "agent_run_id": "01a28a59-f113-7dee-823b-f1fff7c5477d",
+              "parent_agent_run_id": "01a28a59-f111-7b0c-a812-6e300a53fb18"
+            }
+          },
+          "expect": {
+            "result": {
+              "schema": "kei.authorize-response/v1",
+              "decision": "permit",
+              "policy_id": "p-allow",
+              "bundle_state": "fresh"
+            }
+          }
+        }
+      ],
+      "exchanges": [
+        {
+          "request": {
+            "method": "POST",
+            "path": "/v1/authorize",
+            "session": "sess-1",
+            "body": {
+              "schema": "kei.authorize-request/v1",
+              "tool": "github.get_issue"
+            }
+          },
+          "response": {
+            "status": 404,
+            "body": {
+              "error": {
+                "code": "session_not_found",
+                "message": "no such session",
+                "type": "runtime_error"
+              }
+            }
+          }
+        },
+        {
+          "request": {
+            "method": "PUT",
+            "path": "/v1/session",
+            "session": "",
+            "body": {
+              "schema": "kei.session/v2",
+              "source": "openwebui",
+              "external_id": "ada"
+            }
+          },
+          "response": {
+            "status": 201,
+            "body": {
+              "schema": "kei.session/v2",
+              "session_id": "sess-2",
+              "features": [
+                "trace_v1"
+              ]
+            }
+          }
+        },
+        {
+          "request": {
+            "method": "POST",
+            "path": "/v1/authorize",
+            "session": "sess-2",
+            "body": {
+              "schema": "kei.authorize-request/v1",
+              "tool": "github.get_issue",
+              "trace": {
+                "agent_run_id": "01a28a59-f113-7dee-823b-f1fff7c5477d",
+                "parent_agent_run_id": "01a28a59-f111-7b0c-a812-6e300a53fb18",
+                "linkage": "sdk"
+              }
+            }
+          },
+          "response": {
+            "status": 200,
+            "body": {
+              "schema": "kei.authorize-response/v1",
+              "decision": "permit",
+              "policy_id": "p-allow",
+              "bundle_state": "fresh"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "authorize_drops_the_run_after_a_proxy_rollback",
+      "requires": "trace_v1",
+      "steps": [
+        {
+          "op": "authorize",
+          "args": {
+            "session": {
+              "source": "openwebui",
+              "external_id": "ada",
+              "session_id": "sess-1",
+              "accepts_trace": true
+            },
+            "request": {
+              "tool": "github.get_issue",
+              "agent_run_id": "01a28a59-f113-7dee-823b-f1fff7c5477d",
+              "parent_agent_run_id": "01a28a59-f111-7b0c-a812-6e300a53fb18"
+            }
+          },
+          "expect": {
+            "result": {
+              "schema": "kei.authorize-response/v1",
+              "decision": "permit",
+              "policy_id": "p-allow",
+              "bundle_state": "fresh"
+            }
+          }
+        }
+      ],
+      "exchanges": [
+        {
+          "request": {
+            "method": "POST",
+            "path": "/v1/authorize",
+            "session": "sess-1",
+            "body": {
+              "schema": "kei.authorize-request/v1",
+              "tool": "github.get_issue",
+              "trace": {
+                "agent_run_id": "01a28a59-f113-7dee-823b-f1fff7c5477d",
+                "parent_agent_run_id": "01a28a59-f111-7b0c-a812-6e300a53fb18",
+                "linkage": "sdk"
+              }
+            }
+          },
+          "response": {
+            "status": 400,
+            "body": {
+              "error": {
+                "code": "invalid_request",
+                "message": "request refused",
+                "type": "runtime_error"
+              }
+            }
+          }
+        },
+        {
+          "request": {
+            "method": "PUT",
+            "path": "/v1/session",
+            "session": "",
+            "body": {
+              "schema": "kei.session/v2",
+              "source": "openwebui",
+              "external_id": "ada"
+            }
+          },
+          "response": {
+            "status": 201,
+            "body": {
+              "schema": "kei.session/v2",
+              "session_id": "sess-2"
+            }
+          }
+        },
+        {
+          "request": {
+            "method": "POST",
+            "path": "/v1/authorize",
+            "session": "sess-2",
+            "body": {
+              "schema": "kei.authorize-request/v1",
+              "tool": "github.get_issue"
+            }
+          },
+          "response": {
+            "status": 200,
+            "body": {
+              "schema": "kei.authorize-response/v1",
+              "decision": "permit",
+              "policy_id": "p-allow",
+              "bundle_state": "fresh"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "authorize_ignores_unknown_session_features",
+      "requires": "trace_v1",
+      "steps": [
+        {
+          "op": "authorize",
+          "args": {
+            "session": {
+              "source": "openwebui",
+              "external_id": "ada",
+              "session_id": "sess-1",
+              "accepts_trace": true
+            },
+            "request": {
+              "tool": "github.get_issue",
+              "agent_run_id": "01a28a59-f113-7dee-823b-f1fff7c5477d",
+              "parent_agent_run_id": "01a28a59-f111-7b0c-a812-6e300a53fb18"
+            }
+          },
+          "expect": {
+            "result": {
+              "schema": "kei.authorize-response/v1",
+              "decision": "permit",
+              "policy_id": "p-allow",
+              "bundle_state": "fresh"
+            }
+          }
+        }
+      ],
+      "exchanges": [
+        {
+          "request": {
+            "method": "POST",
+            "path": "/v1/authorize",
+            "session": "sess-1",
+            "body": {
+              "schema": "kei.authorize-request/v1",
+              "tool": "github.get_issue",
+              "trace": {
+                "agent_run_id": "01a28a59-f113-7dee-823b-f1fff7c5477d",
+                "parent_agent_run_id": "01a28a59-f111-7b0c-a812-6e300a53fb18",
+                "linkage": "sdk"
+              }
+            }
+          },
+          "response": {
+            "status": 400,
+            "body": {
+              "error": {
+                "code": "invalid_request",
+                "message": "request refused",
+                "type": "runtime_error"
+              }
+            }
+          }
+        },
+        {
+          "request": {
+            "method": "PUT",
+            "path": "/v1/session",
+            "session": "",
+            "body": {
+              "schema": "kei.session/v2",
+              "source": "openwebui",
+              "external_id": "ada"
+            }
+          },
+          "response": {
+            "status": 201,
+            "body": {
+              "schema": "kei.session/v2",
+              "session_id": "sess-2",
+              "features": [
+                "other_v1"
+              ]
+            }
+          }
+        },
+        {
+          "request": {
+            "method": "POST",
+            "path": "/v1/authorize",
+            "session": "sess-2",
+            "body": {
+              "schema": "kei.authorize-request/v1",
+              "tool": "github.get_issue"
+            }
+          },
+          "response": {
+            "status": 200,
+            "body": {
+              "schema": "kei.authorize-response/v1",
+              "decision": "permit",
+              "policy_id": "p-allow",
+              "bundle_state": "fresh"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "authorize_a_second_invalid_request_with_a_run_fails_closed",
+      "requires": "trace_v1",
+      "steps": [
+        {
+          "op": "authorize",
+          "args": {
+            "session": {
+              "source": "openwebui",
+              "external_id": "ada",
+              "session_id": "sess-1",
+              "accepts_trace": true
+            },
+            "request": {
+              "tool": "github.get_issue",
+              "agent_run_id": "01a28a59-f113-7dee-823b-f1fff7c5477d",
+              "parent_agent_run_id": "01a28a59-f111-7b0c-a812-6e300a53fb18"
+            }
+          },
+          "expect": {
+            "error": {
+              "reason_class": "proxy_error",
+              "code": "invalid_request"
+            }
+          }
+        }
+      ],
+      "exchanges": [
+        {
+          "request": {
+            "method": "POST",
+            "path": "/v1/authorize",
+            "session": "sess-1",
+            "body": {
+              "schema": "kei.authorize-request/v1",
+              "tool": "github.get_issue",
+              "trace": {
+                "agent_run_id": "01a28a59-f113-7dee-823b-f1fff7c5477d",
+                "parent_agent_run_id": "01a28a59-f111-7b0c-a812-6e300a53fb18",
+                "linkage": "sdk"
+              }
+            }
+          },
+          "response": {
+            "status": 400,
+            "body": {
+              "error": {
+                "code": "invalid_request",
+                "message": "request refused",
+                "type": "runtime_error"
+              }
+            }
+          }
+        },
+        {
+          "request": {
+            "method": "PUT",
+            "path": "/v1/session",
+            "session": "",
+            "body": {
+              "schema": "kei.session/v2",
+              "source": "openwebui",
+              "external_id": "ada"
+            }
+          },
+          "response": {
+            "status": 201,
+            "body": {
+              "schema": "kei.session/v2",
+              "session_id": "sess-2",
+              "features": [
+                "trace_v1"
+              ]
+            }
+          }
+        },
+        {
+          "request": {
+            "method": "POST",
+            "path": "/v1/authorize",
+            "session": "sess-2",
+            "body": {
+              "schema": "kei.authorize-request/v1",
+              "tool": "github.get_issue",
+              "trace": {
+                "agent_run_id": "01a28a59-f113-7dee-823b-f1fff7c5477d",
+                "parent_agent_run_id": "01a28a59-f111-7b0c-a812-6e300a53fb18",
+                "linkage": "sdk"
+              }
+            }
+          },
+          "response": {
+            "status": 400,
+            "body": {
+              "error": {
+                "code": "invalid_request",
+                "message": "request refused",
+                "type": "runtime_error"
+              }
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "authorize_an_invalid_request_without_a_run_is_not_retried",
+      "steps": [
+        {
+          "op": "authorize",
+          "args": {
+            "session": {
+              "source": "openwebui",
+              "external_id": "ada",
+              "session_id": "sess-1"
+            },
+            "request": {
+              "tool": "github.get_issue",
+              "agent_run_id": "01a28a59-f113-7dee-823b-f1fff7c5477d",
+              "parent_agent_run_id": "01a28a59-f111-7b0c-a812-6e300a53fb18"
+            }
+          },
+          "expect": {
+            "error": {
+              "reason_class": "proxy_error",
+              "code": "invalid_request"
+            }
+          }
+        }
+      ],
+      "exchanges": [
+        {
+          "request": {
+            "method": "POST",
+            "path": "/v1/authorize",
+            "session": "sess-1",
+            "body": {
+              "schema": "kei.authorize-request/v1",
+              "tool": "github.get_issue"
+            }
+          },
+          "response": {
+            "status": 400,
+            "body": {
+              "error": {
+                "code": "invalid_request",
+                "message": "request refused",
+                "type": "runtime_error"
+              }
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "release_credential_sends_a_root_run_when_the_session_accepts_trace",
+      "requires": "trace_v1",
+      "steps": [
+        {
+          "op": "release_credential",
+          "args": {
+            "session": {
+              "source": "openwebui",
+              "external_id": "ada",
+              "session_id": "sess-1",
+              "accepts_trace": true
+            },
+            "request": {
+              "connector_id": "conn-1",
+              "capability": "read",
+              "resource": "repo:a/b",
+              "agent_run_id": "01a28a59-f111-7b0c-a812-6e300a53fb18"
+            }
+          },
+          "expect": {
+            "result": {
+              "decision": "deny",
+              "reason_code": "credential_missing",
+              "bundle_state": "fresh"
+            }
+          }
+        }
+      ],
+      "exchanges": [
+        {
+          "request": {
+            "method": "POST",
+            "path": "/v1/credentials:release",
+            "session": "sess-1",
+            "body": {
+              "schema": "kei.credential-release-request/v1",
+              "connector": {
+                "connector_id": "conn-1",
+                "capability": "read"
+              },
+              "resource": "repo:a/b",
+              "trace": {
+                "agent_run_id": "01a28a59-f111-7b0c-a812-6e300a53fb18",
+                "linkage": "none"
+              }
+            }
+          },
+          "response": {
+            "status": 200,
+            "body": {
+              "schema": "kei.credential-release-response/v1",
+              "decision": "deny",
+              "reason_code": "credential_missing",
+              "bundle_state": "fresh"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "release_credential_sends_a_delegated_run_with_its_parent",
+      "requires": "trace_v1",
+      "steps": [
+        {
+          "op": "release_credential",
+          "args": {
+            "session": {
+              "source": "openwebui",
+              "external_id": "ada",
+              "session_id": "sess-1",
+              "accepts_trace": true
+            },
+            "request": {
+              "connector_id": "conn-1",
+              "capability": "read",
+              "resource": "repo:a/b",
+              "agent_run_id": "01a28a59-f113-7dee-823b-f1fff7c5477d",
+              "parent_agent_run_id": "01a28a59-f111-7b0c-a812-6e300a53fb18"
+            }
+          },
+          "expect": {
+            "result": {
+              "decision": "deny",
+              "reason_code": "credential_missing",
+              "bundle_state": "fresh"
+            }
+          }
+        }
+      ],
+      "exchanges": [
+        {
+          "request": {
+            "method": "POST",
+            "path": "/v1/credentials:release",
+            "session": "sess-1",
+            "body": {
+              "schema": "kei.credential-release-request/v1",
+              "connector": {
+                "connector_id": "conn-1",
+                "capability": "read"
+              },
+              "resource": "repo:a/b",
+              "trace": {
+                "agent_run_id": "01a28a59-f113-7dee-823b-f1fff7c5477d",
+                "parent_agent_run_id": "01a28a59-f111-7b0c-a812-6e300a53fb18",
+                "linkage": "sdk"
+              }
+            }
+          },
+          "response": {
+            "status": 200,
+            "body": {
+              "schema": "kei.credential-release-response/v1",
+              "decision": "deny",
+              "reason_code": "credential_missing",
+              "bundle_state": "fresh"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "release_credential_without_a_run_id_sends_no_trace",
+      "steps": [
+        {
+          "op": "release_credential",
+          "args": {
+            "session": {
+              "source": "openwebui",
+              "external_id": "ada",
+              "session_id": "sess-1",
+              "accepts_trace": true
+            },
+            "request": {
+              "connector_id": "conn-1",
+              "capability": "read",
+              "resource": "repo:a/b"
+            }
+          },
+          "expect": {
+            "result": {
+              "decision": "deny",
+              "reason_code": "credential_missing",
+              "bundle_state": "fresh"
+            }
+          }
+        }
+      ],
+      "exchanges": [
+        {
+          "request": {
+            "method": "POST",
+            "path": "/v1/credentials:release",
+            "session": "sess-1",
+            "body": {
+              "schema": "kei.credential-release-request/v1",
+              "connector": {
+                "connector_id": "conn-1",
+                "capability": "read"
+              },
+              "resource": "repo:a/b"
+            }
+          },
+          "response": {
+            "status": 200,
+            "body": {
+              "schema": "kei.credential-release-response/v1",
+              "decision": "deny",
+              "reason_code": "credential_missing",
+              "bundle_state": "fresh"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "release_credential_omits_the_run_when_the_session_does_not_accept_trace",
+      "steps": [
+        {
+          "op": "release_credential",
+          "args": {
+            "session": {
+              "source": "openwebui",
+              "external_id": "ada",
+              "session_id": "sess-1"
+            },
+            "request": {
+              "connector_id": "conn-1",
+              "capability": "read",
+              "resource": "repo:a/b",
+              "agent_run_id": "01a28a59-f113-7dee-823b-f1fff7c5477d",
+              "parent_agent_run_id": "01a28a59-f111-7b0c-a812-6e300a53fb18"
+            }
+          },
+          "expect": {
+            "result": {
+              "decision": "deny",
+              "reason_code": "credential_missing",
+              "bundle_state": "fresh"
+            }
+          }
+        }
+      ],
+      "exchanges": [
+        {
+          "request": {
+            "method": "POST",
+            "path": "/v1/credentials:release",
+            "session": "sess-1",
+            "body": {
+              "schema": "kei.credential-release-request/v1",
+              "connector": {
+                "connector_id": "conn-1",
+                "capability": "read"
+              },
+              "resource": "repo:a/b"
+            }
+          },
+          "response": {
+            "status": 200,
+            "body": {
+              "schema": "kei.credential-release-response/v1",
+              "decision": "deny",
+              "reason_code": "credential_missing",
+              "bundle_state": "fresh"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "release_credential_starts_sending_the_run_after_a_proxy_upgrade",
+      "requires": "trace_v1",
+      "steps": [
+        {
+          "op": "release_credential",
+          "args": {
+            "session": {
+              "source": "openwebui",
+              "external_id": "ada",
+              "session_id": "sess-1"
+            },
+            "request": {
+              "connector_id": "conn-1",
+              "capability": "read",
+              "resource": "repo:a/b",
+              "agent_run_id": "01a28a59-f113-7dee-823b-f1fff7c5477d",
+              "parent_agent_run_id": "01a28a59-f111-7b0c-a812-6e300a53fb18"
+            }
+          },
+          "expect": {
+            "result": {
+              "decision": "deny",
+              "reason_code": "credential_missing",
+              "bundle_state": "fresh"
+            }
+          }
+        }
+      ],
+      "exchanges": [
+        {
+          "request": {
+            "method": "POST",
+            "path": "/v1/credentials:release",
+            "session": "sess-1",
+            "body": {
+              "schema": "kei.credential-release-request/v1",
+              "connector": {
+                "connector_id": "conn-1",
+                "capability": "read"
+              },
+              "resource": "repo:a/b"
+            }
+          },
+          "response": {
+            "status": 404,
+            "body": {
+              "error": {
+                "code": "session_not_found",
+                "message": "no such session",
+                "type": "runtime_error"
+              }
+            }
+          }
+        },
+        {
+          "request": {
+            "method": "PUT",
+            "path": "/v1/session",
+            "session": "",
+            "body": {
+              "schema": "kei.session/v2",
+              "source": "openwebui",
+              "external_id": "ada"
+            }
+          },
+          "response": {
+            "status": 201,
+            "body": {
+              "schema": "kei.session/v2",
+              "session_id": "sess-2",
+              "features": [
+                "trace_v1"
+              ]
+            }
+          }
+        },
+        {
+          "request": {
+            "method": "POST",
+            "path": "/v1/credentials:release",
+            "session": "sess-2",
+            "body": {
+              "schema": "kei.credential-release-request/v1",
+              "connector": {
+                "connector_id": "conn-1",
+                "capability": "read"
+              },
+              "resource": "repo:a/b",
+              "trace": {
+                "agent_run_id": "01a28a59-f113-7dee-823b-f1fff7c5477d",
+                "parent_agent_run_id": "01a28a59-f111-7b0c-a812-6e300a53fb18",
+                "linkage": "sdk"
+              }
+            }
+          },
+          "response": {
+            "status": 200,
+            "body": {
+              "schema": "kei.credential-release-response/v1",
+              "decision": "deny",
+              "reason_code": "credential_missing",
+              "bundle_state": "fresh"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "release_credential_drops_the_run_after_a_proxy_rollback",
+      "requires": "trace_v1",
+      "steps": [
+        {
+          "op": "release_credential",
+          "args": {
+            "session": {
+              "source": "openwebui",
+              "external_id": "ada",
+              "session_id": "sess-1",
+              "accepts_trace": true
+            },
+            "request": {
+              "connector_id": "conn-1",
+              "capability": "read",
+              "resource": "repo:a/b",
+              "agent_run_id": "01a28a59-f113-7dee-823b-f1fff7c5477d",
+              "parent_agent_run_id": "01a28a59-f111-7b0c-a812-6e300a53fb18"
+            }
+          },
+          "expect": {
+            "result": {
+              "decision": "deny",
+              "reason_code": "credential_missing",
+              "bundle_state": "fresh"
+            }
+          }
+        }
+      ],
+      "exchanges": [
+        {
+          "request": {
+            "method": "POST",
+            "path": "/v1/credentials:release",
+            "session": "sess-1",
+            "body": {
+              "schema": "kei.credential-release-request/v1",
+              "connector": {
+                "connector_id": "conn-1",
+                "capability": "read"
+              },
+              "resource": "repo:a/b",
+              "trace": {
+                "agent_run_id": "01a28a59-f113-7dee-823b-f1fff7c5477d",
+                "parent_agent_run_id": "01a28a59-f111-7b0c-a812-6e300a53fb18",
+                "linkage": "sdk"
+              }
+            }
+          },
+          "response": {
+            "status": 400,
+            "body": {
+              "error": {
+                "code": "invalid_request",
+                "message": "request refused",
+                "type": "runtime_error"
+              }
+            }
+          }
+        },
+        {
+          "request": {
+            "method": "PUT",
+            "path": "/v1/session",
+            "session": "",
+            "body": {
+              "schema": "kei.session/v2",
+              "source": "openwebui",
+              "external_id": "ada"
+            }
+          },
+          "response": {
+            "status": 201,
+            "body": {
+              "schema": "kei.session/v2",
+              "session_id": "sess-2"
+            }
+          }
+        },
+        {
+          "request": {
+            "method": "POST",
+            "path": "/v1/credentials:release",
+            "session": "sess-2",
+            "body": {
+              "schema": "kei.credential-release-request/v1",
+              "connector": {
+                "connector_id": "conn-1",
+                "capability": "read"
+              },
+              "resource": "repo:a/b"
+            }
+          },
+          "response": {
+            "status": 200,
+            "body": {
+              "schema": "kei.credential-release-response/v1",
+              "decision": "deny",
+              "reason_code": "credential_missing",
+              "bundle_state": "fresh"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "release_credential_ignores_unknown_session_features",
+      "requires": "trace_v1",
+      "steps": [
+        {
+          "op": "release_credential",
+          "args": {
+            "session": {
+              "source": "openwebui",
+              "external_id": "ada",
+              "session_id": "sess-1",
+              "accepts_trace": true
+            },
+            "request": {
+              "connector_id": "conn-1",
+              "capability": "read",
+              "resource": "repo:a/b",
+              "agent_run_id": "01a28a59-f113-7dee-823b-f1fff7c5477d",
+              "parent_agent_run_id": "01a28a59-f111-7b0c-a812-6e300a53fb18"
+            }
+          },
+          "expect": {
+            "result": {
+              "decision": "deny",
+              "reason_code": "credential_missing",
+              "bundle_state": "fresh"
+            }
+          }
+        }
+      ],
+      "exchanges": [
+        {
+          "request": {
+            "method": "POST",
+            "path": "/v1/credentials:release",
+            "session": "sess-1",
+            "body": {
+              "schema": "kei.credential-release-request/v1",
+              "connector": {
+                "connector_id": "conn-1",
+                "capability": "read"
+              },
+              "resource": "repo:a/b",
+              "trace": {
+                "agent_run_id": "01a28a59-f113-7dee-823b-f1fff7c5477d",
+                "parent_agent_run_id": "01a28a59-f111-7b0c-a812-6e300a53fb18",
+                "linkage": "sdk"
+              }
+            }
+          },
+          "response": {
+            "status": 400,
+            "body": {
+              "error": {
+                "code": "invalid_request",
+                "message": "request refused",
+                "type": "runtime_error"
+              }
+            }
+          }
+        },
+        {
+          "request": {
+            "method": "PUT",
+            "path": "/v1/session",
+            "session": "",
+            "body": {
+              "schema": "kei.session/v2",
+              "source": "openwebui",
+              "external_id": "ada"
+            }
+          },
+          "response": {
+            "status": 201,
+            "body": {
+              "schema": "kei.session/v2",
+              "session_id": "sess-2",
+              "features": [
+                "other_v1"
+              ]
+            }
+          }
+        },
+        {
+          "request": {
+            "method": "POST",
+            "path": "/v1/credentials:release",
+            "session": "sess-2",
+            "body": {
+              "schema": "kei.credential-release-request/v1",
+              "connector": {
+                "connector_id": "conn-1",
+                "capability": "read"
+              },
+              "resource": "repo:a/b"
+            }
+          },
+          "response": {
+            "status": 200,
+            "body": {
+              "schema": "kei.credential-release-response/v1",
+              "decision": "deny",
+              "reason_code": "credential_missing",
+              "bundle_state": "fresh"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "release_credential_a_second_invalid_request_with_a_run_fails_closed",
+      "requires": "trace_v1",
+      "steps": [
+        {
+          "op": "release_credential",
+          "args": {
+            "session": {
+              "source": "openwebui",
+              "external_id": "ada",
+              "session_id": "sess-1",
+              "accepts_trace": true
+            },
+            "request": {
+              "connector_id": "conn-1",
+              "capability": "read",
+              "resource": "repo:a/b",
+              "agent_run_id": "01a28a59-f113-7dee-823b-f1fff7c5477d",
+              "parent_agent_run_id": "01a28a59-f111-7b0c-a812-6e300a53fb18"
+            }
+          },
+          "expect": {
+            "error": {
+              "reason_class": "proxy_error",
+              "code": "invalid_request"
+            }
+          }
+        }
+      ],
+      "exchanges": [
+        {
+          "request": {
+            "method": "POST",
+            "path": "/v1/credentials:release",
+            "session": "sess-1",
+            "body": {
+              "schema": "kei.credential-release-request/v1",
+              "connector": {
+                "connector_id": "conn-1",
+                "capability": "read"
+              },
+              "resource": "repo:a/b",
+              "trace": {
+                "agent_run_id": "01a28a59-f113-7dee-823b-f1fff7c5477d",
+                "parent_agent_run_id": "01a28a59-f111-7b0c-a812-6e300a53fb18",
+                "linkage": "sdk"
+              }
+            }
+          },
+          "response": {
+            "status": 400,
+            "body": {
+              "error": {
+                "code": "invalid_request",
+                "message": "request refused",
+                "type": "runtime_error"
+              }
+            }
+          }
+        },
+        {
+          "request": {
+            "method": "PUT",
+            "path": "/v1/session",
+            "session": "",
+            "body": {
+              "schema": "kei.session/v2",
+              "source": "openwebui",
+              "external_id": "ada"
+            }
+          },
+          "response": {
+            "status": 201,
+            "body": {
+              "schema": "kei.session/v2",
+              "session_id": "sess-2",
+              "features": [
+                "trace_v1"
+              ]
+            }
+          }
+        },
+        {
+          "request": {
+            "method": "POST",
+            "path": "/v1/credentials:release",
+            "session": "sess-2",
+            "body": {
+              "schema": "kei.credential-release-request/v1",
+              "connector": {
+                "connector_id": "conn-1",
+                "capability": "read"
+              },
+              "resource": "repo:a/b",
+              "trace": {
+                "agent_run_id": "01a28a59-f113-7dee-823b-f1fff7c5477d",
+                "parent_agent_run_id": "01a28a59-f111-7b0c-a812-6e300a53fb18",
+                "linkage": "sdk"
+              }
+            }
+          },
+          "response": {
+            "status": 400,
+            "body": {
+              "error": {
+                "code": "invalid_request",
+                "message": "request refused",
+                "type": "runtime_error"
+              }
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "release_credential_an_invalid_request_without_a_run_is_not_retried",
+      "steps": [
+        {
+          "op": "release_credential",
+          "args": {
+            "session": {
+              "source": "openwebui",
+              "external_id": "ada",
+              "session_id": "sess-1"
+            },
+            "request": {
+              "connector_id": "conn-1",
+              "capability": "read",
+              "resource": "repo:a/b",
+              "agent_run_id": "01a28a59-f113-7dee-823b-f1fff7c5477d",
+              "parent_agent_run_id": "01a28a59-f111-7b0c-a812-6e300a53fb18"
+            }
+          },
+          "expect": {
+            "error": {
+              "reason_class": "proxy_error",
+              "code": "invalid_request"
+            }
+          }
+        }
+      ],
+      "exchanges": [
+        {
+          "request": {
+            "method": "POST",
+            "path": "/v1/credentials:release",
+            "session": "sess-1",
+            "body": {
+              "schema": "kei.credential-release-request/v1",
+              "connector": {
+                "connector_id": "conn-1",
+                "capability": "read"
+              },
+              "resource": "repo:a/b"
+            }
+          },
+          "response": {
+            "status": 400,
+            "body": {
+              "error": {
+                "code": "invalid_request",
+                "message": "request refused",
+                "type": "runtime_error"
+              }
+            }
+          }
+        }
+      ]
     }
   ]
 }
