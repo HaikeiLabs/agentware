@@ -1,13 +1,13 @@
 # Go delegation
 
-A root agent makes one tool call governed by Kei, delegates once, and the child
+A root agent makes one tool call that Kei checks, delegates once, and the child
 agent makes one more. The two calls form a two-level run tree: a root run with
 one child.
 
 ## Layout
 
 - `main.go`: wiring. Connects to the kei-proxy socket and prints the run IDs
-- `agent/agent.go`: the two governed calls and the `Delegate()` between them
+- `agent/agent.go`: the two calls that Kei checks and the `Delegate()` between them
 - `agent/agent_test.go`: unit tests with a fake authorize client
 
 ## How it works
