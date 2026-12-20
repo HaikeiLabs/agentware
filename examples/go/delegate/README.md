@@ -53,14 +53,15 @@ run tree.
 
 ## Run against a runtime installation
 
-> **Requires a kei-proxy that accepts `trace` on `POST /v1/authorize`.**
-> kei-proxy 0.20.2 and earlier reject the field, and the example stops with
-> `kei-proxy proxy_error: the daemon answered 400 (invalid_request)`.
+> **The run tree needs kei-proxy 0.21.1 or later.** It lists `trace_v1` in the
+> session's features, and the SDK sends the run IDs only then. With an older
+> kei-proxy the calls still work, but the run IDs are printed and never sent.
 
 1. Follow the [runtime setup guide](../../../docs/getting-started/runtime-setup.md)
    for a runtime installation in your Kei organization (for example, the
    Soypete Tech org). Register the `echo` tool and allow it for a group your
-   user is in.
+   user is in. If the installation already has registered tools, set
+   `"sync_mode": "merge"` in the manifest: the default, `replace`, removes them.
 2. Start `kei-proxy serve`. Set `KEI_RUNTIME_SOCKET_PATH` to its socket, and
    have your secret manager supply `KEI_RUNTIME_TOKEN`.
 3. Run the example as a user linked to the installation. `--source` and
@@ -73,6 +74,16 @@ go run . --source SOURCE --user USER_ID
 ```
 
 `--socket PATH` overrides `KEI_RUNTIME_SOCKET_PATH`.
+
+Output of a run against kei-proxy 0.21.1 on 2026-12-20. The child's
+`parent_agent_run_id` is the root's `agent_run_id`:
+
+```text
+root  agent_run_id=01a291e3-c233-7a21-845b-bbd2a00e85e0 parent_agent_run_id=none
+      tool=echo decision=allow policy_id=ea019b19-d693-488a-aa92-8461276842e7 reason_code= output="hello from the root agent"
+child agent_run_id=01a291e3-c286-77a5-8d9c-939f4814f52d parent_agent_run_id=01a291e3-c233-7a21-845b-bbd2a00e85e0
+      tool=echo decision=allow policy_id=ea019b19-d693-488a-aa92-8461276842e7 reason_code= output="hello from the child agent"
+```
 
 ### What to look for
 
