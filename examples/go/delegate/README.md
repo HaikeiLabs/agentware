@@ -75,14 +75,14 @@ go run . --source SOURCE --user USER_ID
 
 `--socket PATH` overrides `KEI_RUNTIME_SOCKET_PATH`.
 
-Output of a run against kei-proxy 0.21.1 on 2026-12-20. The child's
-`parent_agent_run_id` is the root's `agent_run_id`:
+Output of a run against kei-proxy 0.21.1, with the IDs replaced by example
+values. The child's `parent_agent_run_id` is the root's `agent_run_id`:
 
 ```text
-root  agent_run_id=01a291e3-c233-7a21-845b-bbd2a00e85e0 parent_agent_run_id=none
-      tool=echo decision=allow policy_id=ea019b19-d693-488a-aa92-8461276842e7 reason_code= output="hello from the root agent"
-child agent_run_id=01a291e3-c286-77a5-8d9c-939f4814f52d parent_agent_run_id=01a291e3-c233-7a21-845b-bbd2a00e85e0
-      tool=echo decision=allow policy_id=ea019b19-d693-488a-aa92-8461276842e7 reason_code= output="hello from the child agent"
+root  agent_run_id=01900000-0000-7000-8000-000000000001 parent_agent_run_id=none
+      tool=echo decision=allow policy_id=00000000-0000-4000-8000-000000000001 reason_code= output="hello from the root agent"
+child agent_run_id=01900000-0000-7000-8000-000000000002 parent_agent_run_id=01900000-0000-7000-8000-000000000001
+      tool=echo decision=allow policy_id=00000000-0000-4000-8000-000000000001 reason_code= output="hello from the child agent"
 ```
 
 ### What to look for
