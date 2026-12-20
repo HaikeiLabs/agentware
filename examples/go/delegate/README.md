@@ -58,9 +58,8 @@ run tree.
 > kei-proxy the calls still work, but the run IDs are printed and never sent.
 
 1. Follow the [runtime setup guide](../../../docs/getting-started/runtime-setup.md)
-   for a runtime installation in your Kei organization (for example, the
-   Soypete Tech org). Register the `echo` tool and allow it for a group your
-   user is in. If the installation already has registered tools, set
+   for a runtime installation in your Kei organization. Register the `echo`
+   tool and allow it for a group your user is in. If the installation already has registered tools, set
    `"sync_mode": "merge"` in the manifest: the default, `replace`, removes them.
 2. Start `kei-proxy serve`. Set `KEI_RUNTIME_SOCKET_PATH` to its socket, and
    have your secret manager supply `KEI_RUNTIME_TOKEN`.
