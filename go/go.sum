@@ -1,7 +1,7 @@
-github.com/HaikeiLabs/kei-connector-contracts v0.22.0 h1:UEJvRjtgC1AvTr7Ut8bEdMrdwtCYj9We4te5tEoN2pg=
-github.com/HaikeiLabs/kei-connector-contracts v0.22.0/go.mod h1:Y3GI1O5wqRFogqDGPiXcE20wQyEHX8rTGXw2U2VCKQw=
-github.com/HaikeiLabs/kei-connector-contracts/gen/go v0.22.0 h1:bGixWo2cGYJTXQ0UItsaV749Z1YBOYEg6UryRXpSgDk=
-github.com/HaikeiLabs/kei-connector-contracts/gen/go v0.22.0/go.mod h1:Gs22cepQwigMzdAQYIfYG7h2Q5uS+2nPCsgXumjPEMg=
+github.com/HaikeiLabs/kei-connector-contracts v0.24.0 h1:yZmERVdtSsLBVgw16AdZn2I8TlOX16s/UcmerkG/m2A=
+github.com/HaikeiLabs/kei-connector-contracts v0.24.0/go.mod h1:Y3GI1O5wqRFogqDGPiXcE20wQyEHX8rTGXw2U2VCKQw=
+github.com/HaikeiLabs/kei-connector-contracts/gen/go v0.24.0 h1:0y8QcRGvrV0vDl5No1gEZsSiEoKTx95Q4h9viOr+MVE=
+github.com/HaikeiLabs/kei-connector-contracts/gen/go v0.24.0/go.mod h1:xQnPKXD9HOmITyv0wqmglkJam+z7WsJFQ5x1YkF9ER4=
 github.com/google/go-cmp v0.7.0 h1:wk8382ETsv4JYUZwIsn6YpYiWiBsYLSJiTsyBybVuN8=
 github.com/google/go-cmp v0.7.0/go.mod h1:pXiqmnSA92OHEEa9HXL2W4E7lf9JzCmGVUdgjX3N/iU=
 github.com/google/uuid v1.6.0 h1:NIvaJDMOsjHA8n1jAhLSgzrAzy1Hgr+hNrb57e+94F0=
