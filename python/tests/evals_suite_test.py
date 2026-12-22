@@ -41,8 +41,8 @@ CANONICAL_PROFILES = REPO_ROOT / "evals" / "model-profiles.yaml"
 KEI_CI_PROFILES = (
     "kei-gemini-flash",
     "kei-bedrock-qwen3-coder",
-    "kei-cf-glm-5.3",
-    "kei-cf-qwen3.8-27b",
+    "kei-cf-bedrock-glm",
+    "kei-cf-bedrock-qwen",
 )
 
 _TOOLS = [
@@ -918,20 +918,20 @@ class TestProfiles:
         assert got == {
             "kei-gemini-flash": ("gemini-flash", ModelBackend.OPENAI, 2, None),
             "kei-bedrock-qwen3-coder": ("qwen3-coder-480b", ModelBackend.OPENAI, 2, None),
-            "kei-cf-glm-5.3": ("cf-glm-5.3", ModelBackend.OPENAI, 1, None),
-            "kei-cf-qwen3.8-27b": ("cf-qwen3.8-27b", ModelBackend.OPENAI, 4, None),
+            "kei-cf-bedrock-glm": ("bedrock-glm", ModelBackend.OPENAI, 1, None),
+            "kei-cf-bedrock-qwen": ("bedrock-qwen", ModelBackend.OPENAI, 2, None),
         }
         assert all(profiles[n].is_kei and profiles[n].base_url_env == "" for n in KEI_CI_PROFILES)
-        # The Kei profiles of the self-hosted GLM and Qwen hosts are retired:
-        # the Workers AI profiles replaced them.
+        # The Kei profiles of the self-hosted GLM and Qwen hosts are retired,
+        # and so are the Workers AI ones: the Bedrock profiles replaced them.
+        assert "kei-cf-glm-5.3" not in profiles
+        assert "kei-cf-qwen3.8-27b" not in profiles
         assert "kei-glm-5.3-flash" not in profiles
         assert "kei-qwen3.8-27b" not in profiles
-        # Qwen keeps its thinking-mode sampling; the others sample greedily.
-        qwen = profiles["kei-cf-qwen3.8-27b"]
-        assert (qwen.temperature, qwen.top_p, qwen.seed) == (0.6, 0.95, 42)
+        # The Bedrock profiles sample greedily.
         assert all(
             (profiles[n].temperature, profiles[n].seed) == (0.0, 42)
-            for n in ("kei-bedrock-qwen3-coder", "kei-cf-glm-5.3")
+            for n in ("kei-bedrock-qwen3-coder", "kei-cf-bedrock-glm", "kei-cf-bedrock-qwen")
         )
         # Gemini's OpenAI-compatible endpoint rejects a `seed` field (HTTP 400
         # INVALID_ARGUMENT, "Unknown name \"seed\""), so its profile has none.
@@ -1039,10 +1039,6 @@ class TestProfiles:
         body = f"profiles:\n  p: {{backend: {backend}, model: m, base_url_env: E, reasoning_effort: low}}\n"
         with pytest.raises(ProfileError, match="reasoning_effort"):
             load_profiles(_profiles(tmp_path, body))
-
-    def test_the_workers_ai_qwen_profile_reasons_at_low_effort(self) -> None:
-        profiles = load_profiles(REPO_ROOT / "evals" / "model-profiles.yaml")
-        assert profiles["kei-cf-qwen3.8-27b"].reasoning_effort == "low"
 
     def test_ignores_fields_for_other_runners(self, tmp_path: Path) -> None:
         path = _profiles(

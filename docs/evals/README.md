@@ -251,7 +251,8 @@ is sent as is on every request by the OpenAI, vLLM, LM Studio and llama.cpp
 clients; each server accepts its own subset. Unset, nothing is sent and the
 server's default applies. An Anthropic or Ollama profile with it is refused,
 not silently ignored. Workers AI reasons at `xhigh` by default, which can use
-up the reply budget before the model answers; `kei-cf-qwen3.8-27b` sets `low`.
+up the reply budget before the model answers; set `low` on a profile whose
+endpoint does that.
 
 Add a model by adding one entry. The endpoints are shared with other
 workers, so use `--jobs 1` unless you hold the host.

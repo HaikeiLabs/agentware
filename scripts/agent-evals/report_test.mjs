@@ -31,7 +31,8 @@ const THRESHOLD = setting('EVAL_THRESHOLD');
 const PROFILES = JSON.parse(setting('EVAL_PROFILES'));
 const REPORT_ONLY = setting('REPORT_ONLY_PROFILES');
 const BEDROCK = 'kei-bedrock-qwen3-coder';
-const GATING = ['kei-cf-glm-5.3', 'kei-cf-qwen3.8-27b', 'kei-gemini-flash'];
+const GATING = ['kei-gemini-flash'];
+const BEDROCK_CI = ['kei-cf-bedrock-glm', 'kei-cf-bedrock-qwen'];
 
 async function run(name, env, { github, payload = {} }) {
   const calls = { failed: null, outputs: {} };
@@ -92,10 +93,10 @@ async function report(results = {}, env = {}) {
   }
 }
 
-test('the gate is 0.90, and only the Bedrock profile is report-only', () => {
+test('the gate is 0.90, and only the Bedrock profiles are report-only', () => {
   assert.equal(THRESHOLD, '0.90');
-  assert.deepEqual(JSON.parse(REPORT_ONLY ?? '[]'), [BEDROCK]);
-  assert.deepEqual(PROFILES.filter((p) => p !== BEDROCK).sort(), GATING);
+  assert.deepEqual(JSON.parse(REPORT_ONLY ?? '[]').sort(), [BEDROCK, ...BEDROCK_CI].sort());
+  assert.deepEqual(PROFILES.filter((p) => p !== BEDROCK && !BEDROCK_CI.includes(p)).sort(), GATING);
 });
 
 test('the eval job accepts the threshold', () => {
@@ -156,10 +157,10 @@ for (const [what, result] of Object.entries({
 
 test('only the gating profile is listed as failing when both are below', async () => {
   const { failed, body } = await report({
-    [BEDROCK]: { status: 'below', passed: 1 }, 'kei-cf-glm-5.3': { status: 'below', passed: 8 } });
-  assert.match(failed, /kei-cf-glm-5\.3/);
+    [BEDROCK]: { status: 'below', passed: 1 }, 'kei-gemini-flash': { status: 'below', passed: 8 } });
+  assert.match(failed, /kei-gemini-flash/);
   assert.doesNotMatch(failed, /bedrock/);
-  assert.match(body, /\*\*Failing:\*\*\n- [^\n]*kei-cf-glm-5\.3/);
+  assert.match(body, /\*\*Failing:\*\*\n- [^\n]*kei-gemini-flash/);
   assert.match(body, /\*\*Informational[^\n]*\n- [^\n]*kei-bedrock-qwen3-coder/);
 });
 
@@ -209,10 +210,10 @@ test('the issue opened under an earlier threshold is reused and closed', async (
 // at all repeats, so its requests never overlap across shards.
 const SERIAL = JSON.parse(setting('EVAL_SERIAL_PROFILES') ?? '[]');
 
-test('the Workers AI GLM profile runs serially, one eval at a time', () => {
-  assert.deepEqual(SERIAL, ['kei-cf-glm-5.3']);
+test('the Bedrock GLM profile runs serially, one eval at a time', () => {
+  assert.deepEqual(SERIAL, ['kei-cf-bedrock-glm']);
   const profiles = fs.readFileSync(path.join(ROOT, 'evals/model-profiles.yaml'), 'utf8');
-  const block = profiles.split(/\n(?=  [a-z0-9][a-z0-9._-]*:\n)/).find((b) => b.startsWith('  kei-cf-glm-5.3:'));
+  const block = profiles.split(/\n(?=  [a-z0-9][a-z0-9._-]*:\n)/).find((b) => b.startsWith('  kei-cf-bedrock-glm:'));
   assert.match(block ?? '', /\n    concurrency: 1\n/);
 });
 
@@ -276,8 +277,8 @@ test('the report expects one shard from a serial profile', async () => {
 });
 
 // On a runner without its own AWS identity (the Cloudflare pool), the eval
-// runner reads the Workers AI model key by reference with the role session
-// that the kei-cf-* job assumed; no other profile gets it.
+// runner reads the model key by reference with the role session
+// that the kei-cf-* job assumed (the Bedrock profiles use it too); no other profile gets it.
 test('the run step reads kei-cf model keys with the assumed role session', () => {
   const start = WORKFLOW.indexOf('      - name: Run agent suites');
   const end = WORKFLOW.indexOf('\n      - name: ', start + 10);

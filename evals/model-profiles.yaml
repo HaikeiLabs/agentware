@@ -65,28 +65,22 @@ profiles:
     concurrency: 2
     temperature: 0
     seed: 42
-  # Cloudflare Workers AI through Kei profiles (OpenAI-compatible endpoint,
-  # api_key read by reference): GLM-5.3 and the qwen3.8-27b of the native
-  # profiles above. The native profiles stay for local runs.
-  # Workers AI picks the reasoning level for both models (it cannot be turned
-  # off for GLM-5.3), so no thinking switch is sent.
-  kei-cf-glm-5.3:
-    # Workers AI allows GLM-5.3 20 requests a minute per account: one eval at
-    # a time, and CI runs this profile in a single job (EVAL_SERIAL_PROFILES).
-    # The runner retries HTTP 429.
+  # Bedrock (Mantle, OpenAI-compatible) through Kei profiles in the ci
+  # workspace: GLM-5 and Qwen3-Next-80B-A3B, the Bedrock models that stand in
+  # for the GLM-5.3 and qwen3.8-27b of the native profiles above (the Workers
+  # AI profiles they replace cost real money). The kei-cf- prefix names the CI
+  # path (OIDC role, Cloudflare evals kei-proxy), not the provider.
+  kei-cf-bedrock-glm:
+    # One eval at a time: the Bedrock quota for this account is unmeasured,
+    # and CI runs this profile in a single job (EVAL_SERIAL_PROFILES).
     backend: kei
-    kei_model_profile: cf-glm-5.3
+    kei_model_profile: bedrock-glm
     concurrency: 1
     temperature: 0
     seed: 42
-  kei-cf-qwen3.8-27b:
-    # The same model as qwen3.8-27b above, at Qwen's thinking-mode sampling.
-    # The OpenAI wire sends no top_k. Workers AI reasons at xhigh by default,
-    # which used up the reply budget before an answer; low keeps it short.
+  kei-cf-bedrock-qwen:
     backend: kei
-    kei_model_profile: cf-qwen3.8-27b
-    reasoning_effort: low
-    concurrency: 4
-    temperature: 0.6
-    top_p: 0.95
+    kei_model_profile: bedrock-qwen
+    concurrency: 2
+    temperature: 0
     seed: 42
