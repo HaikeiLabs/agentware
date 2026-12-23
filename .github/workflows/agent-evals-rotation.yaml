@@ -3,11 +3,11 @@
 # the record (HaikeiLabs/github-workflows, README "Agent evals rotation").
 # The pull request gate (agent-evals.yaml) is unchanged.
 #
-# kei-cf-glm-5.3 shares Workers AI's per-account GLM limit (20 requests a
-# minute) with the skills and kei rotations. It runs in its own UTC hours
-# only, and only when no GLM eval job is queued or running here or in
-# HaikeiLabs/skills (both public, so either can see the other). The private
-# kei repository's GLM hours are kept apart from these.
+# kei-cf-bedrock-glm runs in its own UTC hours only, and only when no GLM eval
+# job is queued or running here or in HaikeiLabs/skills (both public, so either
+# can see the other): the Bedrock quota for GLM is unmeasured, and Workers AI
+# allowed GLM-5.3 only 20 requests a minute per account. The private kei
+# repository's GLM hours are kept apart from these.
 name: Agent evals rotation
 
 on:
@@ -42,10 +42,10 @@ jobs:
       workflows-ref: 9799f492ca81c37a96c053c10d285353e63f7f56
       kind: agent
       suites: evals/suites/*.json
-      profiles: '["kei-gemini-flash", "kei-bedrock-qwen3-coder", "kei-cf-glm-5.3", "kei-cf-qwen3.8-27b"]'
-      report-only-profiles: '["kei-bedrock-qwen3-coder"]'
+      profiles: '["kei-gemini-flash", "kei-bedrock-qwen3-coder", "kei-cf-bedrock-glm", "kei-cf-bedrock-qwen"]'
+      report-only-profiles: '["kei-bedrock-qwen3-coder", "kei-cf-bedrock-glm", "kei-cf-bedrock-qwen"]'
       # GLM: every suite in one slice, three hours a day = three runs per case.
-      rate-limited-profiles: '{"kei-cf-glm-5.3": {"hours": "1,6,11", "slices": 1, "watch": ["HaikeiLabs/skills"]}}'
+      rate-limited-profiles: '{"kei-cf-bedrock-glm": {"hours": "1,6,11", "slices": 1, "watch": ["HaikeiLabs/skills"]}}'
       # The Cloudflare eval pool takes rotation jobs once its allowlist does;
       # until then AGENT_EVALS_ROTATION_CF_RUNNER is unset and they run on
       # kei-agent-evals-kei, which runs a kei-proxy as well.
