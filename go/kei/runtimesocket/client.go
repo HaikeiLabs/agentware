@@ -131,6 +131,17 @@ func (i Identity) validate() error {
 	return nil
 }
 
+// sessionFields is the kei.session/v2 body fields a user session sends,
+// beyond the schema.
+func (i Identity) sessionFields() map[string]any {
+	return map[string]any{"source": i.Source, "external_id": i.ExternalID}
+}
+
+// fillSubject puts the user into the session opened for it.
+func (i Identity) fillSubject(s *Session) {
+	s.Source, s.ExternalID = i.Source, i.ExternalID
+}
+
 // Session is a named daemon session, as PUT /v1/session returned it. A user
 // session carries Source and ExternalID; a service-principal session leaves
 // them empty and carries Principal.
@@ -240,8 +251,12 @@ func (c *Client) modelTimeout() time.Duration {
 // OpenSession creates, or reuses, the daemon session for identity. An
 // Identity opens a user session (source/external_id); a
 // ServicePrincipalIdentity opens a service-principal session that sends only
-// its name or id.
+// its name or id. A pointer form behaves like its value; a nil identity is
+// ErrInvalidIdentity.
 func (c *Client) OpenSession(ctx context.Context, identity SessionIdentity) (Session, error) {
+	if nilIdentity(identity) {
+		return Session{}, fmt.Errorf("open session: %w", ErrInvalidIdentity)
+	}
 	if err := identity.validate(); err != nil {
 		return Session{}, fmt.Errorf("open session: %w", err)
 	}
@@ -253,20 +268,8 @@ func (c *Client) OpenSession(ctx context.Context, identity SessionIdentity) (Ses
 		return cached, nil
 	}
 	body := map[string]any{"schema": SessionSchema}
-	var principal *ServicePrincipalIdentity
-	var source, externalID string
-	switch id := identity.(type) {
-	case Identity:
-		source, externalID = id.Source, id.ExternalID
-		body["source"] = source
-		body["external_id"] = externalID
-	case ServicePrincipalIdentity:
-		principal = &id
-		if id.Name != "" {
-			body["service_principal_name"] = id.Name
-		} else {
-			body["service_principal_id"] = id.ID
-		}
+	for k, v := range identity.sessionFields() {
+		body[k] = v
 	}
 	resp, err := c.send(ctx, http.MethodPut, "/v1/session", "", body, c.timeout())
 	if err != nil {
@@ -281,11 +284,8 @@ func (c *Client) OpenSession(ctx context.Context, identity SessionIdentity) (Ses
 		return Session{}, malformed("the daemon returned an invalid session")
 	}
 	features, _ := parsed["features"].([]any)
-	session := Session{
-		Source: source, ExternalID: externalID, SessionID: sessionID,
-		AcceptsTrace: slices.Contains(features, any(TraceFeature)),
-		Principal:    principal,
-	}
+	session := Session{SessionID: sessionID, AcceptsTrace: slices.Contains(features, any(TraceFeature))}
+	identity.fillSubject(&session)
 	c.mu.Lock()
 	if c.sessions == nil {
 		c.sessions = make(map[[3]string]Session)
@@ -310,8 +310,11 @@ func (c *Client) CloseSession(ctx context.Context, session Session) error {
 }
 
 // ForgetSession drops the cached session for identity; the next OpenSession
-// opens a new one.
+// opens a new one. A nil identity does nothing.
 func (c *Client) ForgetSession(identity SessionIdentity) {
+	if nilIdentity(identity) {
+		return
+	}
 	c.mu.Lock()
 	delete(c.sessions, identity.sessionKey())
 	c.mu.Unlock()

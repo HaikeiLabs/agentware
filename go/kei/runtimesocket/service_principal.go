@@ -43,6 +43,20 @@ func (i ServicePrincipalIdentity) validate() error {
 	return nil
 }
 
+// sessionFields is the kei.session/v2 body fields a principal session sends:
+// only its selector, beyond the schema.
+func (i ServicePrincipalIdentity) sessionFields() map[string]any {
+	if i.Name != "" {
+		return map[string]any{"service_principal_name": i.Name}
+	}
+	return map[string]any{"service_principal_id": i.ID}
+}
+
+// fillSubject puts the principal into the session opened for it.
+func (i ServicePrincipalIdentity) fillSubject(s *Session) {
+	s.Principal = &i
+}
+
 // SessionIdentity is who a runtime session is for: a user, named by Identity
 // (Source and ExternalID), or a Kei service principal, named by
 // ServicePrincipalIdentity (Name or ID), for a headless bot that acts as
@@ -50,12 +64,33 @@ func (i ServicePrincipalIdentity) validate() error {
 type SessionIdentity interface {
 	sessionKey() [3]string
 	validate() error
+	// sessionFields is the kei.session/v2 body fields the identity sends,
+	// beyond the schema.
+	sessionFields() map[string]any
+	// fillSubject puts the identity's subject into the session opened for it.
+	fillSubject(s *Session)
 }
 
 var (
 	_ SessionIdentity = Identity{}
+	_ SessionIdentity = (*Identity)(nil)
 	_ SessionIdentity = ServicePrincipalIdentity{}
+	_ SessionIdentity = (*ServicePrincipalIdentity)(nil)
 )
+
+// nilIdentity reports whether identity is nil: an untyped nil, or a nil
+// *Identity or *ServicePrincipalIdentity.
+func nilIdentity(identity SessionIdentity) bool {
+	switch v := identity.(type) {
+	case nil:
+		return true
+	case *Identity:
+		return v == nil
+	case *ServicePrincipalIdentity:
+		return v == nil
+	}
+	return false
+}
 
 // servicePrincipalFromEnv is the principal named by KEI_SERVICE_PRINCIPAL_NAME
 // or KEI_SERVICE_PRINCIPAL_ID in env, if either is set. env nil means the

@@ -100,6 +100,62 @@ func TestServicePrincipalNeedsExactlyOneSelector(t *testing.T) {
 	}
 }
 
+func TestPointerIdentitiesBehaveLikeValues(t *testing.T) {
+	d := startDaemon(t, sessAnswer("sess-1"), sessAnswer("sess-2"))
+	c := &Client{Env: tokenEnv(d.path)}
+	user, err := c.OpenSession(context.Background(), &Identity{Source: "openwebui", ExternalID: "ada"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if user.Source != "openwebui" || user.ExternalID != "ada" || user.SessionID != "sess-1" {
+		t.Errorf("user session = %+v", user)
+	}
+	if again, err := c.OpenSession(context.Background(), Identity{Source: "openwebui", ExternalID: "ada"}); err != nil || again.SessionID != user.SessionID {
+		t.Fatalf("pointer and value user sessions differ: %q vs %q (%v)", again.SessionID, user.SessionID, err)
+	}
+	bot := ServicePrincipalIdentity{Name: "bot"}
+	p, err := c.OpenSession(context.Background(), &bot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if again, err := c.OpenSession(context.Background(), bot); err != nil || again.SessionID != p.SessionID {
+		t.Fatalf("pointer and value principal sessions differ: %q vs %q (%v)", again.SessionID, p.SessionID, err)
+	}
+	reqs := d.requests()
+	if len(reqs) != 2 {
+		t.Fatalf("requests = %d, want 2 (one per distinct identity)", len(reqs))
+	}
+	if body, _ := reqs[1].Body.(map[string]any); !reflect.DeepEqual(normalize(t, body), normalize(t, principalBody(bot))) {
+		t.Errorf("principal session body = %v, want %v", body, principalBody(bot))
+	}
+}
+
+func TestNilIdentitiesAreInvalidAndForgetNilDoesNothing(t *testing.T) {
+	d := startDaemon(t, sessAnswer("sess-1"))
+	c := &Client{Env: tokenEnv(d.path)}
+	sess, err := c.OpenSession(context.Background(), botPrincipal)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.OpenSession(context.Background(), nil); !errors.Is(err, ErrInvalidIdentity) {
+		t.Errorf("OpenSession(nil) = %v, want ErrInvalidIdentity", err)
+	}
+	var nilUser *Identity
+	if _, err := c.OpenSession(context.Background(), SessionIdentity(nilUser)); !errors.Is(err, ErrInvalidIdentity) {
+		t.Errorf("OpenSession((*Identity)(nil)) = %v, want ErrInvalidIdentity", err)
+	}
+	var nilPrincipal *ServicePrincipalIdentity
+	if _, err := c.OpenSession(context.Background(), SessionIdentity(nilPrincipal)); !errors.Is(err, ErrInvalidIdentity) {
+		t.Errorf("OpenSession((*ServicePrincipalIdentity)(nil)) = %v, want ErrInvalidIdentity", err)
+	}
+	c.ForgetSession(nil)
+	c.ForgetSession(SessionIdentity(nilUser))
+	c.ForgetSession(SessionIdentity(nilPrincipal))
+	if again, _ := c.OpenSession(context.Background(), botPrincipal); again.SessionID != sess.SessionID {
+		t.Errorf("ForgetSession(nil) dropped the cached session: %q vs %q", again.SessionID, sess.SessionID)
+	}
+}
+
 func TestServicePrincipalAndUserSessionsAreCachedApart(t *testing.T) {
 	d := startDaemon(t, sessAnswer("sess-1"), sessAnswer("sess-2"), sessAnswer("sess-3"), sessAnswer("sess-4"))
 	c := &Client{Env: tokenEnv(d.path)}
