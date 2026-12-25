@@ -177,13 +177,7 @@ func (s Session) Subject() SessionIdentity {
 // isNamed reports whether the session names its subject and has a daemon
 // session id.
 func (s Session) isNamed() bool {
-	if s.SessionID == "" {
-		return false
-	}
-	if s.ServicePrincipal != nil {
-		return true
-	}
-	return s.Source != "" && s.ExternalID != ""
+	return s.SessionID != "" && s.Subject().validate() == nil
 }
 
 // Client talks to the kei-proxy daemon over its Unix socket. The zero value
@@ -220,9 +214,10 @@ func (c *Client) String() string {
 // GoString names only the socket path.
 func (c *Client) GoString() string { return c.String() }
 
-func (c *Client) lookup(key string) string {
-	if c.Env != nil {
-		return c.Env[key]
+// lookupEnv reads key from env; a nil env is the process environment.
+func lookupEnv(env map[string]string, key string) string {
+	if env != nil {
+		return env[key]
 	}
 	return os.Getenv(key)
 }
@@ -233,7 +228,7 @@ func (c *Client) ResolvedSocketPath() string {
 	if c.SocketPath != "" {
 		return c.SocketPath
 	}
-	if p := c.lookup(SocketPathEnv); p != "" {
+	if p := lookupEnv(c.Env, SocketPathEnv); p != "" {
 		return p
 	}
 	return DefaultSocketPath
@@ -814,7 +809,7 @@ func (c *Client) httpClient() *http.Client {
 // request builds one request with the token read now. A missing token is a
 // missing_token refusal before anything is sent.
 func (c *Client) request(ctx context.Context, method, path, sessionID string, body map[string]any) (*http.Request, error) {
-	token := c.lookup(evaluator.RuntimeTokenEnv)
+	token := lookupEnv(c.Env, evaluator.RuntimeTokenEnv)
 	if token == "" {
 		return nil, refusal(evaluator.ReasonMissingToken, evaluator.RuntimeTokenEnv+" is not set")
 	}

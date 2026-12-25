@@ -15,7 +15,7 @@
 //   - POST /v1/authorize: one kei.authorize-request/v1 decision.
 //   - GET /v1/models and POST /v1/chat/completions: the model routes, each
 //     call made inside a session so the daemon authorizes and audits
-//     model.invoke for the session's user.
+//     model.invoke for the session's subject.
 //   - GET /v1/policy-bundle/status: which bundle the daemon holds.
 //
 // Fail closed: an unreachable daemon, a timeout, a non-2xx answer, a body that

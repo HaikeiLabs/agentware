@@ -363,8 +363,8 @@ func TestTheEvaluatorAllowsAsTheServicePrincipal(t *testing.T) {
 func TestTheAdapterTakesASourceOrAServicePrincipalNotBoth(t *testing.T) {
 	c := &Client{SocketPath: "/nonexistent/kei.sock", Env: map[string]string{}}
 	both := &AuthorizationClient{Source: "openwebui", ServicePrincipal: &botPrincipal, Socket: c}
-	if _, err := both.Authorize(context.Background(), evaluator.AuthorizeRequest{UserID: "ada", Tool: "t"}); !errors.Is(err, ErrInvalidServicePrincipal) {
-		t.Errorf("both source and principal: %v, want ErrInvalidServicePrincipal", err)
+	if _, err := both.Authorize(context.Background(), evaluator.AuthorizeRequest{UserID: "ada", Tool: "t"}); !errors.Is(err, ErrBothSourceAndServicePrincipal) {
+		t.Errorf("both source and principal: %v, want ErrBothSourceAndServicePrincipal", err)
 	}
 	neither := &AuthorizationClient{Socket: c}
 	if _, err := neither.Authorize(context.Background(), evaluator.AuthorizeRequest{UserID: "ada", Tool: "t"}); !errors.Is(err, ErrInvalidSource) {

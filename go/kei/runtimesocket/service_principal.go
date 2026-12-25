@@ -2,7 +2,6 @@ package runtimesocket
 
 import (
 	"fmt"
-	"os"
 	"strings"
 )
 
@@ -70,7 +69,9 @@ func (i ServicePrincipalIdentity) fillSubject(s *Session) {
 // SessionIdentity is who a runtime session is for: a user, named by Identity
 // (Source and ExternalID), or a Kei service principal, named by
 // ServicePrincipalIdentity (Name or ID), for a headless bot that acts as
-// itself rather than for a user.
+// itself rather than for a user. Only Identity and ServicePrincipalIdentity
+// implement it; their pointer forms behave like the values, and a nil
+// pointer is an invalid identity.
 type SessionIdentity interface {
 	sessionKey() [3]string
 	validate() error
@@ -106,14 +107,8 @@ func nilIdentity(identity SessionIdentity) bool {
 // or KEI_SERVICE_PRINCIPAL_ID in env, if either is set. env nil means the
 // process environment. Both set is ErrInvalidServicePrincipal.
 func servicePrincipalFromEnv(env map[string]string) (*ServicePrincipalIdentity, error) {
-	lookup := func(k string) string {
-		if env != nil {
-			return env[k]
-		}
-		return os.Getenv(k)
-	}
-	name := strings.TrimSpace(lookup(ServicePrincipalNameEnv))
-	id := strings.TrimSpace(lookup(ServicePrincipalIDEnv))
+	name := strings.TrimSpace(lookupEnv(env, ServicePrincipalNameEnv))
+	id := strings.TrimSpace(lookupEnv(env, ServicePrincipalIDEnv))
 	if name == "" && id == "" {
 		return nil, nil
 	}

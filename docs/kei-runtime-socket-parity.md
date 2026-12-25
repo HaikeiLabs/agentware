@@ -38,10 +38,11 @@ cannot drift apart.
   `/run/kei-proxy/runtime.sock` (the `kei-proxy serve` default). The
   selectors use the socket only when a path is configured explicitly (the
   argument or `KEI_RUNTIME_SOCKET_PATH`). Otherwise they return the
-  `kei-proxy authorize` subprocess client. A configured socket that is down
-  is a refusal, never a silent fall back. A service principal (the argument,
-  or `KEI_SERVICE_PRINCIPAL_NAME` / `_ID` in the environment) always uses the
-  socket: it has no subprocess path, so a missing socket is a refusal.
+   `kei-proxy authorize` subprocess client. A configured socket that is down
+   is a refusal, never a silent fall back. A service principal (the argument,
+   or `KEI_SERVICE_PRINCIPAL_NAME` / `_ID` in the environment) always uses the
+   socket: it has no subprocess path, so a missing socket is a refusal
+   (`ErrNoSocket` in Go, `ValueError` in Python).
 - **Sessions.** `kei.session/v2`, one cached per `(source, external_id)`, and
   one per service principal (by name or id). A service-principal session sends
   only `service_principal_name` or `service_principal_id`; it has no user,

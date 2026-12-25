@@ -3,7 +3,6 @@ package runtimesocket
 import (
 	"context"
 	"fmt"
-	"os"
 	"strings"
 	"time"
 
@@ -45,14 +44,14 @@ func (a *AuthorizationClient) String() string {
 
 // identity is the session identity for one call: the service principal when
 // set, else the user named by userID. Exactly one of Source and
-// ServicePrincipal is set: both is ErrInvalidServicePrincipal, neither is
-// ErrInvalidSource. A user adapter with no user is a proxy_error, as the
+// ServicePrincipal is set: both is ErrBothSourceAndServicePrincipal, neither
+// is ErrInvalidSource. A user adapter with no user is a proxy_error, as the
 // daemon has no subject to open a session for; a principal adapter runs with
 // or without a user, as the principal.
 func (a *AuthorizationClient) identity(userID string) (SessionIdentity, error) {
 	if a.ServicePrincipal != nil {
 		if strings.TrimSpace(a.Source) != "" {
-			return nil, fmt.Errorf("an authorization client takes a source or a service principal, not both: %w", ErrInvalidServicePrincipal)
+			return nil, ErrBothSourceAndServicePrincipal
 		}
 		p := *a.ServicePrincipal
 		return p, nil
@@ -103,8 +102,8 @@ type SelectOptions struct {
 	// SocketPath selects the socket client explicitly.
 	SocketPath string
 	// Env is where KEI_RUNTIME_SOCKET_PATH, KEI_RUNTIME_TOKEN and the
-	// service-principal variables are read (by either client). Nil means the
-	// process environment.
+	// service-principal variables are read. Nil means the process
+	// environment.
 	Env map[string]string
 	// ServicePrincipal, when set, runs every call as this Kei service
 	// principal instead of a user. It takes precedence over the one named by
@@ -144,11 +143,7 @@ func SelectAuthorizationClient(source string, opts SelectOptions) (evaluator.Cli
 	}
 	path := opts.SocketPath
 	if path == "" {
-		if opts.Env != nil {
-			path = opts.Env[SocketPathEnv]
-		} else {
-			path = os.Getenv(SocketPathEnv)
-		}
+		path = lookupEnv(opts.Env, SocketPathEnv)
 	}
 	if principal != nil {
 		if path == "" {
