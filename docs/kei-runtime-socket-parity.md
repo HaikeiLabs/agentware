@@ -11,7 +11,7 @@ cannot drift apart.
 | --- | --- | --- | --- | --- |
 | Client | `KeiProxySocketAuthorizeClient(socket_path=, timeout=, model_timeout=, env=)` | `new KeiProxySocketAuthorizeClient({ socketPath, timeoutMs, modelTimeoutMs, env })` | `&runtimesocket.Client{SocketPath, Timeout, ModelTimeout, Env}` | `runtimesocket::Client::new(socket_path)` (fields `timeout`, `model_timeout`, `env`, `caller_timeout`) |
 | Identity / session | `KeiProxySocketIdentity(source, external_id)`, `KeiProxySocketSession` | `{ source, externalId }`, `KeiProxySocketSession` | `runtimesocket.Identity{Source, ExternalID}`, `runtimesocket.Session` | `runtimesocket::Identity { source, external_id }`, `runtimesocket::Session` |
-| Service-principal identity | `KeiProxyServicePrincipalIdentity(name= \| id=)`; env `KEI_SERVICE_PRINCIPAL_NAME` / `_ID` | not yet | not yet | not yet |
+| Service-principal identity | `KeiProxyServicePrincipalIdentity(name= \| id=)`; env `KEI_SERVICE_PRINCIPAL_NAME` / `_ID` | not yet | `runtimesocket.ServicePrincipalIdentity{Name, ID}`; env `KEI_SERVICE_PRINCIPAL_NAME` / `_ID` | not yet |
 | `PUT /v1/session` | `await open_session(identity)` | `await openSession(identity)` | `OpenSession(ctx, identity)` | `open_session(identity)` |
 | `DELETE /v1/session` | `await close_session(session)` | `await closeSession(session)` | `CloseSession(ctx, session)` | `close_session(&session)` |
 | Drop cached session | `forget_session(identity)` | `forgetSession(identity)` | `ForgetSession(identity)` | `forget_session(&identity)` |
@@ -25,7 +25,7 @@ cannot drift apart.
 | Streamed chat (SSE `data:` lines) | `async for line in stream_chat_completion(session, payload)` | `for await (const line of streamChatCompletion(session, payload))` | `StreamChatCompletion(ctx, session, payload, func(line string) error)` | `stream_chat_completion(&session, &payload, callback)` |
 | `GET /v1/policy-bundle/status` | `await policy_bundle_status()` | `await policyBundleStatus()` | `PolicyBundleStatus(ctx)` | `policy_bundle_status()` |
 | Refusal error | `KeiProxySocketError` (`reason_class`, `code`) ⊂ `KeiProxyAuthorizeError` | `KeiProxySocketError` (`reasonClass`, `code`) ⊂ `KeiProxyAuthorizeError` | `*runtimesocket.Error` (`Class`, `Code`), unwraps to `*evaluator.AuthorizeError` | `runtimesocket::SocketError` (`kind`, `code`) |
-| Evaluator adapter | `KeiProxySocketAuthorizationClient(source, client)` | `new KeiProxySocketAuthorizationClient(source, client)` | `&runtimesocket.AuthorizationClient{Source, Socket}` | `KeiProxyEvaluator::new(runtimesocket::Client)` / `with_client(evaluator::SocketAuthorizationClient { source, socket })` |
+| Evaluator adapter | `KeiProxySocketAuthorizationClient(source, client, service_principal=)` | `new KeiProxySocketAuthorizationClient(source, client)` | `&runtimesocket.AuthorizationClient{Source, Socket}` or `{ServicePrincipal, Socket}` | `KeiProxyEvaluator::new(runtimesocket::Client)` / `with_client(evaluator::SocketAuthorizationClient { source, socket })` |
 | Socket or CLI selector | `select_authorization_client(source, socket_path=, env=, ...)` | `selectAuthorizationClient(source, { socketPath, env, ... })` | `runtimesocket.SelectAuthorizationClient(source, runtimesocket.SelectOptions{...})` | `evaluator::select_authorization_client(source, &evaluator::SelectOptions { .. })` |
 | CLI fallback | `KeiProxyAuthorizeClient` | `KeiProxyAuthorizeClient` | `evaluator.CLIClient` | `evaluator::CliClient` |
 | Tool sync config | `ToolManifestSyncConfig.from_env(env)` | `ToolManifestSyncConfig.fromEnv(env)` | `toolsync.ConfigFromEnv(env)` | `toolsync::Config::from_env(env)` |
@@ -39,9 +39,15 @@ cannot drift apart.
   selectors use the socket only when a path is configured explicitly (the
   argument or `KEI_RUNTIME_SOCKET_PATH`). Otherwise they return the
   `kei-proxy authorize` subprocess client. A configured socket that is down
-  is a refusal, never a silent fall back.
-- **Sessions.** `kei.session/v2`, one cached per `(source, external_id)`.
-  Requests in a session carry `X-Kei-Session` and never name the user. A
+  is a refusal, never a silent fall back. A service principal (the argument,
+  or `KEI_SERVICE_PRINCIPAL_NAME` / `_ID` in the environment) always uses the
+  socket: it has no subprocess path, so a missing socket is a configuration
+  error, not a refusal (`ErrNoSocket` in Go, `ValueError` in Python).
+- **Sessions.** `kei.session/v2`, one cached per `(source, external_id)`, and
+  one per service principal (by name or id). A service-principal session sends
+  only `service_principal_name` or `service_principal_id`; it has no user,
+  source or external id, and a call with no user still runs, as the principal.
+  Requests in a session carry `X-Kei-Session` and never name the subject. A
   `session_not_found` answer (a 404 error code, or an authorize deny with
   that `reason_code`) reopens the session once. A second miss fails closed.
 - **Agent runs.** `authorize` and `release_credential` send the caller's agent
@@ -124,3 +130,8 @@ cannot drift apart.
 - **Go context.** A cancelled caller context is a refusal that wraps
   `ctx.Err()`: `proxy_unavailable`, or `proxy_timeout` when the caller's
   deadline passed.
+- **Go service-principal differences from Python.** Go trims the
+  service-principal selector before sending, caching and validating it (a
+  whitespace-only name falls back to the id), and splits the session subject:
+  `Session.Identity()` is the user (the zero `Identity` for a principal
+  session) while `Session.Subject()` returns the user or the principal.
