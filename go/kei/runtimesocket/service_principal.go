@@ -19,25 +19,37 @@ type ServicePrincipalIdentity struct {
 	ID string
 }
 
+// selector is the wire field and trimmed value the session sends: the name
+// when exactly one of Name and ID is non-empty after trimming, else
+// ("", "").
+func (i ServicePrincipalIdentity) selector() (field, value string) {
+	name := strings.TrimSpace(i.Name)
+	id := strings.TrimSpace(i.ID)
+	switch {
+	case name != "" && id == "":
+		return "service_principal_name", name
+	case name == "" && id != "":
+		return "service_principal_id", id
+	}
+	return "", ""
+}
+
 // String names the selector; it is never a credential.
 func (i ServicePrincipalIdentity) String() string {
-	if i.Name != "" {
-		return fmt.Sprintf("name=%q", i.Name)
+	field, value := i.selector()
+	if value == "" {
+		return "service principal (invalid)"
 	}
-	return fmt.Sprintf("id=%q", i.ID)
+	return fmt.Sprintf("%s=%q", field, value)
 }
 
 func (i ServicePrincipalIdentity) sessionKey() [3]string {
-	if i.Name != "" {
-		return [3]string{"service_principal", "name", i.Name}
-	}
-	return [3]string{"service_principal", "id", i.ID}
+	field, value := i.selector()
+	return [3]string{"service_principal", strings.TrimPrefix(field, "service_principal_"), value}
 }
 
 func (i ServicePrincipalIdentity) validate() error {
-	nameSet := strings.TrimSpace(i.Name) != ""
-	idSet := strings.TrimSpace(i.ID) != ""
-	if nameSet == idSet {
+	if _, value := i.selector(); value == "" {
 		return ErrInvalidServicePrincipal
 	}
 	return nil
@@ -46,10 +58,8 @@ func (i ServicePrincipalIdentity) validate() error {
 // sessionFields is the kei.session/v2 body fields a principal session sends:
 // only its selector, beyond the schema.
 func (i ServicePrincipalIdentity) sessionFields() map[string]any {
-	if i.Name != "" {
-		return map[string]any{"service_principal_name": i.Name}
-	}
-	return map[string]any{"service_principal_id": i.ID}
+	field, value := i.selector()
+	return map[string]any{field: value}
 }
 
 // fillSubject puts the principal into the session opened for it.

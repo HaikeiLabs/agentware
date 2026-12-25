@@ -100,6 +100,49 @@ func TestServicePrincipalNeedsExactlyOneSelector(t *testing.T) {
 	}
 }
 
+func TestAWhitespaceNameFallsBackToTheID(t *testing.T) {
+	d := startDaemon(t, sessAnswer("sess-1"))
+	c := &Client{Env: tokenEnv(d.path)}
+	sess, err := c.OpenSession(context.Background(), ServicePrincipalIdentity{Name: " ", ID: "abc"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, _ := d.requests()[0].Body.(map[string]any)
+	want := map[string]any{"schema": SessionSchema, "service_principal_id": "abc"}
+	if !reflect.DeepEqual(normalize(t, body), normalize(t, want)) {
+		t.Errorf("session body = %v, want %v", body, want)
+	}
+	if _, ok := body["service_principal_name"]; ok {
+		t.Errorf("session body sends the whitespace name: %v", body)
+	}
+	if sess.Principal == nil || sess.Principal.ID != "abc" {
+		t.Errorf("session principal = %+v", sess.Principal)
+	}
+	if got := (ServicePrincipalIdentity{Name: " ", ID: "abc"}).String(); got != `service_principal_id="abc"` {
+		t.Errorf("String = %q", got)
+	}
+}
+
+func TestTheExplicitAndEnvSelectorsShareOneSession(t *testing.T) {
+	d := startDaemon(t, sessAnswer("sess-1"))
+	c := &Client{Env: tokenEnv(d.path)}
+	fromEnv, err := servicePrincipalFromEnv(map[string]string{ServicePrincipalNameEnv: " bot "})
+	if err != nil || fromEnv == nil || fromEnv.Name != "bot" {
+		t.Fatalf("env principal = %+v (%v)", fromEnv, err)
+	}
+	explicit, err := c.OpenSession(context.Background(), ServicePrincipalIdentity{Name: " bot "})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if again, err := c.OpenSession(context.Background(), *fromEnv); err != nil || again.SessionID != explicit.SessionID {
+		t.Fatalf("explicit and env selectors did not share a session: %q vs %q (%v)", again.SessionID, explicit.SessionID, err)
+	}
+	body, _ := d.requests()[0].Body.(map[string]any)
+	if body["service_principal_name"] != "bot" {
+		t.Errorf("session body = %v, want the trimmed name", body)
+	}
+}
+
 func TestPointerIdentitiesBehaveLikeValues(t *testing.T) {
 	d := startDaemon(t, sessAnswer("sess-1"), sessAnswer("sess-2"))
 	c := &Client{Env: tokenEnv(d.path)}
