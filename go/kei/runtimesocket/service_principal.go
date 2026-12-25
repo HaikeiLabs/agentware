@@ -83,9 +83,10 @@ func (i ServicePrincipalIdentity) fillSubject(s *Session) {
 // SessionIdentity is who a runtime session is for: a user, named by Identity
 // (Source and ExternalID), or a Kei service principal, named by
 // ServicePrincipalIdentity (Name or ID), for a headless bot that acts as
-// itself rather than for a user. Only Identity and ServicePrincipalIdentity
-// implement it; their pointer forms behave like the values, and a nil
-// pointer is an invalid identity.
+// itself rather than for a user. Identity and ServicePrincipalIdentity are
+// the supported identities; their pointer forms behave like the values, a
+// nil pointer is an invalid identity, and embedding these types is
+// unsupported.
 type SessionIdentity interface {
 	sessionKey() [3]string
 	validate() error

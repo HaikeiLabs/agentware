@@ -13,9 +13,10 @@ import (
 
 // Sentinel errors.
 var (
-	// ErrInvalidIdentity is a session identity with an empty source or
-	// external id. It is a caller error, returned before any request.
-	ErrInvalidIdentity = errors.New("a socket session needs a non-empty source and external_id")
+	// ErrInvalidIdentity is a nil session identity, or a user identity with
+	// an empty source or external id. It is a caller error, returned before
+	// any request.
+	ErrInvalidIdentity = errors.New("a socket session needs a non-empty identity")
 	// ErrInvalidServicePrincipal is a service-principal identity with both or
 	// neither of Name and ID set. It is a caller error, returned before any
 	// request.

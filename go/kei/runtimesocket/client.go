@@ -160,6 +160,7 @@ type Session struct {
 
 // Identity is the user the session was opened for, Source and ExternalID.
 // A service-principal session has no user and returns the zero Identity.
+// Use Subject() to forget or reopen any session.
 func (s Session) Identity() Identity {
 	return Identity{Source: s.Source, ExternalID: s.ExternalID}
 }
