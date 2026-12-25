@@ -421,6 +421,41 @@ func TestAnExplicitServicePrincipalSelectsTheSocketClient(t *testing.T) {
 	}
 }
 
+func TestAServicePrincipalNeedsNoSource(t *testing.T) {
+	d := startDaemon(t, sessAnswer("sess-1"), permitAnswer)
+	client, err := SelectAuthorizationClient("", SelectOptions{Env: tokenEnv(d.path), ServicePrincipal: &botPrincipal})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ac, ok := client.(*AuthorizationClient)
+	if !ok || ac.ServicePrincipal == nil || ac.Source != "" {
+		t.Fatalf("selected client = %#v, want a principal socket adapter", client)
+	}
+	if got := evaluator.NewKeiProxyEvaluator(client).Evaluate("t", nil, middleware.CallerContext{UserID: "ada"}); got.Action != middleware.ActionAllow {
+		t.Fatalf("decision = %s %q", got.Action, got.Reason)
+	}
+	var opens []any
+	for _, r := range d.requests() {
+		if r.Method == http.MethodPut && r.Path == "/v1/session" {
+			opens = append(opens, normalize(t, r.Body))
+		}
+	}
+	if !reflect.DeepEqual(opens, []any{normalize(t, principalBody(botPrincipal))}) {
+		t.Errorf("session opens = %v, want one principal session", opens)
+	}
+}
+
+func TestSelectAuthorizationClientValidatesAnExplicitPrincipal(t *testing.T) {
+	for _, p := range []*ServicePrincipalIdentity{{}, {Name: " ", ID: " "}, {Name: "example-bot", ID: "abc"}} {
+		_, err := SelectAuthorizationClient("openwebui", SelectOptions{
+			SocketPath: "/a.sock", Env: map[string]string{}, ServicePrincipal: p,
+		})
+		if !errors.Is(err, ErrInvalidServicePrincipal) {
+			t.Errorf("principal %+v: %v, want ErrInvalidServicePrincipal", *p, err)
+		}
+	}
+}
+
 func TestServicePrincipalSelectionRefusesAmbiguityAndNoSocket(t *testing.T) {
 	t.Setenv(SocketPathEnv, "")
 	both, err := SelectAuthorizationClient("openwebui", SelectOptions{Env: map[string]string{

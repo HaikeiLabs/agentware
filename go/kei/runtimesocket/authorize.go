@@ -122,39 +122,25 @@ type SelectOptions struct {
 // evaluator.KeiProxyEvaluator. A service principal (opts.ServicePrincipal, or
 // KEI_SERVICE_PRINCIPAL_NAME / KEI_SERVICE_PRINCIPAL_ID in opts.Env) selects
 // the socket client running as that principal: a principal has no subprocess
-// path, so a missing socket is a refusal. Otherwise the socket client is
-// chosen when a socket is configured (opts.SocketPath, or
-// KEI_RUNTIME_SOCKET_PATH in opts.Env), else the `kei-proxy authorize`
-// subprocess client. The choice is made once, here: a configured socket that
-// is down is a refusal, never a fall back to the subprocess. An empty source
-// is ErrInvalidSource.
+// path, so a missing socket is ErrNoSocket, and source is not used. An
+// explicit opts.ServicePrincipal is validated first, so an invalid one is
+// ErrInvalidServicePrincipal. Otherwise source must be non-empty
+// (ErrInvalidSource), and the socket client is chosen when a socket is
+// configured (opts.SocketPath, or KEI_RUNTIME_SOCKET_PATH in opts.Env), else
+// the `kei-proxy authorize` subprocess client. The choice is made once, here:
+// a configured socket that is down is a refusal, never a fall back to the
+// subprocess.
 func SelectAuthorizationClient(source string, opts SelectOptions) (evaluator.Client, error) {
-	if strings.TrimSpace(source) == "" {
-		return nil, fmt.Errorf("select authorization client: %w", ErrInvalidSource)
-	}
 	principal := opts.ServicePrincipal
-	if principal == nil {
+	if principal != nil {
+		if err := principal.validate(); err != nil {
+			return nil, fmt.Errorf("select authorization client: %w", err)
+		}
+	} else {
 		var err error
 		if principal, err = servicePrincipalFromEnv(opts.Env); err != nil {
 			return nil, fmt.Errorf("select authorization client: %w", err)
 		}
-	}
-	if principal != nil {
-		path := opts.SocketPath
-		if path == "" {
-			if opts.Env != nil {
-				path = opts.Env[SocketPathEnv]
-			} else {
-				path = os.Getenv(SocketPathEnv)
-			}
-		}
-		if path == "" {
-			return nil, fmt.Errorf("select authorization client: a service principal needs a runtime socket: %w", ErrNoSocket)
-		}
-		return &AuthorizationClient{
-			ServicePrincipal: principal,
-			Socket:           &Client{SocketPath: path, Timeout: opts.Timeout, Env: opts.Env},
-		}, nil
 	}
 	path := opts.SocketPath
 	if path == "" {
@@ -163,6 +149,18 @@ func SelectAuthorizationClient(source string, opts SelectOptions) (evaluator.Cli
 		} else {
 			path = os.Getenv(SocketPathEnv)
 		}
+	}
+	if principal != nil {
+		if path == "" {
+			return nil, fmt.Errorf("select authorization client: a service principal needs a runtime socket: %w", ErrNoSocket)
+		}
+		return &AuthorizationClient{
+			ServicePrincipal: principal,
+			Socket:           &Client{SocketPath: path, Timeout: opts.Timeout, Env: opts.Env},
+		}, nil
+	}
+	if strings.TrimSpace(source) == "" {
+		return nil, fmt.Errorf("select authorization client: %w", ErrInvalidSource)
 	}
 	if path != "" {
 		return &AuthorizationClient{
