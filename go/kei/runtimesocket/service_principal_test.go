@@ -476,3 +476,108 @@ func TestServicePrincipalSelectionRefusesAmbiguityAndNoSocket(t *testing.T) {
 		t.Errorf("principal with no socket: %v, want ErrNoSocket (client %#v)", err, noSocket)
 	}
 }
+
+func TestAnExplicitServicePrincipalOverridesTheEnvironment(t *testing.T) {
+	d := startDaemon(t, sessAnswer("sess-1"), permitAnswer)
+	env := tokenEnv(d.path)
+	env[ServicePrincipalNameEnv] = "other-bot"
+	client, err := SelectAuthorizationClient("openwebui", SelectOptions{Env: env, ServicePrincipal: &botPrincipal})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ac, ok := client.(*AuthorizationClient)
+	if !ok || !reflect.DeepEqual(ac.ServicePrincipal, &botPrincipal) {
+		t.Fatalf("selected client = %#v, want the explicit principal", client)
+	}
+	if got := evaluator.NewKeiProxyEvaluator(client).Evaluate("t", nil, middleware.CallerContext{UserID: "ada"}); got.Action != middleware.ActionAllow {
+		t.Fatalf("decision = %s %q", got.Action, got.Reason)
+	}
+	var opens []any
+	for _, r := range d.requests() {
+		if r.Method == http.MethodPut && r.Path == "/v1/session" {
+			opens = append(opens, normalize(t, r.Body))
+		}
+	}
+	if !reflect.DeepEqual(opens, []any{normalize(t, principalBody(botPrincipal))}) {
+		t.Errorf("session opens = %v, want the explicit principal, not the env one", opens)
+	}
+}
+
+func TestCloseSessionOnAPrincipalSessionClearsTheCache(t *testing.T) {
+	d := startDaemon(t, sessAnswer("sess-1"), fakeResponse{Status: 204}, sessAnswer("sess-2"))
+	c := &Client{Env: tokenEnv(d.path)}
+	sess, err := c.OpenSession(context.Background(), botPrincipal)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := c.CloseSession(context.Background(), sess); err != nil {
+		t.Fatal(err)
+	}
+	fresh, err := c.OpenSession(context.Background(), botPrincipal)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if fresh.SessionID != "sess-2" {
+		t.Errorf("session id after close = %q, want sess-2 (a fresh session)", fresh.SessionID)
+	}
+	var deletes, opens int
+	for _, r := range d.requests() {
+		switch {
+		case r.Method == http.MethodDelete && r.Path == "/v1/session":
+			deletes++
+		case r.Method == http.MethodPut && r.Path == "/v1/session":
+			opens++
+		}
+	}
+	if deletes != 1 || opens != 2 {
+		t.Errorf("session requests = %d deletes, %d opens, want 1 delete and 2 opens", deletes, opens)
+	}
+}
+
+func TestReleaseCredentialRunsAsThePrincipalWithoutAUser(t *testing.T) {
+	d := startDaemon(t,
+		sessAnswer("sess-1"),
+		jsonResponse(200, map[string]any{
+			"schema":   CredentialReleaseResponseSchema,
+			"decision": "allow",
+			"credential": map[string]any{
+				"connector_id": "github",
+				"access_token": "ghs_secret",
+			},
+		}),
+	)
+	c := &Client{Env: tokenEnv(d.path)}
+	sess, err := c.OpenSession(context.Background(), botPrincipal)
+	if err != nil {
+		t.Fatal(err)
+	}
+	result, err := c.ReleaseCredential(context.Background(), sess, ReleaseRequest{
+		ConnectorID: "github",
+		Capability:  "read",
+		Resource:    "repo:owner/name",
+		Tool:        "github.get_issue",
+		ToolArgs:    map[string]any{"repository": "owner/name", "issue_number": 7},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.Decision != "allow" || result.Credential == nil || result.Credential.AccessToken != "ghs_secret" {
+		t.Fatalf("release = %+v, want allow with the credential", result)
+	}
+	var releaseBody map[string]any
+	found := false
+	for _, r := range d.requests() {
+		if r.Path == "/v1/credentials:release" {
+			releaseBody, _ = r.Body.(map[string]any)
+			found = true
+		}
+	}
+	if !found {
+		t.Fatal("no release request was sent")
+	}
+	for _, k := range []string{"source", "external_id", "user_id"} {
+		if _, ok := releaseBody[k]; ok {
+			t.Errorf("release body names %q: %v", k, releaseBody)
+		}
+	}
+}
