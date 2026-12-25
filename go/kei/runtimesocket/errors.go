@@ -16,6 +16,10 @@ var (
 	// ErrInvalidIdentity is a session identity with an empty source or
 	// external id. It is a caller error, returned before any request.
 	ErrInvalidIdentity = errors.New("a socket session needs a non-empty source and external_id")
+	// ErrInvalidServicePrincipal is a service-principal identity with both or
+	// neither of Name and ID set. It is a caller error, returned before any
+	// request.
+	ErrInvalidServicePrincipal = errors.New("a service principal needs exactly one non-empty name or id")
 	// ErrInvalidSession is a Session with an empty source, external id or
 	// session id. It is a caller error, returned before any request.
 	ErrInvalidSession = errors.New("socket calls need an explicit named session")
@@ -29,6 +33,11 @@ var (
 	ErrInvalidRelease = errors.New("a credential release needs connector_id and capability, or a bound tool and its tool_args")
 	// ErrInvalidSource is an empty session source for SelectAuthorizationClient.
 	ErrInvalidSource = errors.New("source must be non-empty")
+	// ErrNoSocket is a service principal with no runtime socket configured:
+	// service-principal sessions exist only on the socket, so there is no
+	// subprocess fallback. It is a configuration error, returned before any
+	// request.
+	ErrNoSocket = errors.New("a service principal needs the kei-proxy serve socket (set KEI_RUNTIME_SOCKET_PATH)")
 	// ErrUnsupportedPlatform is wrapped by every refusal on Windows.
 	ErrUnsupportedPlatform = errors.New("the kei-proxy runtime socket is not supported on windows")
 )

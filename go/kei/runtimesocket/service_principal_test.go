@@ -1,0 +1,341 @@
+//go:build !windows
+
+package runtimesocket
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"net/http"
+	"reflect"
+	"sort"
+	"strings"
+	"testing"
+
+	"github.com/haikeilabs/agentware/go/kei/evaluator"
+	"github.com/haikeilabs/agentware/go/middleware"
+)
+
+var (
+	botPrincipal   = ServicePrincipalIdentity{Name: "example-bot"}
+	botIDPrincipal = ServicePrincipalIdentity{ID: "0b6f7f0e-0000-4000-8000-000000000001"}
+)
+
+// sessAnswer is a PUT /v1/session answer for the given session id.
+func sessAnswer(id string) fakeResponse {
+	return jsonResponse(201, map[string]any{"schema": SessionSchema, "session_id": id})
+}
+
+// sessionNotFoundAnswer is a daemon answer that has lost the session.
+var sessionNotFoundAnswer = jsonResponse(404, map[string]any{"error": map[string]any{"code": SessionNotFound}})
+
+// principalBody is the /v1/session body a principal session sends: only its
+// selector, never a user, source or external id.
+func principalBody(p ServicePrincipalIdentity) map[string]any {
+	body := map[string]any{"schema": SessionSchema}
+	if p.Name != "" {
+		body["service_principal_name"] = p.Name
+	} else {
+		body["service_principal_id"] = p.ID
+	}
+	return body
+}
+
+func TestServicePrincipalSessionSendsOnlyItsSelector(t *testing.T) {
+	for _, tc := range []struct {
+		identity ServicePrincipalIdentity
+		body     map[string]any
+	}{
+		{botPrincipal, principalBody(botPrincipal)},
+		{botIDPrincipal, principalBody(botIDPrincipal)},
+	} {
+		d := startDaemon(t, sessAnswer("sess-1"))
+		c := &Client{Env: tokenEnv(d.path)}
+		session, err := c.OpenSession(context.Background(), tc.identity)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if session.SessionID != "sess-1" {
+			t.Errorf("session id = %q, want sess-1", session.SessionID)
+		}
+		if !reflect.DeepEqual(session.Principal, &tc.identity) {
+			t.Errorf("session.Principal = %v, want %v", session.Principal, tc.identity)
+		}
+		if !reflect.DeepEqual(session.Identity(), tc.identity) {
+			t.Errorf("session.Identity() = %v, want %v", session.Identity(), tc.identity)
+		}
+		reqs := d.requests()
+		body, _ := reqs[0].Body.(map[string]any)
+		if !reflect.DeepEqual(normalize(t, body), normalize(t, tc.body)) {
+			t.Errorf("session body = %v, want %v", body, tc.body)
+		}
+		for _, k := range []string{"source", "external_id", "user_id", "email", "enrollment", "groups", "subject_token"} {
+			if _, ok := body[k]; ok {
+				t.Errorf("session body names %q: %v", k, body)
+			}
+		}
+		if reqs[0].Authorization != "Bearer "+testToken {
+			t.Errorf("authorization = %q", reqs[0].Authorization)
+		}
+	}
+}
+
+func TestServicePrincipalNeedsExactlyOneSelector(t *testing.T) {
+	for _, p := range []ServicePrincipalIdentity{
+		{}, {Name: " "}, {Name: "example-bot", ID: "abc"}, {Name: "", ID: ""},
+	} {
+		if err := p.validate(); !errors.Is(err, ErrInvalidServicePrincipal) {
+			t.Errorf("validate(%+v) = %v, want ErrInvalidServicePrincipal", p, err)
+		}
+	}
+	for _, p := range []ServicePrincipalIdentity{{Name: "example-bot"}, {ID: "abc"}} {
+		if err := p.validate(); err != nil {
+			t.Errorf("validate(%+v) = %v, want nil", p, err)
+		}
+	}
+	// OpenSession refuses an invalid principal before any request.
+	c := &Client{SocketPath: "/nonexistent/kei.sock", Env: map[string]string{}}
+	if _, err := c.OpenSession(context.Background(), ServicePrincipalIdentity{}); !errors.Is(err, ErrInvalidServicePrincipal) {
+		t.Errorf("open: %v", err)
+	}
+}
+
+func TestServicePrincipalAndUserSessionsAreCachedApart(t *testing.T) {
+	d := startDaemon(t, sessAnswer("sess-1"), sessAnswer("sess-2"), sessAnswer("sess-3"), sessAnswer("sess-4"))
+	c := &Client{Env: tokenEnv(d.path)}
+	bot, err := c.OpenSession(context.Background(), botPrincipal)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if again, _ := c.OpenSession(context.Background(), botPrincipal); again.SessionID != bot.SessionID {
+		t.Errorf("reopened the cached principal session: %q vs %q", again.SessionID, bot.SessionID)
+	}
+	user, err := c.OpenSession(context.Background(), Identity{Source: "service_principal", ExternalID: "example-bot"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	byID, err := c.OpenSession(context.Background(), botIDPrincipal)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := []string{bot.SessionID, user.SessionID, byID.SessionID}
+	sort.Strings(got)
+	if !reflect.DeepEqual(got, []string{"sess-1", "sess-2", "sess-3"}) {
+		t.Fatalf("principal and user sessions not distinct: %v", got)
+	}
+	c.ForgetSession(botPrincipal)
+	if fresh, _ := c.OpenSession(context.Background(), botPrincipal); fresh.SessionID != "sess-4" {
+		t.Errorf("forgot principal did not reopen: %q", fresh.SessionID)
+	}
+	if cached, _ := c.OpenSession(context.Background(), botIDPrincipal); cached.SessionID != byID.SessionID {
+		t.Errorf("forgetting one principal dropped another: %q vs %q", cached.SessionID, byID.SessionID)
+	}
+}
+
+func TestServicePrincipalSessionAuthorizesAndReopensOnce(t *testing.T) {
+	d := startDaemon(t, sessAnswer("sess-1"), sessionNotFoundAnswer, sessAnswer("sess-2"), permitAnswer)
+	c := &Client{Env: tokenEnv(d.path)}
+	sess, err := c.OpenSession(context.Background(), botPrincipal)
+	if err != nil {
+		t.Fatal(err)
+	}
+	answer, err := c.Authorize(context.Background(), sess, evaluator.AuthorizeRequest{Tool: "t"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if answer["decision"] != "permit" {
+		t.Fatalf("decision = %v", answer["decision"])
+	}
+	reqs := d.requests()
+	var sessions []string
+	for _, r := range reqs {
+		if r.Path == "/v1/authorize" {
+			sessions = append(sessions, r.Session)
+		}
+	}
+	if !reflect.DeepEqual(sessions, []string{"sess-1", "sess-2"}) {
+		t.Errorf("authorize sessions = %v, want [sess-1 sess-2]", sessions)
+	}
+	var opens []any
+	for _, r := range reqs {
+		if r.Method == http.MethodPut && r.Path == "/v1/session" {
+			opens = append(opens, normalize(t, r.Body))
+		}
+	}
+	want := []any{normalize(t, principalBody(botPrincipal)), normalize(t, principalBody(botPrincipal))}
+	if !reflect.DeepEqual(opens, want) {
+		t.Errorf("session opens = %v, want %v", opens, want)
+	}
+	if again, _ := c.OpenSession(context.Background(), botPrincipal); again.SessionID != "sess-2" {
+		t.Errorf("cached session after reopen = %q, want sess-2", again.SessionID)
+	}
+	if body, _ := reqs[1].Body.(map[string]any); body["user_id"] != nil || body["invoking_subject"] != nil {
+		t.Errorf("authorize body names a user: %v", body)
+	}
+}
+
+func TestServicePrincipalSessionReopensOnAReleaseMiss(t *testing.T) {
+	d := startDaemon(t,
+		sessAnswer("sess-1"),
+		sessionNotFoundAnswer,
+		sessAnswer("sess-2"),
+		jsonResponse(200, map[string]any{"schema": CredentialReleaseResponseSchema, "decision": "deny"}),
+	)
+	c := &Client{Env: tokenEnv(d.path)}
+	sess, err := c.OpenSession(context.Background(), botPrincipal)
+	if err != nil {
+		t.Fatal(err)
+	}
+	result, err := c.ReleaseCredential(context.Background(), sess, ReleaseRequest{
+		ConnectorID: "github", Capability: "read", Resource: "r",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.Decision != "deny" {
+		t.Fatalf("decision = %q", result.Decision)
+	}
+	opens := 0
+	for _, r := range d.requests() {
+		if r.Method == http.MethodPut && r.Path == "/v1/session" {
+			opens++
+		}
+	}
+	if opens != 2 {
+		t.Errorf("session opens = %d, want 2", opens)
+	}
+}
+
+func TestARefusedServicePrincipalFailsClosedWithoutTheToken(t *testing.T) {
+	d := startDaemon(t, jsonResponse(400, map[string]any{"error": map[string]any{"code": "invalid_session"}}))
+	c := &Client{Env: tokenEnv(d.path)}
+	_, err := c.OpenSession(context.Background(), botPrincipal)
+	var se *Error
+	if !errors.As(err, &se) || se.Class != evaluator.ReasonProxyError || se.Code != "invalid_session" {
+		t.Fatalf("got %v (class %s code %q)", err, se.Class, se.Code)
+	}
+	if strings.Contains(err.Error(), testToken) || strings.Contains(fmt.Sprintf("%#v", se), testToken) {
+		t.Errorf("the token leaked into the error: %v", err)
+	}
+}
+
+func TestTheEvaluatorDeniesARefusedServicePrincipal(t *testing.T) {
+	d := startDaemon(t, jsonResponse(400, map[string]any{"error": map[string]any{"code": "invalid_session"}}))
+	adapter := &AuthorizationClient{ServicePrincipal: &botPrincipal, Socket: &Client{Env: tokenEnv(d.path)}}
+	decision := evaluator.NewKeiProxyEvaluator(adapter).Evaluate("t", nil, middleware.CallerContext{UserID: "ada"})
+	if decision.Action != middleware.ActionDeny {
+		t.Fatalf("action = %s, want deny", decision.Action)
+	}
+	if strings.Contains(decision.Reason, testToken) {
+		t.Errorf("the token leaked into the reason: %s", decision.Reason)
+	}
+	for _, r := range d.requests() {
+		if r.Method == http.MethodPost && r.Path == "/v1/authorize" {
+			t.Fatal("authorized in a refused principal session")
+		}
+	}
+}
+
+func TestTheEvaluatorAllowsAsTheServicePrincipal(t *testing.T) {
+	d := startDaemon(t, sessAnswer("sess-1"), permitAnswer, permitAnswer)
+	adapter := &AuthorizationClient{ServicePrincipal: &botPrincipal, Socket: &Client{Env: tokenEnv(d.path)}}
+	for _, caller := range []middleware.CallerContext{{UserID: "ada"}, {}} {
+		if got := evaluator.NewKeiProxyEvaluator(adapter).Evaluate("t", nil, caller); got.Action != middleware.ActionAllow {
+			t.Fatalf("caller %+v: %s %q", caller, got.Action, got.Reason)
+		}
+	}
+	var opens []any
+	for _, r := range d.requests() {
+		if r.Method == http.MethodPut && r.Path == "/v1/session" {
+			opens = append(opens, normalize(t, r.Body))
+		}
+	}
+	if !reflect.DeepEqual(opens, []any{normalize(t, principalBody(botPrincipal))}) {
+		t.Errorf("session opens = %v, want one principal session", opens)
+	}
+	if strings.Contains(fmt.Sprintf("%v", adapter), testToken) {
+		t.Errorf("the token leaked into the adapter: %v", adapter)
+	}
+}
+
+func TestTheAdapterTakesASourceOrAServicePrincipalNotBoth(t *testing.T) {
+	c := &Client{SocketPath: "/nonexistent/kei.sock", Env: map[string]string{}}
+	both := &AuthorizationClient{Source: "openwebui", ServicePrincipal: &botPrincipal, Socket: c}
+	if _, err := both.Authorize(context.Background(), evaluator.AuthorizeRequest{UserID: "ada", Tool: "t"}); !errors.Is(err, ErrInvalidServicePrincipal) {
+		t.Errorf("both source and principal: %v, want ErrInvalidServicePrincipal", err)
+	}
+	neither := &AuthorizationClient{Socket: c}
+	if _, err := neither.Authorize(context.Background(), evaluator.AuthorizeRequest{UserID: "ada", Tool: "t"}); !errors.Is(err, ErrInvalidSource) {
+		t.Errorf("neither source nor principal: %v, want ErrInvalidSource", err)
+	}
+}
+
+func TestTheEnvironmentSelectsAServicePrincipal(t *testing.T) {
+	for _, tc := range []struct {
+		env    map[string]string
+		expect ServicePrincipalIdentity
+	}{
+		{map[string]string{ServicePrincipalNameEnv: "example-bot"}, botPrincipal},
+		{map[string]string{ServicePrincipalIDEnv: botIDPrincipal.ID}, botIDPrincipal},
+	} {
+		d := startDaemon(t, sessAnswer("sess-1"), permitAnswer)
+		env := tokenEnv(d.path)
+		for k, v := range tc.env {
+			env[k] = v
+		}
+		client, err := SelectAuthorizationClient("openwebui", SelectOptions{Env: env})
+		if err != nil {
+			t.Fatal(err)
+		}
+		ac, ok := client.(*AuthorizationClient)
+		if !ok || !reflect.DeepEqual(ac.ServicePrincipal, &tc.expect) {
+			t.Fatalf("selected client = %#v, want a principal adapter for %v", client, tc.expect)
+		}
+		if got := evaluator.NewKeiProxyEvaluator(client).Evaluate("t", nil, middleware.CallerContext{UserID: "ada"}); got.Action != middleware.ActionAllow {
+			t.Fatalf("decision = %s %q", got.Action, got.Reason)
+		}
+		var opens []any
+		for _, r := range d.requests() {
+			if r.Method == http.MethodPut && r.Path == "/v1/session" {
+				opens = append(opens, normalize(t, r.Body))
+			}
+		}
+		if !reflect.DeepEqual(opens, []any{normalize(t, principalBody(tc.expect))}) {
+			t.Errorf("session opens = %v, want %v", opens, principalBody(tc.expect))
+		}
+	}
+}
+
+func TestAnExplicitServicePrincipalSelectsTheSocketClient(t *testing.T) {
+	client, err := SelectAuthorizationClient("openwebui", SelectOptions{
+		SocketPath: "/a.sock", Env: map[string]string{}, ServicePrincipal: &botPrincipal,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ac, ok := client.(*AuthorizationClient)
+	if !ok || ac.ServicePrincipal == nil || ac.Source != "" {
+		t.Fatalf("selected client = %#v, want a principal socket adapter", client)
+	}
+	if !strings.Contains(fmt.Sprintf("%v", ac), "example-bot") {
+		t.Errorf("repr %q does not name the principal", fmt.Sprintf("%v", ac))
+	}
+}
+
+func TestServicePrincipalSelectionRefusesAmbiguityAndNoSocket(t *testing.T) {
+	t.Setenv(SocketPathEnv, "")
+	both, err := SelectAuthorizationClient("openwebui", SelectOptions{Env: map[string]string{
+		SocketPathEnv:           "/a.sock",
+		ServicePrincipalNameEnv: "example-bot",
+		ServicePrincipalIDEnv:   "abc",
+	}})
+	if !errors.Is(err, ErrInvalidServicePrincipal) {
+		t.Errorf("both selectors: %v, want ErrInvalidServicePrincipal (client %#v)", err, both)
+	}
+	noSocket, err := SelectAuthorizationClient("openwebui", SelectOptions{Env: map[string]string{
+		ServicePrincipalNameEnv: "example-bot",
+	}})
+	if !errors.Is(err, ErrNoSocket) {
+		t.Errorf("principal with no socket: %v, want ErrNoSocket (client %#v)", err, noSocket)
+	}
+}

@@ -26,6 +26,8 @@ import (
 const (
 	DefaultSocketPath        = "/run/kei-proxy/runtime.sock"
 	SocketPathEnv            = "KEI_RUNTIME_SOCKET_PATH"
+	ServicePrincipalNameEnv  = "KEI_SERVICE_PRINCIPAL_NAME"
+	ServicePrincipalIDEnv    = "KEI_SERVICE_PRINCIPAL_ID"
 	SessionHeader            = "X-Kei-Session"
 	SessionSchema            = "kei.session/v2"
 	AuthorizeRequestSchema   = "kei.authorize-request/v1"
@@ -118,7 +120,20 @@ type Identity struct {
 	ExternalID string
 }
 
-// Session is a named daemon session, as PUT /v1/session returned it.
+func (i Identity) sessionKey() [3]string {
+	return [3]string{"user", i.Source, i.ExternalID}
+}
+
+func (i Identity) validate() error {
+	if strings.TrimSpace(i.Source) == "" || strings.TrimSpace(i.ExternalID) == "" {
+		return ErrInvalidIdentity
+	}
+	return nil
+}
+
+// Session is a named daemon session, as PUT /v1/session returned it. A user
+// session carries Source and ExternalID; a service-principal session leaves
+// them empty and carries Principal.
 type Session struct {
 	Source     string
 	ExternalID string
@@ -127,17 +142,39 @@ type Session struct {
 	// features: only then are agent run IDs sent, because an older kei-proxy
 	// refuses a request that carries them.
 	AcceptsTrace bool
+	// Principal is the service principal the session was opened for, when it
+	// was; nil for a user session.
+	Principal *ServicePrincipalIdentity
 }
 
-// Identity returns the identity the session was opened for.
-func (s Session) Identity() Identity {
+// Identity returns the identity the session was opened for: the user
+// (Source/ExternalID) for a user session, or the service principal for a
+// service-principal session.
+func (s Session) Identity() SessionIdentity {
+	if s.Principal != nil {
+		p := *s.Principal
+		return p
+	}
 	return Identity{Source: s.Source, ExternalID: s.ExternalID}
+}
+
+// isNamed reports whether the session names its subject and has a daemon
+// session id.
+func (s Session) isNamed() bool {
+	if s.SessionID == "" {
+		return false
+	}
+	if s.Principal != nil {
+		return true
+	}
+	return s.Source != "" && s.ExternalID != ""
 }
 
 // Client talks to the kei-proxy daemon over its Unix socket. The zero value
 // is usable; it is safe for concurrent use and must not be copied after first
-// use. One session is cached per (source, external id), as in the TypeScript
-// SDK. Every failure is an *Error, never a partial answer.
+// use. One session is cached per (source, external id), and one per service
+// principal, as in the TypeScript SDK. Every failure is an *Error, never a
+// partial answer.
 type Client struct {
 	// SocketPath is the daemon's socket. Default: KEI_RUNTIME_SOCKET_PATH
 	// (read from Env), then DefaultSocketPath.
@@ -153,7 +190,7 @@ type Client struct {
 	Env map[string]string
 
 	mu       sync.Mutex
-	sessions map[[2]string]Session
+	sessions map[[3]string]Session
 
 	httpOnce sync.Once
 	http     *http.Client
@@ -200,40 +237,58 @@ func (c *Client) modelTimeout() time.Duration {
 	return DefaultModelTimeout
 }
 
-// OpenSession creates, or reuses, the daemon session for identity.
-func (c *Client) OpenSession(ctx context.Context, identity Identity) (Session, error) {
-	if strings.TrimSpace(identity.Source) == "" || strings.TrimSpace(identity.ExternalID) == "" {
-		return Session{}, fmt.Errorf("open session: %w", ErrInvalidIdentity)
+// OpenSession creates, or reuses, the daemon session for identity. An
+// Identity opens a user session (source/external_id); a
+// ServicePrincipalIdentity opens a service-principal session that sends only
+// its name or id.
+func (c *Client) OpenSession(ctx context.Context, identity SessionIdentity) (Session, error) {
+	if err := identity.validate(); err != nil {
+		return Session{}, fmt.Errorf("open session: %w", err)
 	}
-	key := [2]string{identity.Source, identity.ExternalID}
+	key := identity.sessionKey()
 	c.mu.Lock()
 	cached, ok := c.sessions[key]
 	c.mu.Unlock()
 	if ok {
 		return cached, nil
 	}
-	resp, err := c.send(ctx, http.MethodPut, "/v1/session", "", map[string]any{
-		"schema": SessionSchema, "source": identity.Source, "external_id": identity.ExternalID,
-	}, c.timeout())
+	body := map[string]any{"schema": SessionSchema}
+	var principal *ServicePrincipalIdentity
+	var source, externalID string
+	switch id := identity.(type) {
+	case Identity:
+		source, externalID = id.Source, id.ExternalID
+		body["source"] = source
+		body["external_id"] = externalID
+	case ServicePrincipalIdentity:
+		principal = &id
+		if id.Name != "" {
+			body["service_principal_name"] = id.Name
+		} else {
+			body["service_principal_id"] = id.ID
+		}
+	}
+	resp, err := c.send(ctx, http.MethodPut, "/v1/session", "", body, c.timeout())
 	if err != nil {
 		return Session{}, err
 	}
-	body, err := resp.object()
+	parsed, err := resp.object()
 	if err != nil {
 		return Session{}, err
 	}
-	sessionID, _ := body["session_id"].(string)
-	if body["schema"] != SessionSchema || sessionID == "" {
+	sessionID, _ := parsed["session_id"].(string)
+	if parsed["schema"] != SessionSchema || sessionID == "" {
 		return Session{}, malformed("the daemon returned an invalid session")
 	}
-	features, _ := body["features"].([]any)
+	features, _ := parsed["features"].([]any)
 	session := Session{
-		Source: identity.Source, ExternalID: identity.ExternalID, SessionID: sessionID,
+		Source: source, ExternalID: externalID, SessionID: sessionID,
 		AcceptsTrace: slices.Contains(features, any(TraceFeature)),
+		Principal:    principal,
 	}
 	c.mu.Lock()
 	if c.sessions == nil {
-		c.sessions = make(map[[2]string]Session)
+		c.sessions = make(map[[3]string]Session)
 	}
 	c.sessions[key] = session
 	c.mu.Unlock()
@@ -256,15 +311,15 @@ func (c *Client) CloseSession(ctx context.Context, session Session) error {
 
 // ForgetSession drops the cached session for identity; the next OpenSession
 // opens a new one.
-func (c *Client) ForgetSession(identity Identity) {
+func (c *Client) ForgetSession(identity SessionIdentity) {
 	c.mu.Lock()
-	delete(c.sessions, [2]string{identity.Source, identity.ExternalID})
+	delete(c.sessions, identity.sessionKey())
 	c.mu.Unlock()
 }
 
 // forget drops session from the cache, unless it was already replaced.
 func (c *Client) forget(session Session) {
-	key := [2]string{session.Source, session.ExternalID}
+	key := session.Identity().sessionKey()
 	c.mu.Lock()
 	if cached, ok := c.sessions[key]; ok && cached.SessionID == session.SessionID {
 		delete(c.sessions, key)
@@ -303,7 +358,7 @@ func needsReopen(err error, sentTrace bool) bool {
 }
 
 func validSession(s Session) error {
-	if s.Source == "" || s.ExternalID == "" || s.SessionID == "" {
+	if !s.isNamed() {
 		return ErrInvalidSession
 	}
 	return nil
