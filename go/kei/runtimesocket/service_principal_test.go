@@ -594,3 +594,51 @@ func TestReleaseCredentialRunsAsThePrincipalWithoutAUser(t *testing.T) {
 		}
 	}
 }
+
+func TestTheAdapterReleasesAsThePrincipalWithoutAUser(t *testing.T) {
+	d := startDaemon(t,
+		sessAnswer("sess-1"),
+		jsonResponse(200, map[string]any{
+			"schema":   CredentialReleaseResponseSchema,
+			"decision": "allow",
+			"credential": map[string]any{
+				"connector_id": "github",
+				"access_token": "ghs_secret",
+			},
+		}),
+	)
+	c := &Client{Env: tokenEnv(d.path)}
+	a := &AuthorizationClient{ServicePrincipal: &botPrincipal, Socket: c}
+	result, err := a.ReleaseCredential(context.Background(), "", ReleaseRequest{
+		ConnectorID: "github",
+		Capability:  "read",
+		Resource:    "repo:owner/name",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.Decision != "allow" || result.Credential == nil || result.Credential.AccessToken != "ghs_secret" {
+		t.Fatalf("release = %+v, want allow with the credential", result)
+	}
+	openBody, _ := d.requests()[0].Body.(map[string]any)
+	if !reflect.DeepEqual(normalize(t, openBody), normalize(t, principalBody(botPrincipal))) {
+		t.Errorf("session body = %v, want exactly the principal body", openBody)
+	}
+}
+
+func TestAnEnvServicePrincipalNeedsNoSource(t *testing.T) {
+	d := startDaemon(t, sessAnswer("sess-1"), permitAnswer)
+	env := tokenEnv(d.path)
+	env[ServicePrincipalNameEnv] = "example-bot"
+	client, err := SelectAuthorizationClient("", SelectOptions{Env: env})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ac, ok := client.(*AuthorizationClient)
+	if !ok || ac.ServicePrincipal == nil || ac.Source != "" {
+		t.Fatalf("selected client = %#v, want a principal socket adapter", client)
+	}
+	if got := evaluator.NewKeiProxyEvaluator(client).Evaluate("t", nil, middleware.CallerContext{UserID: "ada"}); got.Action != middleware.ActionAllow {
+		t.Fatalf("decision = %s %q", got.Action, got.Reason)
+	}
+}
