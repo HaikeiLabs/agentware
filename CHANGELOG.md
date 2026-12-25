@@ -5,6 +5,10 @@ one shared version across npm, PyPI, Go and crates.io.
 
 ## Unreleased
 
+### Added
+
+- Go: the runtime socket client opens service-principal sessions, matching Python. Pass `runtimesocket.ServicePrincipalIdentity{Name: ...}` or `{ID: ...}` to `OpenSession`, or `ServicePrincipal:` to `runtimesocket.AuthorizationClient` or `runtimesocket.SelectOptions`, which also reads `KEI_SERVICE_PRINCIPAL_NAME` or `KEI_SERVICE_PRINCIPAL_ID`. A principal session sends only its name or id and runs with or without a user, as the principal. It needs the runtime socket and never falls back to the `kei-proxy authorize` subprocess.
+
 ## [0.22.0] - 2026-12-18
 
 The minimum versions are unchanged: kei-proxy 0.17.0 and kei-cli 0.8.0.

@@ -203,6 +203,11 @@ the expected JSON is a
 `*runtimesocket.Error`, a refusal that unwraps to `*evaluator.AuthorizeError`.
 A `session_not_found` session is reopened once. Unix only: on Windows every
 call is a `proxy_unavailable` refusal wrapping `ErrUnsupportedPlatform`.
+A headless bot that acts as a Kei service principal instead of a user opens a
+session for `runtimesocket.ServicePrincipalIdentity{Name: ...}` or `{ID: ...}`;
+it sends only its selector and runs with or without a user. `SelectAuthorizationClient`
+reads `KEI_SERVICE_PRINCIPAL_NAME` or `KEI_SERVICE_PRINCIPAL_ID` and, for a
+principal, always uses the socket (no subprocess fallback).
 
 ```go
 import (
