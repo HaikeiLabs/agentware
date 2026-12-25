@@ -61,9 +61,23 @@ func (i ServicePrincipalIdentity) sessionFields() map[string]any {
 	return map[string]any{field: value}
 }
 
+// normalized is the principal with only its selected field set, trimmed.
+// An invalid principal (no selector) is returned unchanged.
+func (i ServicePrincipalIdentity) normalized() ServicePrincipalIdentity {
+	field, value := i.selector()
+	switch field {
+	case "service_principal_name":
+		return ServicePrincipalIdentity{Name: value}
+	case "service_principal_id":
+		return ServicePrincipalIdentity{ID: value}
+	}
+	return i
+}
+
 // fillSubject puts the principal into the session opened for it.
 func (i ServicePrincipalIdentity) fillSubject(s *Session) {
-	s.ServicePrincipal = &i
+	p := i.normalized()
+	s.ServicePrincipal = &p
 }
 
 // SessionIdentity is who a runtime session is for: a user, named by Identity

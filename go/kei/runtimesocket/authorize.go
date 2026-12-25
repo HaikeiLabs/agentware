@@ -135,6 +135,8 @@ func SelectAuthorizationClient(source string, opts SelectOptions) (evaluator.Cli
 		if err := principal.validate(); err != nil {
 			return nil, fmt.Errorf("select authorization client: %w", err)
 		}
+		p := principal.normalized()
+		principal = &p
 	} else {
 		var err error
 		if principal, err = servicePrincipalFromEnv(opts.Env); err != nil {

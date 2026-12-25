@@ -104,22 +104,35 @@ func TestServicePrincipalNeedsExactlyOneSelector(t *testing.T) {
 }
 
 func TestAWhitespaceNameFallsBackToTheID(t *testing.T) {
-	d := startDaemon(t, sessAnswer("sess-1"))
-	c := &Client{Env: tokenEnv(d.path)}
-	sess, err := c.OpenSession(context.Background(), ServicePrincipalIdentity{Name: " ", ID: "abc"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	body, _ := d.requests()[0].Body.(map[string]any)
-	want := map[string]any{"schema": SessionSchema, "service_principal_id": "abc"}
-	if !reflect.DeepEqual(normalize(t, body), normalize(t, want)) {
-		t.Errorf("session body = %v, want %v", body, want)
-	}
-	if _, ok := body["service_principal_name"]; ok {
-		t.Errorf("session body sends the whitespace name: %v", body)
-	}
-	if sess.ServicePrincipal == nil || sess.ServicePrincipal.ID != "abc" {
-		t.Errorf("session principal = %+v", sess.ServicePrincipal)
+	for _, tc := range []struct {
+		in   ServicePrincipalIdentity
+		want ServicePrincipalIdentity
+		body map[string]any
+	}{
+		{
+			in:   ServicePrincipalIdentity{Name: " ", ID: "abc"},
+			want: ServicePrincipalIdentity{ID: "abc"},
+			body: map[string]any{"schema": SessionSchema, "service_principal_id": "abc"},
+		},
+		{
+			in:   ServicePrincipalIdentity{Name: " bot "},
+			want: ServicePrincipalIdentity{Name: "bot"},
+			body: map[string]any{"schema": SessionSchema, "service_principal_name": "bot"},
+		},
+	} {
+		d := startDaemon(t, sessAnswer("sess-1"))
+		c := &Client{Env: tokenEnv(d.path)}
+		sess, err := c.OpenSession(context.Background(), tc.in)
+		if err != nil {
+			t.Fatal(err)
+		}
+		body, _ := d.requests()[0].Body.(map[string]any)
+		if !reflect.DeepEqual(normalize(t, body), normalize(t, tc.body)) {
+			t.Errorf("session body = %v, want %v", body, tc.body)
+		}
+		if !reflect.DeepEqual(sess.ServicePrincipal, &tc.want) {
+			t.Errorf("session principal = %+v, want %+v", sess.ServicePrincipal, tc.want)
+		}
 	}
 	if got := (ServicePrincipalIdentity{Name: " ", ID: "abc"}).String(); got != `service_principal_id="abc"` {
 		t.Errorf("String = %q", got)
