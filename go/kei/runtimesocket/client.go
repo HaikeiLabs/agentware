@@ -144,7 +144,7 @@ func (i Identity) fillSubject(s *Session) {
 
 // Session is a named daemon session, as PUT /v1/session returned it. A user
 // session carries Source and ExternalID; a service-principal session leaves
-// them empty and carries Principal.
+// them empty and carries ServicePrincipal.
 type Session struct {
 	Source     string
 	ExternalID string
@@ -153,17 +153,22 @@ type Session struct {
 	// features: only then are agent run IDs sent, because an older kei-proxy
 	// refuses a request that carries them.
 	AcceptsTrace bool
-	// Principal is the service principal the session was opened for, when it
-	// was; nil for a user session.
-	Principal *ServicePrincipalIdentity
+	// ServicePrincipal is the service principal the session was opened for,
+	// when it was; nil for a user session.
+	ServicePrincipal *ServicePrincipalIdentity
 }
 
-// Identity returns the identity the session was opened for: the user
-// (Source/ExternalID) for a user session, or the service principal for a
-// service-principal session.
-func (s Session) Identity() SessionIdentity {
-	if s.Principal != nil {
-		p := *s.Principal
+// Identity is the user the session was opened for, Source and ExternalID.
+// A service-principal session has no user and returns the zero Identity.
+func (s Session) Identity() Identity {
+	return Identity{Source: s.Source, ExternalID: s.ExternalID}
+}
+
+// Subject is who the session was opened for: the user for a user session,
+// the service principal for a service-principal session.
+func (s Session) Subject() SessionIdentity {
+	if s.ServicePrincipal != nil {
+		p := *s.ServicePrincipal
 		return p
 	}
 	return Identity{Source: s.Source, ExternalID: s.ExternalID}
@@ -175,7 +180,7 @@ func (s Session) isNamed() bool {
 	if s.SessionID == "" {
 		return false
 	}
-	if s.Principal != nil {
+	if s.ServicePrincipal != nil {
 		return true
 	}
 	return s.Source != "" && s.ExternalID != ""
@@ -322,7 +327,7 @@ func (c *Client) ForgetSession(identity SessionIdentity) {
 
 // forget drops session from the cache, unless it was already replaced.
 func (c *Client) forget(session Session) {
-	key := session.Identity().sessionKey()
+	key := session.Subject().sessionKey()
 	c.mu.Lock()
 	if cached, ok := c.sessions[key]; ok && cached.SessionID == session.SessionID {
 		delete(c.sessions, key)
@@ -332,7 +337,7 @@ func (c *Client) forget(session Session) {
 
 func (c *Client) reopen(ctx context.Context, stale Session) (Session, error) {
 	c.forget(stale)
-	return c.OpenSession(ctx, stale.Identity())
+	return c.OpenSession(ctx, stale.Subject())
 }
 
 // setTrace puts the agent run in body for session, or removes it when the

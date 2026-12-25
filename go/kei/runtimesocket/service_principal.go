@@ -64,7 +64,7 @@ func (i ServicePrincipalIdentity) sessionFields() map[string]any {
 
 // fillSubject puts the principal into the session opened for it.
 func (i ServicePrincipalIdentity) fillSubject(s *Session) {
-	s.Principal = &i
+	s.ServicePrincipal = &i
 }
 
 // SessionIdentity is who a runtime session is for: a user, named by Identity

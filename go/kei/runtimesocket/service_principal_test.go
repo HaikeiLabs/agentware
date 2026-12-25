@@ -58,11 +58,14 @@ func TestServicePrincipalSessionSendsOnlyItsSelector(t *testing.T) {
 		if session.SessionID != "sess-1" {
 			t.Errorf("session id = %q, want sess-1", session.SessionID)
 		}
-		if !reflect.DeepEqual(session.Principal, &tc.identity) {
-			t.Errorf("session.Principal = %v, want %v", session.Principal, tc.identity)
+		if !reflect.DeepEqual(session.ServicePrincipal, &tc.identity) {
+			t.Errorf("session.ServicePrincipal = %v, want %v", session.ServicePrincipal, tc.identity)
 		}
-		if !reflect.DeepEqual(session.Identity(), tc.identity) {
-			t.Errorf("session.Identity() = %v, want %v", session.Identity(), tc.identity)
+		if !reflect.DeepEqual(session.Subject(), tc.identity) {
+			t.Errorf("session.Subject() = %v, want %v", session.Subject(), tc.identity)
+		}
+		if got := session.Identity(); got != (Identity{}) {
+			t.Errorf("session.Identity() = %+v, want the zero Identity for a principal session", got)
 		}
 		reqs := d.requests()
 		body, _ := reqs[0].Body.(map[string]any)
@@ -115,8 +118,8 @@ func TestAWhitespaceNameFallsBackToTheID(t *testing.T) {
 	if _, ok := body["service_principal_name"]; ok {
 		t.Errorf("session body sends the whitespace name: %v", body)
 	}
-	if sess.Principal == nil || sess.Principal.ID != "abc" {
-		t.Errorf("session principal = %+v", sess.Principal)
+	if sess.ServicePrincipal == nil || sess.ServicePrincipal.ID != "abc" {
+		t.Errorf("session principal = %+v", sess.ServicePrincipal)
 	}
 	if got := (ServicePrincipalIdentity{Name: " ", ID: "abc"}).String(); got != `service_principal_id="abc"` {
 		t.Errorf("String = %q", got)
