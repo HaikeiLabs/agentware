@@ -194,8 +194,9 @@ kei-proxy README for remediation wording.
 When `kei-proxy serve` runs beside the harness, talk to it over its Unix
 socket (`KEI_RUNTIME_SOCKET_PATH`, default `/run/kei-proxy/runtime.sock`)
 instead of spawning a process per call. `runtimesocket.Client` (zero value
-usable) opens a `kei.session/v2` session per `(source, external_id)`, and
-authorizes, lists models and runs chat completions inside it. The request never
+usable) opens a `kei.session/v2` session per `(source, external_id)` and per
+service principal, and authorizes, lists models and runs chat completions
+inside it. The request never
 names the user or agent; the daemon decides identity from the authenticated
 runtime session. Caller agent identity is not accepted in authorize requests.
 An unreachable daemon, a non-2xx answer or a body that is not
@@ -203,6 +204,11 @@ the expected JSON is a
 `*runtimesocket.Error`, a refusal that unwraps to `*evaluator.AuthorizeError`.
 A `session_not_found` session is reopened once. Unix only: on Windows every
 call is a `proxy_unavailable` refusal wrapping `ErrUnsupportedPlatform`.
+A headless bot that acts as a Kei service principal instead of a user opens a
+session for `runtimesocket.ServicePrincipalIdentity{Name: ...}` or `{ID: ...}`;
+it sends only its selector and runs with or without a user. `SelectAuthorizationClient`
+reads `KEI_SERVICE_PRINCIPAL_NAME` or `KEI_SERVICE_PRINCIPAL_ID` and, for a
+principal, always uses the socket (no subprocess fallback).
 
 ```go
 import (

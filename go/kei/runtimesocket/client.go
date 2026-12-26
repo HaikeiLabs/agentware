@@ -26,6 +26,8 @@ import (
 const (
 	DefaultSocketPath        = "/run/kei-proxy/runtime.sock"
 	SocketPathEnv            = "KEI_RUNTIME_SOCKET_PATH"
+	ServicePrincipalNameEnv  = "KEI_SERVICE_PRINCIPAL_NAME"
+	ServicePrincipalIDEnv    = "KEI_SERVICE_PRINCIPAL_ID"
 	SessionHeader            = "X-Kei-Session"
 	SessionSchema            = "kei.session/v2"
 	AuthorizeRequestSchema   = "kei.authorize-request/v1"
@@ -118,7 +120,31 @@ type Identity struct {
 	ExternalID string
 }
 
-// Session is a named daemon session, as PUT /v1/session returned it.
+func (i Identity) sessionKey() [3]string {
+	return [3]string{"user", i.Source, i.ExternalID}
+}
+
+func (i Identity) validate() error {
+	if strings.TrimSpace(i.Source) == "" || strings.TrimSpace(i.ExternalID) == "" {
+		return ErrInvalidIdentity
+	}
+	return nil
+}
+
+// sessionFields is the kei.session/v2 body fields a user session sends,
+// beyond the schema.
+func (i Identity) sessionFields() map[string]any {
+	return map[string]any{"source": i.Source, "external_id": i.ExternalID}
+}
+
+// fillSubject puts the user into the session opened for it.
+func (i Identity) fillSubject(s *Session) {
+	s.Source, s.ExternalID = i.Source, i.ExternalID
+}
+
+// Session is a named daemon session, as PUT /v1/session returned it. A user
+// session carries Source and ExternalID; a service-principal session leaves
+// them empty and carries ServicePrincipal.
 type Session struct {
 	Source     string
 	ExternalID string
@@ -127,17 +153,39 @@ type Session struct {
 	// features: only then are agent run IDs sent, because an older kei-proxy
 	// refuses a request that carries them.
 	AcceptsTrace bool
+	// ServicePrincipal is the service principal the session was opened for,
+	// when it was; nil for a user session.
+	ServicePrincipal *ServicePrincipalIdentity
 }
 
-// Identity returns the identity the session was opened for.
+// Identity is the user the session was opened for, Source and ExternalID.
+// A service-principal session has no user and returns the zero Identity.
+// Use Subject() to forget or reopen any session.
 func (s Session) Identity() Identity {
 	return Identity{Source: s.Source, ExternalID: s.ExternalID}
 }
 
+// Subject is who the session was opened for: the user for a user session,
+// the service principal for a service-principal session.
+func (s Session) Subject() SessionIdentity {
+	if s.ServicePrincipal != nil {
+		p := *s.ServicePrincipal
+		return p
+	}
+	return Identity{Source: s.Source, ExternalID: s.ExternalID}
+}
+
+// isNamed reports whether the session names its subject and has a daemon
+// session id.
+func (s Session) isNamed() bool {
+	return s.SessionID != "" && s.Subject().validate() == nil
+}
+
 // Client talks to the kei-proxy daemon over its Unix socket. The zero value
 // is usable; it is safe for concurrent use and must not be copied after first
-// use. One session is cached per (source, external id), as in the TypeScript
-// SDK. Every failure is an *Error, never a partial answer.
+// use. One session is cached per (source, external id), and one per service
+// principal, as in the TypeScript SDK. Every failure is an *Error, never a
+// partial answer.
 type Client struct {
 	// SocketPath is the daemon's socket. Default: KEI_RUNTIME_SOCKET_PATH
 	// (read from Env), then DefaultSocketPath.
@@ -153,7 +201,7 @@ type Client struct {
 	Env map[string]string
 
 	mu       sync.Mutex
-	sessions map[[2]string]Session
+	sessions map[[3]string]Session
 
 	httpOnce sync.Once
 	http     *http.Client
@@ -167,9 +215,10 @@ func (c *Client) String() string {
 // GoString names only the socket path.
 func (c *Client) GoString() string { return c.String() }
 
-func (c *Client) lookup(key string) string {
-	if c.Env != nil {
-		return c.Env[key]
+// lookupEnv reads key from env; a nil env is the process environment.
+func lookupEnv(env map[string]string, key string) string {
+	if env != nil {
+		return env[key]
 	}
 	return os.Getenv(key)
 }
@@ -180,7 +229,7 @@ func (c *Client) ResolvedSocketPath() string {
 	if c.SocketPath != "" {
 		return c.SocketPath
 	}
-	if p := c.lookup(SocketPathEnv); p != "" {
+	if p := lookupEnv(c.Env, SocketPathEnv); p != "" {
 		return p
 	}
 	return DefaultSocketPath
@@ -200,40 +249,47 @@ func (c *Client) modelTimeout() time.Duration {
 	return DefaultModelTimeout
 }
 
-// OpenSession creates, or reuses, the daemon session for identity.
-func (c *Client) OpenSession(ctx context.Context, identity Identity) (Session, error) {
-	if strings.TrimSpace(identity.Source) == "" || strings.TrimSpace(identity.ExternalID) == "" {
+// OpenSession creates, or reuses, the daemon session for identity. An
+// Identity opens a user session (source/external_id); a
+// ServicePrincipalIdentity opens a service-principal session that sends only
+// its name or id. A pointer form behaves like its value; a nil identity is
+// ErrInvalidIdentity.
+func (c *Client) OpenSession(ctx context.Context, identity SessionIdentity) (Session, error) {
+	if nilIdentity(identity) {
 		return Session{}, fmt.Errorf("open session: %w", ErrInvalidIdentity)
 	}
-	key := [2]string{identity.Source, identity.ExternalID}
+	if err := identity.validate(); err != nil {
+		return Session{}, fmt.Errorf("open session: %w", err)
+	}
+	key := identity.sessionKey()
 	c.mu.Lock()
 	cached, ok := c.sessions[key]
 	c.mu.Unlock()
 	if ok {
 		return cached, nil
 	}
-	resp, err := c.send(ctx, http.MethodPut, "/v1/session", "", map[string]any{
-		"schema": SessionSchema, "source": identity.Source, "external_id": identity.ExternalID,
-	}, c.timeout())
+	body := map[string]any{"schema": SessionSchema}
+	for k, v := range identity.sessionFields() {
+		body[k] = v
+	}
+	resp, err := c.send(ctx, http.MethodPut, "/v1/session", "", body, c.timeout())
 	if err != nil {
 		return Session{}, err
 	}
-	body, err := resp.object()
+	parsed, err := resp.object()
 	if err != nil {
 		return Session{}, err
 	}
-	sessionID, _ := body["session_id"].(string)
-	if body["schema"] != SessionSchema || sessionID == "" {
+	sessionID, _ := parsed["session_id"].(string)
+	if parsed["schema"] != SessionSchema || sessionID == "" {
 		return Session{}, malformed("the daemon returned an invalid session")
 	}
-	features, _ := body["features"].([]any)
-	session := Session{
-		Source: identity.Source, ExternalID: identity.ExternalID, SessionID: sessionID,
-		AcceptsTrace: slices.Contains(features, any(TraceFeature)),
-	}
+	features, _ := parsed["features"].([]any)
+	session := Session{SessionID: sessionID, AcceptsTrace: slices.Contains(features, any(TraceFeature))}
+	identity.fillSubject(&session)
 	c.mu.Lock()
 	if c.sessions == nil {
-		c.sessions = make(map[[2]string]Session)
+		c.sessions = make(map[[3]string]Session)
 	}
 	c.sessions[key] = session
 	c.mu.Unlock()
@@ -255,16 +311,19 @@ func (c *Client) CloseSession(ctx context.Context, session Session) error {
 }
 
 // ForgetSession drops the cached session for identity; the next OpenSession
-// opens a new one.
-func (c *Client) ForgetSession(identity Identity) {
+// opens a new one. A nil identity does nothing.
+func (c *Client) ForgetSession(identity SessionIdentity) {
+	if nilIdentity(identity) {
+		return
+	}
 	c.mu.Lock()
-	delete(c.sessions, [2]string{identity.Source, identity.ExternalID})
+	delete(c.sessions, identity.sessionKey())
 	c.mu.Unlock()
 }
 
 // forget drops session from the cache, unless it was already replaced.
 func (c *Client) forget(session Session) {
-	key := [2]string{session.Source, session.ExternalID}
+	key := session.Subject().sessionKey()
 	c.mu.Lock()
 	if cached, ok := c.sessions[key]; ok && cached.SessionID == session.SessionID {
 		delete(c.sessions, key)
@@ -274,7 +333,7 @@ func (c *Client) forget(session Session) {
 
 func (c *Client) reopen(ctx context.Context, stale Session) (Session, error) {
 	c.forget(stale)
-	return c.OpenSession(ctx, stale.Identity())
+	return c.OpenSession(ctx, stale.Subject())
 }
 
 // setTrace puts the agent run in body for session, or removes it when the
@@ -303,7 +362,7 @@ func needsReopen(err error, sentTrace bool) bool {
 }
 
 func validSession(s Session) error {
-	if s.Source == "" || s.ExternalID == "" || s.SessionID == "" {
+	if !s.isNamed() {
 		return ErrInvalidSession
 	}
 	return nil
@@ -751,7 +810,7 @@ func (c *Client) httpClient() *http.Client {
 // request builds one request with the token read now. A missing token is a
 // missing_token refusal before anything is sent.
 func (c *Client) request(ctx context.Context, method, path, sessionID string, body map[string]any) (*http.Request, error) {
-	token := c.lookup(evaluator.RuntimeTokenEnv)
+	token := lookupEnv(c.Env, evaluator.RuntimeTokenEnv)
 	if token == "" {
 		return nil, refusal(evaluator.ReasonMissingToken, evaluator.RuntimeTokenEnv+" is not set")
 	}
