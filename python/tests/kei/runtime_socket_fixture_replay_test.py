@@ -51,6 +51,7 @@ from haikeilabs.agentware.kei.policy_bundle import (
     RUNTIME_CONTROL_PLANE_URL_ENV,
     RUNTIME_TOKEN_ENV,
 )
+from haikeilabs.agentware.middleware.types import CallerContext
 
 FIXTURES = Path(__file__).resolve().parents[3] / "testing" / "contracts" / "runtime-socket"
 
@@ -113,8 +114,12 @@ class FakeDaemon:
         if response.get("stall"):
             raise httpx.ReadTimeout("the daemon stalled", request=request)
         if "raw" in response:
-            headers = {"Content-Type": response["content_type"]} if response.get("content_type") else {}
-            return httpx.Response(response["status"], content=response["raw"].encode(), headers=headers)
+            headers = (
+                {"Content-Type": response["content_type"]} if response.get("content_type") else {}
+            )
+            return httpx.Response(
+                response["status"], content=response["raw"].encode(), headers=headers
+            )
         if "body" in response:
             return httpx.Response(response["status"], json=response["body"])
         return httpx.Response(response["status"])
@@ -174,7 +179,9 @@ def _absent_socket_path() -> str:
 
 def _session(args: dict[str, Any]) -> rs.KeiProxySocketSession:
     return rs.KeiProxySocketSession(
-        args["source"], args["external_id"], args["session_id"],
+        args["source"],
+        args["external_id"],
+        args["session_id"],
         accepts_trace=args.get("accepts_trace", False),
     )
 
@@ -187,7 +194,10 @@ def _release_result(body: dict[str, Any]) -> dict[str, Any]:
     ``decision`` and ``bundle_state``); Python returns the raw response body,
     so map it onto that shape.
     """
-    result: dict[str, Any] = {"decision": body["decision"], "bundle_state": body.get("bundle_state", "")}
+    result: dict[str, Any] = {
+        "decision": body["decision"],
+        "bundle_state": body.get("bundle_state", ""),
+    }
     for key in ("reason_code", "reason", "policy_id"):
         value = body.get(key)
         if isinstance(value, str) and value:
@@ -196,7 +206,14 @@ def _release_result(body: dict[str, Any]) -> dict[str, Any]:
     if isinstance(credential, dict) and credential:
         result["credential"] = {
             key: str(credential.get(key, ""))
-            for key in ("connector_id", "issuer", "resource", "account_model", "access_token", "expires_at")
+            for key in (
+                "connector_id",
+                "issuer",
+                "resource",
+                "account_model",
+                "access_token",
+                "expires_at",
+            )
         }
     return result
 
@@ -252,9 +269,13 @@ async def _run_op(client: rs.KeiProxySocketAuthorizeClient, op: str, args: dict[
     if op == "agent_config":
         return await client.agent_config()
     if op == "list_models":
-        return await client.list_models(agent_id=args.get("agent_id"), profile_id=args.get("profile_id"))
+        return await client.list_models(
+            agent_id=args.get("agent_id"), profile_id=args.get("profile_id")
+        )
     if op == "model_config":
-        return await client.model_config(agent_id=args.get("agent_id"), profile_id=args.get("profile_id"))
+        return await client.model_config(
+            agent_id=args.get("agent_id"), profile_id=args.get("profile_id")
+        )
     if op == "list_model_profiles":
         return await client.list_model_profiles(agent_id=args.get("agent_id"))
     if op == "chat_completion":
@@ -262,10 +283,15 @@ async def _run_op(client: rs.KeiProxySocketAuthorizeClient, op: str, args: dict[
     if op == "stream_chat_completion":
         return [
             line
-            async for line in client.stream_chat_completion(_session(args["session"]), args["payload"])
+            async for line in client.stream_chat_completion(
+                _session(args["session"]), args["payload"]
+            )
         ]
     if op == "policy_bundle_status":
         return await client.policy_bundle_status()
+    if op == "spawn_env":
+        caller = CallerContext(agent_run_id=args["caller"]["agent_run_id"])
+        return await client.spawn_env(_session(args["session"]), caller, args.get("base"))
     raise AssertionError(f"unknown op {op!r}")
 
 
@@ -273,7 +299,9 @@ def _assert_error(expected: dict[str, Any], exc: rs.KeiProxySocketError) -> None
     assert exc.reason_class == expected["reason_class"], (
         f"reason_class {exc.reason_class!r}, contract says {expected['reason_class']!r}: {exc}"
     )
-    assert exc.code == expected.get("code", ""), f"code {exc.code!r}, contract says {expected.get('code', '')!r}"
+    assert exc.code == expected.get("code", ""), (
+        f"code {exc.code!r}, contract says {expected.get('code', '')!r}"
+    )
     assert FILE_TOKEN not in str(exc), "the error message must not contain the token"
 
 
@@ -301,7 +329,11 @@ def test_constants_match_the_contract() -> None:
         ("session_header", rs.SESSION_HEADER, socket["session_header"]),
         ("session_not_found", rs.SESSION_NOT_FOUND, socket["session_not_found"]),
         ("default_timeout", rs.DEFAULT_SOCKET_TIMEOUT, socket["default_timeout_ms"] / 1000),
-        ("default_model_timeout", rs.DEFAULT_MODEL_TIMEOUT, socket["default_model_timeout_ms"] / 1000),
+        (
+            "default_model_timeout",
+            rs.DEFAULT_MODEL_TIMEOUT,
+            socket["default_model_timeout_ms"] / 1000,
+        ),
         ("session schema", rs.SESSION_SCHEMA, schemas["session"]),
         ("authorize_request schema", rs.AUTHORIZE_REQUEST_SCHEMA, schemas["authorize_request"]),
         ("authorize_response schema", rs.AUTHORIZE_RESPONSE_SCHEMA, schemas["authorize_response"]),
@@ -320,17 +352,40 @@ def test_constants_match_the_contract() -> None:
             rs.CREDENTIAL_RELEASE_RESPONSE_SCHEMA,
             schemas["credential_release_response"],
         ),
+        ("session_id_env", rs.SESSION_ID_ENV, CONSTANTS["spawn_env"]["session_id_env"]),
+        (
+            "parent_installation_id_env",
+            rs.PARENT_INSTALLATION_ID_ENV,
+            CONSTANTS["spawn_env"]["parent_installation_id_env"],
+        ),
+        (
+            "parent_trace_session_id_env",
+            rs.PARENT_TRACE_SESSION_ID_ENV,
+            CONSTANTS["spawn_env"]["parent_trace_session_id_env"],
+        ),
+        (
+            "parent_agent_run_id_env",
+            rs.PARENT_AGENT_RUN_ID_ENV,
+            CONSTANTS["spawn_env"]["parent_agent_run_id_env"],
+        ),
+        ("parent_env_prefix", rs.PARENT_ENV_PREFIX, CONSTANTS["spawn_env"]["parent_env_prefix"]),
     ]
     for name, got, want in checks:
         assert got == want, f"{name} = {got!r}, contract says {want!r}"
     for reason_class in CONSTANTS["socket_error_reason_classes"]:
-        assert reason_class in REASON_CLASSES, f"reason class {reason_class!r} is not a known REASON_CLASSES entry"
+        assert reason_class in REASON_CLASSES, (
+            f"reason class {reason_class!r} is not a known REASON_CLASSES entry"
+        )
 
     tool_sync_constants = CONSTANTS["tool_sync"]
     tool_checks: list[tuple[str, Any, Any]] = [
         ("tools path", tool_sync.TOOLS_PATH, tool_sync_constants["path"]),
         ("media type", tool_sync.TOOL_MANIFEST_V3_MEDIA_TYPE, tool_sync_constants["media_type"]),
-        ("control_plane_url_env", RUNTIME_CONTROL_PLANE_URL_ENV, tool_sync_constants["control_plane_url_env"]),
+        (
+            "control_plane_url_env",
+            RUNTIME_CONTROL_PLANE_URL_ENV,
+            tool_sync_constants["control_plane_url_env"],
+        ),
         ("token_env", BOOTSTRAP_TOKEN_ENV, tool_sync_constants["token_env"]),
         ("egress_proxy_env", tool_sync.EGRESS_PROXY_ENV, tool_sync_constants["egress_proxy_env"]),
         ("no_proxy_env", tool_sync.NO_PROXY_ENV, tool_sync_constants["no_proxy_env"]),
@@ -340,7 +395,11 @@ def test_constants_match_the_contract() -> None:
             tool_sync.DEFAULT_BACKOFF_SECONDS * 1000,
             tool_sync_constants["default_backoff_ms"],
         ),
-        ("max_backoff_ms", tool_sync.MAX_BACKOFF_SECONDS * 1000, tool_sync_constants["max_backoff_ms"]),
+        (
+            "max_backoff_ms",
+            tool_sync.MAX_BACKOFF_SECONDS * 1000,
+            tool_sync_constants["max_backoff_ms"],
+        ),
         (
             "default_timeout_ms",
             tool_sync.DEFAULT_TIMEOUT_SECONDS * 1000,
@@ -354,7 +413,9 @@ def test_constants_match_the_contract() -> None:
 # Client cases ----------------------------------------------------------------
 
 
-@pytest.mark.parametrize("case", CLIENT_CASES["cases"], ids=[c["name"] for c in CLIENT_CASES["cases"]])
+@pytest.mark.parametrize(
+    "case", CLIENT_CASES["cases"], ids=[c["name"] for c in CLIENT_CASES["cases"]]
+)
 async def test_client_case(case: dict[str, Any]) -> None:
     env = case.get("env")
     if env is None:
@@ -371,7 +432,9 @@ async def test_client_case(case: dict[str, Any]) -> None:
             )
         else:
             daemon = FakeDaemon(case.get("exchanges", []))
-            client = rs.KeiProxySocketAuthorizeClient(env=env, timeout=timeout, transport=daemon.transport)
+            client = rs.KeiProxySocketAuthorizeClient(
+                env=env, timeout=timeout, transport=daemon.transport
+            )
 
         for step in case["steps"]:
             expect = step["expect"]
@@ -387,7 +450,9 @@ async def test_client_case(case: dict[str, Any]) -> None:
                 if "error" in expect:
                     pytest.fail(f"{step['op']} returned {result!r}, the contract expects an error")
                 if expect.get("invalid_argument"):
-                    pytest.fail(f"{step['op']} returned {result!r}, the contract expects a caller error")
+                    pytest.fail(
+                        f"{step['op']} returned {result!r}, the contract expects a caller error"
+                    )
                 assert _normalize(result) == _normalize(expect["result"]), (
                     f"{step['op']} = {result!r}, contract says {expect['result']!r}"
                 )
@@ -471,7 +536,9 @@ def test_tool_sync_case(case: dict[str, Any]) -> None:
 
 
 @pytest.mark.parametrize(
-    "case", TOOL_SYNC_CASES["config_cases"], ids=[c["name"] for c in TOOL_SYNC_CASES["config_cases"]]
+    "case",
+    TOOL_SYNC_CASES["config_cases"],
+    ids=[c["name"] for c in TOOL_SYNC_CASES["config_cases"]],
 )
 def test_tool_sync_config_case(case: dict[str, Any]) -> None:
     expect = case["expect"]
@@ -503,7 +570,9 @@ def test_tool_sync_config_case(case: dict[str, Any]) -> None:
 )
 def test_tool_sync_proxy_case(case: dict[str, Any]) -> None:
     if case["layer"] == "ambient":
-        pytest.skip("the ambient layer is httpx's own proxy resolution, not tool_sync's (see the fixture README)")
+        pytest.skip(
+            "the ambient layer is httpx's own proxy resolution, not tool_sync's (see the fixture README)"
+        )
     env = {**case["env"], RUNTIME_CONTROL_PLANE_URL_ENV: case["url"], RUNTIME_TOKEN_ENV: FILE_TOKEN}
     config = tool_sync.ToolManifestSyncConfig.from_env(env)
     assert config.proxy() == case["expect_proxy"], (

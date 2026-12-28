@@ -41,11 +41,12 @@ import concurrent.futures
 import os
 from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
 from dataclasses import dataclass
-from typing import Any, TypeVar
+from typing import Any, NamedTuple, TypeVar
 from urllib.parse import urlencode
 
 import httpx
 
+from ..middleware.types import CallerContext
 from .auth import BOOTSTRAP_TOKEN_ENV
 from .evaluator import AuthorizationClient, KeiProxyAuthorizeError
 
@@ -58,13 +59,19 @@ __all__ = [
     "DEFAULT_MODEL_TIMEOUT",
     "DEFAULT_RUNTIME_SOCKET_PATH",
     "DEFAULT_SOCKET_TIMEOUT",
+    "PARENT_AGENT_RUN_ID_ENV",
+    "PARENT_ENV_PREFIX",
+    "PARENT_INSTALLATION_ID_ENV",
+    "PARENT_TRACE_SESSION_ID_ENV",
     "POLICY_BUNDLE_STATUS_SCHEMA",
     "RUNTIME_SOCKET_PATH_ENV",
     "SESSION_HEADER",
+    "SESSION_ID_ENV",
     "SESSION_NOT_FOUND",
     "SESSION_SCHEMA",
     "SERVICE_PRINCIPAL_ID_ENV",
     "SERVICE_PRINCIPAL_NAME_ENV",
+    "SessionTrace",
     "KeiProxySocketAuthorizationClient",
     "KeiProxySocketAuthorizeClient",
     "KeiProxySocketError",
@@ -92,6 +99,17 @@ INVALID_REQUEST = "invalid_request"
 """The daemon's code for a request it refuses to decode."""
 TRACE_FEATURE = "trace_v1"
 """Session feature of a daemon that accepts trace on authorize and credential release."""
+
+SESSION_ID_ENV = "KEI_SESSION_ID"
+"""Environment variable that names the harness session; :meth:`spawn_env` removes it."""
+PARENT_INSTALLATION_ID_ENV = "KEI_PARENT_INSTALLATION_ID"
+"""Environment variable naming the installation that spawned the harness."""
+PARENT_TRACE_SESSION_ID_ENV = "KEI_PARENT_TRACE_SESSION_ID"
+"""Environment variable naming the trace session the harness records into."""
+PARENT_AGENT_RUN_ID_ENV = "KEI_PARENT_AGENT_RUN_ID"
+"""Environment variable naming the SDK run that spawned the harness."""
+PARENT_ENV_PREFIX = "KEI_PARENT_"
+"""Prefix covering every inherited parent variable; :meth:`spawn_env` removes them all."""
 
 DEFAULT_SOCKET_TIMEOUT = 10.0
 DEFAULT_MODEL_TIMEOUT = 120.0
@@ -158,6 +176,13 @@ SessionIdentity = KeiProxySocketIdentity | KeiProxyServicePrincipalIdentity
 """Who a runtime session is for: a user (source/external id) or a service principal."""
 
 
+class SessionTrace(NamedTuple):
+    """Where a spawned harness's records should land, as the daemon reported it."""
+
+    installation_id: str
+    trace_session_id: str
+
+
 @dataclass(frozen=True)
 class KeiProxySocketSession:
     """A named daemon session, as ``PUT /v1/session`` returned it.
@@ -198,6 +223,37 @@ def _session_key(identity: SessionIdentity) -> tuple[str, str, str]:
             return ("service_principal", "name", identity.name)
         return ("service_principal", "id", identity.id)
     return ("user", identity.source, identity.external_id)
+
+
+def _trace_from_body(body: dict[str, Any]) -> SessionTrace | None:
+    """Validate a ``GET /v1/session`` answer and return its trace position.
+
+    ``None`` when the daemon returned none. A position that is not an object,
+    or that is missing either field, is malformed: kei-proxy ignores a partial
+    parent set, so it must never be returned.
+    """
+    session_id = body.get("session_id")
+    if body.get("schema") != SESSION_SCHEMA or not isinstance(session_id, str) or not session_id:
+        raise KeiProxySocketError("malformed_response", "the daemon returned an invalid session")
+    raw = body.get("trace")
+    if raw is None:
+        return None
+    if not isinstance(raw, dict):
+        raise KeiProxySocketError(
+            "malformed_response", "the daemon returned an invalid session trace"
+        )
+    installation_id = raw.get("installation_id")
+    trace_session_id = raw.get("trace_session_id")
+    if (
+        not isinstance(installation_id, str)
+        or not installation_id
+        or not isinstance(trace_session_id, str)
+        or not trace_session_id
+    ):
+        raise KeiProxySocketError(
+            "malformed_response", "the daemon returned an invalid session trace"
+        )
+    return SessionTrace(installation_id, trace_session_id)
 
 
 class KeiProxySocketAuthorizeClient:
@@ -302,6 +358,67 @@ class KeiProxySocketAuthorizeClient:
     def forget_session(self, identity: SessionIdentity) -> None:
         """Drop the cached session for ``identity``; the next call opens a new one."""
         self._sessions.pop(_session_key(identity), None)
+
+    # SpawnEnv -------------------------------------------------------------
+
+    async def spawn_env(
+        self,
+        session: KeiProxySocketSession,
+        caller: CallerContext,
+        base: Mapping[str, str] | None = None,
+    ) -> dict[str, str]:
+        """Return the environment to start a spawned harness with.
+
+        The harness's records land in the caller's trace session: the helper
+        asks the daemon where ``session``'s trace position is
+        (``GET /v1/session``), removes :data:`SESSION_ID_ENV` and every
+        inherited :data:`PARENT_ENV_PREFIX` variable from ``base``, and adds
+        the three parent variables when — and only when — the daemon returned
+        a trace position. ``base=None`` means the process environment, as
+        ``subprocess.Popen`` does. The result is a fresh dict; ``base`` is
+        never modified.
+
+        The helper starts no process and mints no run: the caller's own
+        ``agent_run_id`` is handed on unchanged and ``delegate()`` is not
+        called — the child's run is minted by kei-proxy when the child
+        harness authorizes its first call. A caller without an
+        ``agent_run_id`` while the daemon returned a trace position is
+        refused: kei-proxy ignores a partial parent set, so an environment
+        that looks parented but is not is never returned.
+
+        An expired session is reopened once, as authorize does. A second
+        miss, a malformed session answer, or a trace position missing either
+        field fails closed with :class:`KeiProxySocketError`.
+        """
+        if not session.is_named:
+            raise ValueError("spawn env needs an explicit named session")
+        child: dict[str, str] = dict(os.environ) if base is None else dict(base)
+        for key in [k for k in child if k == SESSION_ID_ENV or k.startswith(PARENT_ENV_PREFIX)]:
+            del child[key]
+        trace = await self._session_trace(session)
+        if trace is None:
+            return child
+        if not caller.agent_run_id:
+            raise ValueError(
+                "spawn env needs a caller with an agent run id when the daemon returned a trace position"
+            )
+        child[PARENT_INSTALLATION_ID_ENV] = trace.installation_id
+        child[PARENT_TRACE_SESSION_ID_ENV] = trace.trace_session_id
+        child[PARENT_AGENT_RUN_ID_ENV] = caller.agent_run_id
+        return child
+
+    async def _session_trace(self, session: KeiProxySocketSession) -> SessionTrace | None:
+        """Resolve where the session's trace position is, reopening once when lost.
+
+        ``None`` when the daemon returned no trace position: the harness runs
+        unparented.
+        """
+
+        def call(session_id: str) -> Awaitable[httpx.Response]:
+            return self._send("GET", "/v1/session", session_id=session_id)
+
+        response = await self._with_session(session, call)
+        return _trace_from_body(_json_object(response))
 
     # Authorize ------------------------------------------------------------
 
