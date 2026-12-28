@@ -4145,6 +4145,503 @@
           }
         }
       ]
+    },
+    {
+      "name": "spawn_env_adds_the_parent_variables_and_strips_the_session",
+      "requires": "spawn_env_v1",
+      "steps": [
+        {
+          "op": "open_session",
+          "args": {
+            "source": "openwebui",
+            "external_id": "ada"
+          },
+          "expect": {
+            "result": {
+              "session_id": "sess-1"
+            }
+          }
+        },
+        {
+          "op": "spawn_env",
+          "args": {
+            "session": {
+              "source": "openwebui",
+              "external_id": "ada",
+              "session_id": "sess-1"
+            },
+            "caller": {
+              "agent_run_id": "0198f6a2-4c1b-7d2e-9a5f-3b8c1d4e6f70"
+            },
+            "base": {
+              "PATH": "/usr/bin:/bin",
+              "HOME": "/home/ada",
+              "KEI_SESSION_ID": "ks-stale",
+              "KEI_PARENT_TRACE_SESSION_ID": "t-sess-0",
+              "KEI_RUNTIME_TOKEN": "kei_rt_canary-child"
+            }
+          },
+          "expect": {
+            "result": {
+              "PATH": "/usr/bin:/bin",
+              "HOME": "/home/ada",
+              "KEI_RUNTIME_TOKEN": "kei_rt_canary-child",
+              "KEI_PARENT_INSTALLATION_ID": "inst-1",
+              "KEI_PARENT_TRACE_SESSION_ID": "t-sess-1",
+              "KEI_PARENT_AGENT_RUN_ID": "0198f6a2-4c1b-7d2e-9a5f-3b8c1d4e6f70"
+            }
+          }
+        }
+      ],
+      "exchanges": [
+        {
+          "request": {
+            "method": "PUT",
+            "path": "/v1/session",
+            "session": "",
+            "body": {
+              "schema": "kei.session/v2",
+              "source": "openwebui",
+              "external_id": "ada"
+            }
+          },
+          "response": {
+            "status": 201,
+            "body": {
+              "schema": "kei.session/v2",
+              "session_id": "sess-1",
+              "user_id": "u-ada",
+              "status": "linked",
+              "features": ["trace_v1", "spawned_by_v1"]
+            }
+          }
+        },
+        {
+          "request": {
+            "method": "GET",
+            "path": "/v1/session",
+            "session": "sess-1",
+            "body": null
+          },
+          "response": {
+            "status": 200,
+            "body": {
+              "schema": "kei.session/v2",
+              "session_id": "sess-1",
+              "user_id": "u-ada",
+              "status": "linked",
+              "features": ["trace_v1", "spawned_by_v1"],
+              "trace": {
+                "installation_id": "inst-1",
+                "trace_session_id": "t-sess-1"
+              }
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "spawn_env_without_a_trace_position_adds_nothing",
+      "requires": "spawn_env_v1",
+      "steps": [
+        {
+          "op": "spawn_env",
+          "args": {
+            "session": {
+              "source": "openwebui",
+              "external_id": "ada",
+              "session_id": "sess-1"
+            },
+            "caller": {
+              "agent_run_id": "0198f6a2-4c1b-7d2e-9a5f-3b8c1d4e6f70"
+            },
+            "base": {
+              "PATH": "/usr/bin:/bin",
+              "KEI_SESSION_ID": "ks-stale",
+              "KEI_PARENT_AGENT_RUN_ID": "stale-run",
+              "KEI_PARENT_INSTALLATION_ID": "stale-inst"
+            }
+          },
+          "expect": {
+            "result": {
+              "PATH": "/usr/bin:/bin"
+            }
+          }
+        }
+      ],
+      "exchanges": [
+        {
+          "request": {
+            "method": "GET",
+            "path": "/v1/session",
+            "session": "sess-1",
+            "body": null
+          },
+          "response": {
+            "status": 200,
+            "body": {
+              "schema": "kei.session/v2",
+              "session_id": "sess-1",
+              "user_id": "u-ada",
+              "status": "linked"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "spawn_env_reopens_an_expired_session_once_and_adds_the_parent_variables",
+      "requires": "spawn_env_v1",
+      "steps": [
+        {
+          "op": "spawn_env",
+          "args": {
+            "session": {
+              "source": "openwebui",
+              "external_id": "ada",
+              "session_id": "sess-1"
+            },
+            "caller": {
+              "agent_run_id": "0198f6a2-4c1b-7d2e-9a5f-3b8c1d4e6f70"
+            },
+            "base": {
+              "PATH": "/usr/bin:/bin",
+              "KEI_SESSION_ID": "ks-stale"
+            }
+          },
+          "expect": {
+            "result": {
+              "PATH": "/usr/bin:/bin",
+              "KEI_PARENT_INSTALLATION_ID": "inst-1",
+              "KEI_PARENT_TRACE_SESSION_ID": "t-sess-2",
+              "KEI_PARENT_AGENT_RUN_ID": "0198f6a2-4c1b-7d2e-9a5f-3b8c1d4e6f70"
+            }
+          }
+        }
+      ],
+      "exchanges": [
+        {
+          "request": {
+            "method": "GET",
+            "path": "/v1/session",
+            "session": "sess-1",
+            "body": null
+          },
+          "response": {
+            "status": 404,
+            "body": {
+              "error": {
+                "code": "session_not_found",
+                "message": "session_not_found",
+                "type": "runtime_error"
+              }
+            }
+          }
+        },
+        {
+          "request": {
+            "method": "PUT",
+            "path": "/v1/session",
+            "session": "",
+            "body": {
+              "schema": "kei.session/v2",
+              "source": "openwebui",
+              "external_id": "ada"
+            }
+          },
+          "response": {
+            "status": 201,
+            "body": {
+              "schema": "kei.session/v2",
+              "session_id": "sess-2",
+              "user_id": "u-ada",
+              "status": "linked",
+              "features": ["trace_v1", "spawned_by_v1"]
+            }
+          }
+        },
+        {
+          "request": {
+            "method": "GET",
+            "path": "/v1/session",
+            "session": "sess-2",
+            "body": null
+          },
+          "response": {
+            "status": 200,
+            "body": {
+              "schema": "kei.session/v2",
+              "session_id": "sess-2",
+              "user_id": "u-ada",
+              "status": "linked",
+              "features": ["trace_v1", "spawned_by_v1"],
+              "trace": {
+                "installation_id": "inst-1",
+                "trace_session_id": "t-sess-2"
+              }
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "spawn_env_a_second_session_not_found_fails_closed",
+      "requires": "spawn_env_v1",
+      "steps": [
+        {
+          "op": "spawn_env",
+          "args": {
+            "session": {
+              "source": "openwebui",
+              "external_id": "ada",
+              "session_id": "sess-1"
+            },
+            "caller": {
+              "agent_run_id": "0198f6a2-4c1b-7d2e-9a5f-3b8c1d4e6f70"
+            },
+            "base": {
+              "PATH": "/usr/bin:/bin"
+            }
+          },
+          "expect": {
+            "error": {
+              "reason_class": "proxy_error",
+              "code": "session_not_found"
+            }
+          }
+        }
+      ],
+      "exchanges": [
+        {
+          "request": {
+            "method": "GET",
+            "path": "/v1/session",
+            "session": "sess-1",
+            "body": null
+          },
+          "response": {
+            "status": 404,
+            "body": {
+              "error": {
+                "code": "session_not_found",
+                "message": "session_not_found",
+                "type": "runtime_error"
+              }
+            }
+          }
+        },
+        {
+          "request": {
+            "method": "PUT",
+            "path": "/v1/session",
+            "session": "",
+            "body": {
+              "schema": "kei.session/v2",
+              "source": "openwebui",
+              "external_id": "ada"
+            }
+          },
+          "response": {
+            "status": 201,
+            "body": {
+              "schema": "kei.session/v2",
+              "session_id": "sess-2",
+              "user_id": "u-ada",
+              "status": "linked"
+            }
+          }
+        },
+        {
+          "request": {
+            "method": "GET",
+            "path": "/v1/session",
+            "session": "sess-2",
+            "body": null
+          },
+          "response": {
+            "status": 404,
+            "body": {
+              "error": {
+                "code": "session_not_found",
+                "message": "session_not_found",
+                "type": "runtime_error"
+              }
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "spawn_env_a_partial_trace_position_is_malformed",
+      "requires": "spawn_env_v1",
+      "steps": [
+        {
+          "op": "spawn_env",
+          "args": {
+            "session": {
+              "source": "openwebui",
+              "external_id": "ada",
+              "session_id": "sess-1"
+            },
+            "caller": {
+              "agent_run_id": "0198f6a2-4c1b-7d2e-9a5f-3b8c1d4e6f70"
+            },
+            "base": {
+              "PATH": "/usr/bin:/bin"
+            }
+          },
+          "expect": {
+            "error": {
+              "reason_class": "malformed_response",
+              "code": ""
+            }
+          }
+        }
+      ],
+      "exchanges": [
+        {
+          "request": {
+            "method": "GET",
+            "path": "/v1/session",
+            "session": "sess-1",
+            "body": null
+          },
+          "response": {
+            "status": 200,
+            "body": {
+              "schema": "kei.session/v2",
+              "session_id": "sess-1",
+              "user_id": "u-ada",
+              "status": "linked",
+              "trace": {
+                "installation_id": "inst-1"
+              }
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "spawn_env_a_trace_that_is_not_an_object_is_malformed",
+      "requires": "spawn_env_v1",
+      "steps": [
+        {
+          "op": "spawn_env",
+          "args": {
+            "session": {
+              "source": "openwebui",
+              "external_id": "ada",
+              "session_id": "sess-1"
+            },
+            "caller": {
+              "agent_run_id": "0198f6a2-4c1b-7d2e-9a5f-3b8c1d4e6f70"
+            },
+            "base": {
+              "PATH": "/usr/bin:/bin"
+            }
+          },
+          "expect": {
+            "error": {
+              "reason_class": "malformed_response",
+              "code": ""
+            }
+          }
+        }
+      ],
+      "exchanges": [
+        {
+          "request": {
+            "method": "GET",
+            "path": "/v1/session",
+            "session": "sess-1",
+            "body": null
+          },
+          "response": {
+            "status": 200,
+            "body": {
+              "schema": "kei.session/v2",
+              "session_id": "sess-1",
+              "user_id": "u-ada",
+              "status": "linked",
+              "trace": "t-sess-1"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "spawn_env_without_a_caller_run_id_is_a_caller_error",
+      "requires": "spawn_env_v1",
+      "steps": [
+        {
+          "op": "spawn_env",
+          "args": {
+            "session": {
+              "source": "openwebui",
+              "external_id": "ada",
+              "session_id": "sess-1"
+            },
+            "caller": {
+              "agent_run_id": ""
+            },
+            "base": {
+              "PATH": "/usr/bin:/bin"
+            }
+          },
+          "expect": {
+            "invalid_argument": true
+          }
+        }
+      ],
+      "exchanges": [
+        {
+          "request": {
+            "method": "GET",
+            "path": "/v1/session",
+            "session": "sess-1",
+            "body": null
+          },
+          "response": {
+            "status": 200,
+            "body": {
+              "schema": "kei.session/v2",
+              "session_id": "sess-1",
+              "user_id": "u-ada",
+              "status": "linked",
+              "trace": {
+                "installation_id": "inst-1",
+                "trace_session_id": "t-sess-1"
+              }
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "spawn_env_needs_an_explicit_named_session",
+      "requires": "spawn_env_v1",
+      "steps": [
+        {
+          "op": "spawn_env",
+          "args": {
+            "session": {
+              "source": "",
+              "external_id": "",
+              "session_id": ""
+            },
+            "caller": {
+              "agent_run_id": "0198f6a2-4c1b-7d2e-9a5f-3b8c1d4e6f70"
+            },
+            "base": {
+              "PATH": "/usr/bin:/bin"
+            }
+          },
+          "expect": {
+            "invalid_argument": true
+          }
+        }
+      ],
+      "exchanges": []
     }
   ]
 }

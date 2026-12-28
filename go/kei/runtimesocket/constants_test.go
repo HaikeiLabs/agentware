@@ -66,6 +66,13 @@ func TestConstantsMatchContract(t *testing.T) {
 			CredentialReleaseResponse string `json:"credential_release_response"`
 		} `json:"schemas"`
 		ReasonClasses []string `json:"socket_error_reason_classes"`
+		SpawnEnv      struct {
+			SessionIDEnv            string `json:"session_id_env"`
+			ParentInstallationIDEnv string `json:"parent_installation_id_env"`
+			ParentTraceSessionIDEnv string `json:"parent_trace_session_id_env"`
+			ParentAgentRunIDEnv     string `json:"parent_agent_run_id_env"`
+			ParentEnvPrefix         string `json:"parent_env_prefix"`
+		} `json:"spawn_env"`
 	}
 	loadFixture(t, "constants.json", &c)
 
@@ -96,6 +103,11 @@ func TestConstantsMatchContract(t *testing.T) {
 		{"policy_bundle_status schema", PolicyBundleStatusSchema, c.Schemas.PolicyBundleStatus},
 		{"credential_release_request schema", CredentialReleaseRequestSchema, c.Schemas.CredentialReleaseRequest},
 		{"credential_release_response schema", CredentialReleaseResponseSchema, c.Schemas.CredentialReleaseResponse},
+		{"session_id_env", SessionIDEnv, c.SpawnEnv.SessionIDEnv},
+		{"parent_installation_id_env", ParentInstallationIDEnv, c.SpawnEnv.ParentInstallationIDEnv},
+		{"parent_trace_session_id_env", ParentTraceSessionIDEnv, c.SpawnEnv.ParentTraceSessionIDEnv},
+		{"parent_agent_run_id_env", ParentAgentRunIDEnv, c.SpawnEnv.ParentAgentRunIDEnv},
+		{"parent_env_prefix", ParentEnvPrefix, c.SpawnEnv.ParentEnvPrefix},
 	}
 	for _, ch := range checks {
 		if !reflect.DeepEqual(ch.got, ch.want) {

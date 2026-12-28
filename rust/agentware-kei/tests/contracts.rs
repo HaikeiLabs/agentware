@@ -181,8 +181,9 @@ fn runtime_socket_supported_client_cases_replay() {
     let fixture = load_contract("runtime-socket/client-cases.json").unwrap();
     let token = fixture["token"].as_str().unwrap();
     for case in fixture["cases"].as_array().unwrap() {
-        // This SDK has no agent run IDs, so it never sends trace.
-        if case["requires"] == "trace_v1" {
+        // This SDK has no agent run IDs, so it never sends trace, and it has
+        // no harness spawner, so it never builds a spawn environment.
+        if case["requires"] == "trace_v1" || case["requires"] == "spawn_env_v1" {
             continue;
         }
         let name = case["name"].as_str().unwrap();

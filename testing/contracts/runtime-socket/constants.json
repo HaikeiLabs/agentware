@@ -21,6 +21,7 @@
   },
   "routes": {
     "open_session": ["PUT", "/v1/session"],
+    "get_session": ["GET", "/v1/session"],
     "close_session": ["DELETE", "/v1/session"],
     "authorize": ["POST", "/v1/authorize"],
     "list_models": ["GET", "/v1/models"],
@@ -36,6 +37,13 @@
   "socket_error_reason_classes": [
     "proxy_unavailable", "proxy_timeout", "proxy_error", "malformed_response", "missing_token"
   ],
+  "spawn_env": {
+    "session_id_env": "KEI_SESSION_ID",
+    "parent_installation_id_env": "KEI_PARENT_INSTALLATION_ID",
+    "parent_trace_session_id_env": "KEI_PARENT_TRACE_SESSION_ID",
+    "parent_agent_run_id_env": "KEI_PARENT_AGENT_RUN_ID",
+    "parent_env_prefix": "KEI_PARENT_"
+  },
   "tool_sync": {
     "path": "/api/v1/runtime/tools",
     "media_type": "application/vnd.kei.tool-manifest.v3+json",

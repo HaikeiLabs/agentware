@@ -32,11 +32,16 @@ import {
   RUNTIME_CONTROL_PLANE_URL_ENV,
   RUNTIME_SOCKET_PATH_ENV,
   SESSION_HEADER,
+  SESSION_ID_ENV,
   SESSION_NOT_FOUND,
   SESSION_SCHEMA,
   TOOL_MANIFEST_V3_MEDIA_TYPE,
   TOOL_MANIFEST_V4_MEDIA_TYPE,
   TOOLS_PATH,
+  PARENT_AGENT_RUN_ID_ENV,
+  PARENT_ENV_PREFIX,
+  PARENT_INSTALLATION_ID_ENV,
+  PARENT_TRACE_SESSION_ID_ENV,
   ToolManifestSyncConfig,
   ToolManifestSyncError,
   selectAuthorizationClient,
@@ -93,6 +98,12 @@ describe("runtime socket constants", () => {
     expect(DEFAULT_TOOL_SYNC_BACKOFF_MS).toBe(t.default_backoff_ms);
     expect(MAX_TOOL_SYNC_BACKOFF_MS).toBe(t.max_backoff_ms);
     expect(DEFAULT_TOOL_SYNC_TIMEOUT_MS).toBe(t.default_timeout_ms);
+    const spawn = CONSTANTS.spawn_env;
+    expect(SESSION_ID_ENV).toBe(spawn.session_id_env);
+    expect(PARENT_INSTALLATION_ID_ENV).toBe(spawn.parent_installation_id_env);
+    expect(PARENT_TRACE_SESSION_ID_ENV).toBe(spawn.parent_trace_session_id_env);
+    expect(PARENT_AGENT_RUN_ID_ENV).toBe(spawn.parent_agent_run_id_env);
+    expect(PARENT_ENV_PREFIX).toBe(spawn.parent_env_prefix);
   });
 });
 
@@ -233,6 +244,12 @@ async function runStep(
     }
     case "policy_bundle_status":
       return c.policyBundleStatus();
+    case "spawn_env":
+      return c.spawnEnv(
+        sess(args.session),
+        { trusted: false, agent_run_id: args.caller.agent_run_id },
+        args.base,
+      );
     default:
       throw new Error(`unknown op ${op}`);
   }
@@ -446,57 +463,65 @@ describe("tool sync contract", () => {
   // The shared cases are written as v3; every rule must hold for v4 as well.
   const asV4 = (cases: Json[]): Json[] =>
     JSON.parse(
-      JSON.stringify(cases).replaceAll("kei.tool-manifest/v3", "kei.tool-manifest/v4"),
+      JSON.stringify(cases).replaceAll(
+        "kei.tool-manifest/v3",
+        "kei.tool-manifest/v4",
+      ),
     ).map((kase: Json) => ({ ...kase, name: `v4: ${kase.name}`, media: "v4" }));
 
-  it.each(named([...SYNC.sync_cases, ...asV4(SYNC.sync_cases)]))("%s", async (_name: string, kase: Json) => {
-    answers = [...kase.responses];
-    const sleeps: number[] = [];
-    const config = new ToolManifestSyncConfig({
-      controlPlaneUrl: url,
-      token: SYNC.token,
-      attempts: kase.attempts,
-      backoffMs: kase.backoff_ms,
-      env: {},
-    });
-    const manifest =
-      "manifest_text" in kase ? kase.manifest_text : kase.manifest;
-    const run = syncToolManifest(manifest, config, {
-      expectTools: kase.expect_tools,
-      sleep: async (ms) => {
-        sleeps.push(ms);
-      },
-    });
-    if ("error_contains" in kase.expect) {
-      const error = await run.catch((e: unknown) => e);
-      expect(error).toBeInstanceOf(ToolManifestSyncError);
-      const message = (error as Error).message;
-      expect(message).toContain(kase.expect.error_contains);
-      expect(message).toContain(kase.expect.error_contains_also ?? "");
-      expect(message).not.toContain(SYNC.token);
-    } else {
-      expect(await run).toEqual({
-        sent: kase.expect.sent,
-        toolCount: kase.expect.tool_count,
-        counts: kase.expect.counts,
+  it.each(named([...SYNC.sync_cases, ...asV4(SYNC.sync_cases)]))(
+    "%s",
+    async (_name: string, kase: Json) => {
+      answers = [...kase.responses];
+      const sleeps: number[] = [];
+      const config = new ToolManifestSyncConfig({
+        controlPlaneUrl: url,
+        token: SYNC.token,
+        attempts: kase.attempts,
+        backoffMs: kase.backoff_ms,
+        env: {},
       });
-    }
-    expect(seen).toHaveLength(kase.expect_requests);
-    expect(sleeps).toEqual(kase.expect_sleeps_ms);
-    const want = SYNC.expected_request;
-    for (const s of seen) {
-      const body =
-        "manifest_text" in kase
-          ? JSON.parse(kase.manifest_text)
-          : kase.manifest;
-      expect([s.method, s.path]).toEqual([want.method, want.path]);
-      for (const [k, v] of Object.entries(want.headers))
-        expect(s.headers[k.toLowerCase()]).toBe(
-          kase.media === "v4" ? String(v).replace("manifest.v3", "manifest.v4") : v,
-        );
-      expect(s.body).toEqual(body);
-    }
-  });
+      const manifest =
+        "manifest_text" in kase ? kase.manifest_text : kase.manifest;
+      const run = syncToolManifest(manifest, config, {
+        expectTools: kase.expect_tools,
+        sleep: async (ms) => {
+          sleeps.push(ms);
+        },
+      });
+      if ("error_contains" in kase.expect) {
+        const error = await run.catch((e: unknown) => e);
+        expect(error).toBeInstanceOf(ToolManifestSyncError);
+        const message = (error as Error).message;
+        expect(message).toContain(kase.expect.error_contains);
+        expect(message).toContain(kase.expect.error_contains_also ?? "");
+        expect(message).not.toContain(SYNC.token);
+      } else {
+        expect(await run).toEqual({
+          sent: kase.expect.sent,
+          toolCount: kase.expect.tool_count,
+          counts: kase.expect.counts,
+        });
+      }
+      expect(seen).toHaveLength(kase.expect_requests);
+      expect(sleeps).toEqual(kase.expect_sleeps_ms);
+      const want = SYNC.expected_request;
+      for (const s of seen) {
+        const body =
+          "manifest_text" in kase
+            ? JSON.parse(kase.manifest_text)
+            : kase.manifest;
+        expect([s.method, s.path]).toEqual([want.method, want.path]);
+        for (const [k, v] of Object.entries(want.headers))
+          expect(s.headers[k.toLowerCase()]).toBe(
+            kase.media === "v4"
+              ? String(v).replace("manifest.v3", "manifest.v4")
+              : v,
+          );
+        expect(s.body).toEqual(body);
+      }
+    },
+  );
 
   it.each(named(SYNC.config_cases))(
     "config: %s",
