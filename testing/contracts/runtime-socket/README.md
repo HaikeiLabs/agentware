@@ -53,10 +53,13 @@ For each case:
 3. Run `steps` in order on that one client. Arguments are snake_case;
    `session` is `{source, external_id, session_id}`, plus `accepts_trace: true`
    for a session whose daemon listed `trace_v1` in its `features`; `request`
-   holds the authorize or release fields. Expectations:
+   holds the authorize or release fields; `spawn_env` takes `session`,
+   `caller` (`{agent_run_id}`, the SDK run that spawns the harness) and
+   `base` (a string → string environment). Expectations:
    - `{"result": X}`: the call returns `X` (`open_session` → `{session_id}`,
      `close_session` / `forget_session` → `null`,
-     `stream_chat_completion` → the list of yielded lines).
+     `stream_chat_completion` → the list of yielded lines,
+     `spawn_env` → the child's environment object).
    - `{"error": {"reason_class", "code"}}`: the call raises the SDK's socket
      error with that reason class and daemon code (`""` when none). Its
      message must not contain the token.
@@ -67,6 +70,10 @@ For each case:
 
 A case with `"requires": "trace_v1"` covers sending an agent run as `trace`.
 An SDK that has no agent run IDs (Rust) skips those cases, and only those.
+A case with `"requires": "spawn_env_v1"` covers the spawn-env helper (see
+`docs/kei-runtime-socket-parity.md`): the same three SDKs replay them; Rust,
+which has no agent run IDs and never spawns harnesses, skips them, and only
+them.
 
 ## Running `tool-sync-cases.json`
 

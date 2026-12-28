@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/haikeilabs/agentware/go/kei/evaluator"
+	"github.com/haikeilabs/agentware/go/middleware"
 )
 
 type clientCases struct {
@@ -58,6 +59,10 @@ type stepArgs struct {
 		SessionID    string `json:"session_id"`
 		AcceptsTrace bool   `json:"accepts_trace"`
 	} `json:"session"`
+	Caller struct {
+		AgentRunID string `json:"agent_run_id"`
+	} `json:"caller"`
+	Base    map[string]string `json:"base"`
 	Request struct {
 		Tool             string         `json:"tool"`
 		Action           string         `json:"action"`
@@ -130,6 +135,8 @@ func runStep(ctx context.Context, c *Client, op string, a stepArgs) (any, error)
 		})
 	case "agent_config":
 		return c.AgentConfig(ctx)
+	case "spawn_env":
+		return c.SpawnEnv(ctx, a.session(), middleware.CallerContext{AgentRunID: a.Caller.AgentRunID}, a.Base)
 	}
 	return nil, fmt.Errorf("unknown op %q", op)
 }

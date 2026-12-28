@@ -15,6 +15,7 @@ cannot drift apart.
 | `PUT /v1/session` | `await open_session(identity)` | `await openSession(identity)` | `OpenSession(ctx, identity)` | `open_session(identity)` |
 | `DELETE /v1/session` | `await close_session(session)` | `await closeSession(session)` | `CloseSession(ctx, session)` | `close_session(&session)` |
 | Drop cached session | `forget_session(identity)` | `forgetSession(identity)` | `ForgetSession(identity)` | `forget_session(&identity)` |
+| Spawned harness env (`GET /v1/session`) | `await spawn_env(session, caller, base=None)` | `await spawnEnv(session, caller, base?)` | `SpawnEnv(ctx, session, caller, base)` | not yet |
 | `POST /v1/authorize` | `await authorize(session, tool=, action=, ...)` | `await authorize(session, { tool, action, ... })` | `Authorize(ctx, session, evaluator.AuthorizeRequest{...})` | `authorize(&session, &fields)` |
 | `POST /v1/credentials:release` | `await release_credential(session, connector_id=, capability=, resource=, ...)` | `await releaseCredential(session, { connectorId, capability, resource, ... })` | `ReleaseCredential(ctx, session, ReleaseRequest{...})` | `release_credential(&session, &ReleaseRequest { .. })` |
 | `GET /v1/agent-config` (kei-proxy 0.12.0+) | `await agent_config()` | `await agentConfig()` | `AgentConfig(ctx)` (`*runtimesocket.AgentConfig`) | `agent_config()` |
@@ -58,6 +59,23 @@ cannot drift apart.
   reopens the session once and rebuilds the request for the new session, which
   covers a proxy rollback. A malformed run still fails closed. Rust has no
   agent run IDs yet and never sends `trace`.
+- **Spawned harness environment.** `spawn_env` returns the environment to
+  start a spawned harness with; it never starts a process and never calls
+  `delegate()`. It asks the daemon where the session's trace position is
+  (`GET /v1/session`), removes `KEI_SESSION_ID` and every inherited
+  `KEI_PARENT_*` variable from the base (a missing base means the process
+  environment), and adds `KEI_PARENT_INSTALLATION_ID`,
+  `KEI_PARENT_TRACE_SESSION_ID`, and `KEI_PARENT_AGENT_RUN_ID` when — and only
+  when — the daemon returned a trace position. Without one it adds nothing and
+  still strips the stale values, and the caller needs no run id. The caller's
+  own `agent_run_id` is handed on unchanged; the child's run is minted by
+  kei-proxy when the child harness authorizes its first call. An expired
+  session is reopened once, as authorize does; a second miss, a malformed
+  session answer, or a trace position missing either field fails closed.
+  A caller without a run id while the daemon returned a trace position is
+  refused: kei-proxy ignores a partial parent set, so an environment that
+  looks parented but is not is never returned. Only the three SDKs with the
+  client replay these cases; Rust skips them.
 - **Model profile selection.** `agent_id` and `profile_id` are query parameters on
   `GET /v1/model-config`, `/v1/model-profiles`, and `/v1/models`. The chat
   completion selector, when used, is supplied in the JSON request fields

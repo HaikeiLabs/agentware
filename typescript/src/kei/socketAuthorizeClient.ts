@@ -27,6 +27,7 @@ import { request as httpRequest, type IncomingMessage } from "node:http";
 import { createInterface } from "node:readline";
 import { KeiProxyAuthorizeClient } from "./authorizeClient.js";
 import type { ToolManifestV3, ToolManifestV4 } from "../toolspec/index.js";
+import type { CallerContext } from "../middleware/types.js";
 import {
   KeiProxyAuthorizeError,
   type KeiProxyAuthorizationClient,
@@ -41,8 +42,10 @@ export const SESSION_SCHEMA = "kei.session/v2";
 export const AUTHORIZE_REQUEST_SCHEMA = "kei.authorize-request/v1";
 export const AUTHORIZE_RESPONSE_SCHEMA = "kei.authorize-response/v1";
 export const POLICY_BUNDLE_STATUS_SCHEMA = "kei.policy-bundle-status/v1";
-export const CREDENTIAL_RELEASE_REQUEST_SCHEMA = "kei.credential-release-request/v1";
-export const CREDENTIAL_RELEASE_RESPONSE_SCHEMA = "kei.credential-release-response/v1";
+export const CREDENTIAL_RELEASE_REQUEST_SCHEMA =
+  "kei.credential-release-request/v1";
+export const CREDENTIAL_RELEASE_RESPONSE_SCHEMA =
+  "kei.credential-release-response/v1";
 export const AGENT_CONFIG_SCHEMA = "kei.agent-config/v1";
 
 /** One registered connector_binding tool in `GET /v1/agent-config`. */
@@ -86,6 +89,16 @@ export const SESSION_NOT_FOUND = "session_not_found";
 const INVALID_REQUEST = "invalid_request";
 /** Session feature of a daemon that accepts trace on authorize and credential release. */
 const TRACE_FEATURE = "trace_v1";
+/** Environment variable that names the harness session; `spawnEnv` removes it. */
+export const SESSION_ID_ENV = "KEI_SESSION_ID";
+/** Environment variable naming the installation that spawned the harness. */
+export const PARENT_INSTALLATION_ID_ENV = "KEI_PARENT_INSTALLATION_ID";
+/** Environment variable naming the trace session the harness records into. */
+export const PARENT_TRACE_SESSION_ID_ENV = "KEI_PARENT_TRACE_SESSION_ID";
+/** Environment variable naming the SDK run that spawned the harness. */
+export const PARENT_AGENT_RUN_ID_ENV = "KEI_PARENT_AGENT_RUN_ID";
+/** Prefix covering every inherited parent variable; `spawnEnv` removes them all. */
+export const PARENT_ENV_PREFIX = "KEI_PARENT_";
 export const DEFAULT_SOCKET_TIMEOUT_MS = 10_000;
 export const DEFAULT_MODEL_TIMEOUT_MS = 120_000;
 
@@ -249,8 +262,13 @@ export class KeiProxySocketAuthorizeClient {
     if (typeof externalId !== "string" || !externalId.trim()) {
       throw new TypeError("a socket session needs a non-empty externalId");
     }
-    if (agentId !== undefined && (typeof agentId !== "string" || !agentId.trim())) {
-      throw new TypeError("a socket session agentId must be non-empty when provided");
+    if (
+      agentId !== undefined &&
+      (typeof agentId !== "string" || !agentId.trim())
+    ) {
+      throw new TypeError(
+        "a socket session agentId must be non-empty when provided",
+      );
     }
     const key = sessionKey(identity);
     const cached = this.sessions.get(key);
@@ -269,7 +287,8 @@ export class KeiProxySocketAuthorizeClient {
       body.schema !== SESSION_SCHEMA ||
       typeof body.session_id !== "string" ||
       !body.session_id ||
-      (agentId !== undefined && (typeof body.agent_id !== "string" || body.agent_id !== agentId))
+      (agentId !== undefined &&
+        (typeof body.agent_id !== "string" || body.agent_id !== agentId))
     ) {
       throw new KeiProxySocketError(
         "malformed_response",
@@ -308,6 +327,91 @@ export class KeiProxySocketAuthorizeClient {
     this.sessions.delete(sessionKey(identity));
   }
 
+  // SpawnEnv ---------------------------------------------------------------
+
+  /**
+   * Return the environment to start a spawned harness with, so its records
+   * land in the caller's trace session. The helper asks the daemon where
+   * `session`'s trace position is (`GET /v1/session`), removes
+   * `SESSION_ID_ENV` and every inherited `PARENT_ENV_PREFIX` variable from
+   * `base`, and adds the three parent variables when — and only when — the
+   * daemon returned a trace position. A missing `base` means the process
+   * environment, as child_process does. The result is a fresh object; `base`
+   * is never modified.
+   *
+   * The helper starts no process and mints no run: the caller's own
+   * `agent_run_id` is handed on unchanged and `delegate()` is not called —
+   * the child's run is minted by kei-proxy when the child harness authorizes
+   * its first call. A caller without an `agent_run_id` while the daemon
+   * returned a trace position is refused: kei-proxy ignores a partial parent
+   * set, so an environment that looks parented but is not is never returned.
+   *
+   * An expired session is reopened once, as authorize does. A second miss, a
+   * malformed session answer, or a trace position missing either field fails
+   * closed with a `KeiProxySocketError`.
+   */
+  async spawnEnv(
+    session: KeiProxySocketSession,
+    caller: CallerContext,
+    base: Env = process.env,
+  ): Promise<Record<string, string>> {
+    if (!session?.source || !session.externalId || !session.sessionId) {
+      throw new TypeError("spawn env needs an explicit named session");
+    }
+    const child: Record<string, string> = {};
+    for (const [key, value] of Object.entries(base ?? {}))
+      if (value !== undefined) child[key] = value;
+    for (const key of Object.keys(child))
+      if (key === SESSION_ID_ENV || key.startsWith(PARENT_ENV_PREFIX))
+        delete child[key];
+    const trace = await this.sessionTrace(session);
+    if (!trace) return child;
+    if (!caller.agent_run_id) {
+      throw new TypeError(
+        "spawn env needs a caller with an agent_run_id when the daemon returned a trace position",
+      );
+    }
+    child[PARENT_INSTALLATION_ID_ENV] = trace.installationId;
+    child[PARENT_TRACE_SESSION_ID_ENV] = trace.traceSessionId;
+    child[PARENT_AGENT_RUN_ID_ENV] = caller.agent_run_id;
+    return child;
+  }
+
+  /**
+   * Resolve where the session's trace position is, reopening the session once
+   * when the daemon no longer knows it (as authorize does). `null` when the
+   * daemon returned no trace position: the harness runs unparented.
+   */
+  private async sessionTrace(
+    session: KeiProxySocketSession,
+  ): Promise<SessionTrace | null> {
+    for (let attempt = 0; attempt < 2; attempt++) {
+      let response: JsonObject;
+      try {
+        response = jsonObject(
+          await this.send("GET", "/v1/session", {
+            sessionId: session.sessionId,
+          }),
+        );
+      } catch (error) {
+        if (
+          attempt === 0 &&
+          error instanceof KeiProxySocketError &&
+          error.code === SESSION_NOT_FOUND
+        ) {
+          session = await this.reopen(session);
+          continue;
+        }
+        throw error;
+      }
+      return traceFromBody(response);
+    }
+    throw new KeiProxySocketError(
+      "proxy_error",
+      "socket spawn env failed closed",
+    );
+  }
+
   // Authorize --------------------------------------------------------------
 
   /**
@@ -323,17 +427,24 @@ export class KeiProxySocketAuthorizeClient {
       throw new TypeError("socket authorize needs an explicit named session");
     }
     if (Boolean(input.connectorId) !== Boolean(input.capability)) {
-      throw new TypeError("connectorId and capability must be provided together");
+      throw new TypeError(
+        "connectorId and capability must be provided together",
+      );
     }
     if (input.connectorId && !input.resource) {
-      throw new TypeError("an exact connector target requires a non-empty resource");
+      throw new TypeError(
+        "an exact connector target requires a non-empty resource",
+      );
     }
     const request: JsonObject = {
       schema: AUTHORIZE_REQUEST_SCHEMA,
       tool: input.tool,
     };
     if (input.connectorId)
-      request.connector = { connector_id: input.connectorId, capability: input.capability };
+      request.connector = {
+        connector_id: input.connectorId,
+        capability: input.capability,
+      };
     const optional: JsonObject = {
       action: input.action,
       resource: input.resource,
@@ -347,7 +458,8 @@ export class KeiProxySocketAuthorizeClient {
     for (const [key, value] of Object.entries(optional))
       if (value) request[key] = value;
     if (input.toolArgs !== undefined) request.tool_args = input.toolArgs;
-    if (input.toolContext !== undefined) request.tool_context = input.toolContext;
+    if (input.toolContext !== undefined)
+      request.tool_context = input.toolContext;
 
     for (let attempt = 0; attempt < 2; attempt++) {
       const sentTrace = setTrace(request, session, input);
@@ -404,10 +516,14 @@ export class KeiProxySocketAuthorizeClient {
     input: KeiProxySocketCredentialReleaseRequest,
   ): Promise<JsonObject> {
     if (!session?.source || !session.externalId || !session.sessionId) {
-      throw new TypeError("socket releaseCredential needs an explicit named session");
+      throw new TypeError(
+        "socket releaseCredential needs an explicit named session",
+      );
     }
     if (Boolean(input.connectorId) !== Boolean(input.capability)) {
-      throw new TypeError("connectorId and capability must be provided together");
+      throw new TypeError(
+        "connectorId and capability must be provided together",
+      );
     }
     if (!input.connectorId && (!input.tool || input.toolArgs === undefined)) {
       throw new TypeError(
@@ -419,7 +535,10 @@ export class KeiProxySocketAuthorizeClient {
       resource: input.resource,
     };
     if (input.connectorId)
-      request.connector = { connector_id: input.connectorId, capability: input.capability };
+      request.connector = {
+        connector_id: input.connectorId,
+        capability: input.capability,
+      };
     if (input.tool) request.tool = input.tool;
     const optional: JsonObject = {
       span_id: input.spanId,
@@ -431,7 +550,8 @@ export class KeiProxySocketAuthorizeClient {
     for (const [key, value] of Object.entries(optional))
       if (value) request[key] = value;
     if (input.toolArgs !== undefined) request.tool_args = input.toolArgs;
-    if (input.toolContext !== undefined) request.tool_context = input.toolContext;
+    if (input.toolContext !== undefined)
+      request.tool_context = input.toolContext;
 
     for (let attempt = 0; attempt < 2; attempt++) {
       const sentTrace = setTrace(request, session, input);
@@ -487,7 +607,10 @@ export class KeiProxySocketAuthorizeClient {
    */
   async agentConfig(): Promise<KeiProxyAgentConfig> {
     const body = jsonObject(await this.send("GET", "/v1/agent-config"));
-    if (body.schema !== AGENT_CONFIG_SCHEMA || !Array.isArray(body.connectors)) {
+    if (
+      body.schema !== AGENT_CONFIG_SCHEMA ||
+      !Array.isArray(body.connectors)
+    ) {
       throw new KeiProxySocketError(
         "malformed_response",
         "the daemon returned an invalid agent config",
@@ -507,7 +630,9 @@ export class KeiProxySocketAuthorizeClient {
     if (agentId) query.set("agent_id", agentId);
     if (profileId) query.set("profile_id", profileId);
     const suffix = query.size ? `?${query.toString()}` : "";
-    const body = jsonObject(await this.send("GET", `/v1/model-config${suffix}`));
+    const body = jsonObject(
+      await this.send("GET", `/v1/model-config${suffix}`),
+    );
     return withoutModelSecrets(body);
   }
 
@@ -516,7 +641,9 @@ export class KeiProxySocketAuthorizeClient {
     const query = new URLSearchParams();
     if (agentId) query.set("agent_id", agentId);
     const suffix = query.size ? `?${query.toString()}` : "";
-    const body = jsonObject(await this.send("GET", `/v1/model-profiles${suffix}`));
+    const body = jsonObject(
+      await this.send("GET", `/v1/model-profiles${suffix}`),
+    );
     if (!Array.isArray(body.model_profiles)) {
       throw new KeiProxySocketError(
         "malformed_response",
@@ -529,7 +656,10 @@ export class KeiProxySocketAuthorizeClient {
   }
 
   /** List advertised models, selecting via agent_id/profile_id query parameters. */
-  async listModels(agentId?: string, profileId?: string): Promise<JsonObject[]> {
+  async listModels(
+    agentId?: string,
+    profileId?: string,
+  ): Promise<JsonObject[]> {
     const query = new URLSearchParams();
     if (agentId) query.set("agent_id", agentId);
     if (profileId) query.set("profile_id", profileId);
@@ -627,11 +757,20 @@ export class KeiProxySocketAuthorizeClient {
    * Register an explicit tool manifest with the runtime over this socket.
    * v3 manifests are still accepted but deprecated; use v4.
    */
-  async registerToolManifest(manifest: ToolManifestV4 | ToolManifestV3): Promise<JsonObject> {
-    if (manifest.schema !== "kei.tool-manifest/v4" && manifest.schema !== "kei.tool-manifest/v3")
-      throw new Error("unsupported tool manifest schema: expected kei.tool-manifest/v4 or kei.tool-manifest/v3");
+  async registerToolManifest(
+    manifest: ToolManifestV4 | ToolManifestV3,
+  ): Promise<JsonObject> {
+    if (
+      manifest.schema !== "kei.tool-manifest/v4" &&
+      manifest.schema !== "kei.tool-manifest/v3"
+    )
+      throw new Error(
+        "unsupported tool manifest schema: expected kei.tool-manifest/v4 or kei.tool-manifest/v3",
+      );
     return jsonObject(
-      await this.send("POST", "/v1/tools:register", { body: manifest as unknown as JsonObject }),
+      await this.send("POST", "/v1/tools:register", {
+        body: manifest as unknown as JsonObject,
+      }),
     );
   }
 
@@ -729,9 +868,14 @@ export class KeiProxySocketAuthorizationClient implements KeiProxyAuthorizationC
    * @param client The socket client. Default: one configured from the environment.
    * @param agentId Optional host-selected agent, validated against runtime assignments.
    */
-  constructor(source: string, client?: KeiProxySocketAuthorizeClient, agentId?: string) {
+  constructor(
+    source: string,
+    client?: KeiProxySocketAuthorizeClient,
+    agentId?: string,
+  ) {
     if (!source.trim()) throw new TypeError("source must be non-empty");
-    if (agentId !== undefined && !agentId.trim()) throw new TypeError("agentId must be non-empty");
+    if (agentId !== undefined && !agentId.trim())
+      throw new TypeError("agentId must be non-empty");
     this.source = source;
     this.client = client ?? new KeiProxySocketAuthorizeClient();
     this.agentId = agentId;
@@ -820,7 +964,11 @@ class SocketTimeout extends Error {}
 class BodyTooLarge extends Error {}
 
 function sessionKey(identity: KeiProxySocketIdentity): string {
-  return JSON.stringify([identity.source, identity.externalId, identity.agentId ?? ""]);
+  return JSON.stringify([
+    identity.source,
+    identity.externalId,
+    identity.agentId ?? "",
+  ]);
 }
 
 function readBody(
@@ -878,6 +1026,55 @@ function transportError(
   );
 }
 
+/** Where the harness's records should land, as the daemon reported it. */
+export interface SessionTrace {
+  /** The runtime installation that spawned the harness. */
+  installationId: string;
+  /** The trace session the harness records into. */
+  traceSessionId: string;
+}
+
+/**
+ * Validate a `GET /v1/session` answer and return its trace position, or null
+ * when the daemon returned none. A position that is not an object, or that is
+ * missing either field, is malformed: kei-proxy ignores a partial parent set,
+ * so it must never be returned.
+ */
+function traceFromBody(body: JsonObject): SessionTrace | null {
+  if (
+    body.schema !== SESSION_SCHEMA ||
+    typeof body.session_id !== "string" ||
+    !body.session_id
+  ) {
+    throw new KeiProxySocketError(
+      "malformed_response",
+      "the daemon returned an invalid session",
+    );
+  }
+  const raw = body.trace;
+  if (raw === undefined || raw === null) return null;
+  if (!isObject(raw)) {
+    throw new KeiProxySocketError(
+      "malformed_response",
+      "the daemon returned an invalid session trace",
+    );
+  }
+  const installationId = raw.installation_id;
+  const traceSessionId = raw.trace_session_id;
+  if (
+    typeof installationId !== "string" ||
+    !installationId ||
+    typeof traceSessionId !== "string" ||
+    !traceSessionId
+  ) {
+    throw new KeiProxySocketError(
+      "malformed_response",
+      "the daemon returned an invalid session trace",
+    );
+  }
+  return { installationId, traceSessionId };
+}
+
 /**
  * Put the agent run in `request`, or remove it when `session` does not accept
  * trace, and return whether it is there. Runs before every attempt, because a
@@ -891,7 +1088,11 @@ function setTrace(
   delete request.trace;
   if (!run.agentRunId || !session.acceptsTrace) return false;
   request.trace = run.parentAgentRunId
-    ? { agent_run_id: run.agentRunId, parent_agent_run_id: run.parentAgentRunId, linkage: "sdk" }
+    ? {
+        agent_run_id: run.agentRunId,
+        parent_agent_run_id: run.parentAgentRunId,
+        linkage: "sdk",
+      }
     : { agent_run_id: run.agentRunId, linkage: "none" };
   return true;
 }

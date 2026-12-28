@@ -21,6 +21,9 @@ from haikeilabs.agentware.kei import (
     KeiProxySocketSession,
     select_authorization_client,
 )
+from haikeilabs.agentware.kei import (
+    runtime_socket as rs,
+)
 from haikeilabs.agentware.middleware.types import Action, CallerContext
 
 TOKEN = "kei_rt_unit-secret-token-0123456789"
@@ -375,10 +378,16 @@ async def test_authorize_serializes_run_trace() -> None:
     root = CallerContext()
     child = root.delegate()
     await client.authorize(session, tool="read", agent_run_id=root.agent_run_id)
-    await client.authorize(session, tool="read", agent_run_id=child.agent_run_id, parent_agent_run_id=root.agent_run_id)
+    await client.authorize(
+        session, tool="read", agent_run_id=child.agent_run_id, parent_agent_run_id=root.agent_run_id
+    )
     bodies = daemon.bodies("/v1/authorize")
     assert bodies[0]["trace"] == {"agent_run_id": root.agent_run_id, "linkage": "none"}
-    assert bodies[1]["trace"] == {"agent_run_id": child.agent_run_id, "parent_agent_run_id": root.agent_run_id, "linkage": "sdk"}
+    assert bodies[1]["trace"] == {
+        "agent_run_id": child.agent_run_id,
+        "parent_agent_run_id": root.agent_run_id,
+        "linkage": "sdk",
+    }
     assert "agent_run_id" not in bodies[1]
 
 
@@ -1135,3 +1144,214 @@ def test_an_explicit_service_principal_selects_the_socket_client() -> None:
 def test_service_principal_selection_refuses_ambiguity_and_no_socket(env: dict[str, str]) -> None:
     with pytest.raises(ValueError):
         select_authorization_client("openwebui", env=env)
+
+
+# SpawnEnv -------------------------------------------------------------------
+
+SPAWN_RUN_ID = "0198f6a2-4c1b-7d2e-9a5f-3b8c1d4e6f70"
+
+
+def _spawn_caller() -> CallerContext:
+    return CallerContext(user_id="ada", agent_run_id=SPAWN_RUN_ID)
+
+
+def _spawn_session() -> KeiProxySocketSession:
+    return KeiProxySocketSession("test", "ada", "sess-1")
+
+
+def _trace_body(session_id: str, trace_session_id: str) -> dict[str, Any]:
+    return {
+        "schema": "kei.session/v2",
+        "session_id": session_id,
+        "user_id": "u-ada",
+        "status": "linked",
+        "trace": {"installation_id": "inst-1", "trace_session_id": trace_session_id},
+    }
+
+
+def _session_not_found() -> httpx.Response:
+    return httpx.Response(
+        404,
+        json={
+            "error": {
+                "code": "session_not_found",
+                "message": "session_not_found",
+                "type": "runtime_error",
+            }
+        },
+    )
+
+
+def _answers(*answers: Answer) -> Callable[[httpx.Request], httpx.Response]:
+    """A route that answers with each answer in order, then repeats the last."""
+    queue = list(answers)
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        answer = queue.pop(0) if queue else answers[-1]
+        return _respond(answer, request)
+
+    return handle
+
+
+def test_spawn_env_adds_the_parent_variables_and_strips_the_session() -> None:
+    daemon = FakeDaemon()
+    daemon.routes[("GET", "/v1/session")] = _trace_body("sess-1", "t-sess-1")
+    client = daemon.client()
+    base = {
+        "PATH": "/usr/bin:/bin",
+        "HOME": "/home/ada",
+        "KEI_SESSION_ID": "ks-stale",
+        "KEI_PARENT_TRACE_SESSION_ID": "t-sess-0",
+        "KEI_RUNTIME_TOKEN": "kei_rt_canary-child",
+    }
+    env = asyncio.run(client.spawn_env(_spawn_session(), _spawn_caller(), base))
+    assert env == {
+        "PATH": "/usr/bin:/bin",
+        "HOME": "/home/ada",
+        "KEI_RUNTIME_TOKEN": "kei_rt_canary-child",
+        rs.PARENT_INSTALLATION_ID_ENV: "inst-1",
+        rs.PARENT_TRACE_SESSION_ID_ENV: "t-sess-1",
+        rs.PARENT_AGENT_RUN_ID_ENV: SPAWN_RUN_ID,
+    }
+    assert base["KEI_SESSION_ID"] == "ks-stale", "base must not be modified"
+    request = daemon.requests[-1]
+    assert (request.method, request.url.path) == ("GET", "/v1/session")
+    assert request.headers.get(rs.SESSION_HEADER) == "sess-1"
+    assert not request.read(), "the position request carries no body"
+
+
+def test_spawn_env_without_a_trace_position_adds_nothing() -> None:
+    daemon = FakeDaemon()
+    daemon.routes[("GET", "/v1/session")] = {
+        "schema": "kei.session/v2",
+        "session_id": "sess-1",
+        "user_id": "u-ada",
+        "status": "linked",
+    }
+    client = daemon.client()
+    env = asyncio.run(
+        client.spawn_env(
+            _spawn_session(),
+            _spawn_caller(),
+            {
+                "PATH": "/usr/bin:/bin",
+                "KEI_SESSION_ID": "ks-stale",
+                "KEI_PARENT_AGENT_RUN_ID": "stale-run",
+            },
+        )
+    )
+    assert env == {"PATH": "/usr/bin:/bin"}
+
+
+def test_spawn_env_reopens_an_expired_session_once() -> None:
+    daemon = FakeDaemon()
+    daemon.routes[("GET", "/v1/session")] = _answers(
+        _session_not_found(), _trace_body("sess-2", "t-sess-2")
+    )
+    client = daemon.client()
+    env = asyncio.run(
+        client.spawn_env(
+            _spawn_session(),
+            _spawn_caller(),
+            {"PATH": "/usr/bin:/bin", "KEI_SESSION_ID": "ks-stale"},
+        )
+    )
+    assert env == {
+        "PATH": "/usr/bin:/bin",
+        rs.PARENT_INSTALLATION_ID_ENV: "inst-1",
+        rs.PARENT_TRACE_SESSION_ID_ENV: "t-sess-2",
+        rs.PARENT_AGENT_RUN_ID_ENV: SPAWN_RUN_ID,
+    }
+    assert daemon.calls() == [
+        ("GET", "/v1/session"),
+        ("PUT", "/v1/session"),
+        ("GET", "/v1/session"),
+    ]
+
+
+def test_spawn_env_a_second_session_not_found_fails_closed() -> None:
+    daemon = FakeDaemon()
+    daemon.routes[("GET", "/v1/session")] = _answers(_session_not_found(), _session_not_found())
+    client = daemon.client()
+    with pytest.raises(KeiProxySocketError) as excinfo:
+        asyncio.run(client.spawn_env(_spawn_session(), _spawn_caller(), {"PATH": "/usr/bin:/bin"}))
+    assert excinfo.value.reason_class == "proxy_error"
+    assert excinfo.value.code == "session_not_found"
+
+
+def test_spawn_env_a_partial_trace_position_is_malformed() -> None:
+    daemon = FakeDaemon()
+    daemon.routes[("GET", "/v1/session")] = {
+        "schema": "kei.session/v2",
+        "session_id": "sess-1",
+        "trace": {"installation_id": "inst-1"},
+    }
+    client = daemon.client()
+    with pytest.raises(KeiProxySocketError) as excinfo:
+        asyncio.run(client.spawn_env(_spawn_session(), _spawn_caller(), {"PATH": "/usr/bin:/bin"}))
+    assert excinfo.value.reason_class == "malformed_response"
+
+
+def test_spawn_env_a_trace_that_is_not_an_object_is_malformed() -> None:
+    daemon = FakeDaemon()
+    daemon.routes[("GET", "/v1/session")] = {
+        "schema": "kei.session/v2",
+        "session_id": "sess-1",
+        "trace": "t-sess-1",
+    }
+    client = daemon.client()
+    with pytest.raises(KeiProxySocketError) as excinfo:
+        asyncio.run(client.spawn_env(_spawn_session(), _spawn_caller(), {"PATH": "/usr/bin:/bin"}))
+    assert excinfo.value.reason_class == "malformed_response"
+
+
+def test_spawn_env_without_a_caller_run_id_is_a_caller_error() -> None:
+    daemon = FakeDaemon()
+    daemon.routes[("GET", "/v1/session")] = _trace_body("sess-1", "t-sess-1")
+    client = daemon.client()
+    with pytest.raises(ValueError):
+        asyncio.run(
+            client.spawn_env(
+                _spawn_session(),
+                CallerContext(user_id="ada", agent_run_id=""),
+                {"PATH": "/usr/bin:/bin"},
+            )
+        )
+    assert ("GET", "/v1/session") in daemon.calls(), "the trace position is resolved first"
+
+
+def test_spawn_env_needs_an_explicit_named_session() -> None:
+    daemon = FakeDaemon()
+    client = daemon.client()
+    with pytest.raises(ValueError):
+        asyncio.run(
+            client.spawn_env(
+                KeiProxySocketSession("", "", ""), _spawn_caller(), {"PATH": "/usr/bin:/bin"}
+            )
+        )
+    assert daemon.calls() == []
+
+
+def test_spawn_env_nil_base_uses_the_process_environment(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("KEI_SESSION_ID", "ks-stale")
+    monkeypatch.setenv("SPAWN_ENV_PROBE", "1")
+    daemon = FakeDaemon()
+    daemon.routes[("GET", "/v1/session")] = _trace_body("sess-1", "t-sess-1")
+    client = daemon.client()
+    env = asyncio.run(client.spawn_env(_spawn_session(), _spawn_caller(), None))
+    assert env["SPAWN_ENV_PROBE"] == "1"
+    assert rs.SESSION_ID_ENV not in env
+    assert env[rs.PARENT_TRACE_SESSION_ID_ENV] == "t-sess-1"
+
+
+def test_spawn_env_does_not_mint_a_run() -> None:
+    daemon = FakeDaemon()
+    daemon.routes[("GET", "/v1/session")] = _trace_body("sess-1", "t-sess-1")
+    client = daemon.client()
+    caller = _spawn_caller()
+    first = asyncio.run(client.spawn_env(_spawn_session(), caller, {}))
+    second = asyncio.run(client.spawn_env(_spawn_session(), caller, {}))
+    assert first[rs.PARENT_AGENT_RUN_ID_ENV] == SPAWN_RUN_ID
+    assert second[rs.PARENT_AGENT_RUN_ID_ENV] == SPAWN_RUN_ID
+    assert caller.agent_run_id == SPAWN_RUN_ID, "the caller's own run is handed on unchanged"
+    assert caller.parent_agent_run_id == ""
