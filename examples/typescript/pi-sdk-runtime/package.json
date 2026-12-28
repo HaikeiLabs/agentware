@@ -14,9 +14,9 @@
     "runtime:assigned-model": "npm run build && node dist/runtime-assigned-model.js"
   },
   "dependencies": {
-    "@earendil-works/pi-coding-agent": "1.10.0",
+    "@earendil-works/pi-coding-agent": "1.12.0",
     "@haikeilabs/agentware": "file:../../../typescript",
-    "typebox": "1.4.9",
+    "typebox": "1.4.12",
     "yaml": "2.9.1"
   },
   "devDependencies": {
