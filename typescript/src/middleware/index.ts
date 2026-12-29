@@ -5,6 +5,12 @@ export type { DelegableCallerContext } from "./types.js";
 export { AuditedToolClient } from "./tool_client.js";
 export type { LocalPolicyEvaluator, AsyncToolExecutor, ToolExecution } from "./tool_client.js";
 export { PolicyEvaluator } from "./policy.js";
+export {
+  TranscriptRecorder,
+  DEFAULT_TRANSCRIPT_BUFFER_BYTES,
+  MAX_TRANSCRIPT_REQUEST_BYTES,
+} from "./transcript.js";
+export type { TranscriptTrace, TranscriptPusher } from "./transcript.js";
 export { Auditor, AuditRecord, InMemoryAuditor, AuditFilter } from "./audit.js";
 export {
   runInference,

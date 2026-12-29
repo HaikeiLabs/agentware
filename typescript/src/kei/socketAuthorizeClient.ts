@@ -753,6 +753,27 @@ export class KeiProxySocketAuthorizeClient {
     return body;
   }
 
+  /** Append SDK transcript records through C10's authenticated local route. */
+  async pushTranscriptRecords(
+    agentRunId: string,
+    records: Record<string, unknown>[],
+  ): Promise<void> {
+    if (
+      !/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(
+        agentRunId,
+      ) ||
+      records.length === 0
+    ) {
+      throw new TypeError(
+        "canonical agentRunId and transcript records are required",
+      );
+    }
+    const response = await this.send("POST", "/v1/transcript-records", {
+      body: { agent_run_id: agentRunId, records } as JsonObject,
+    });
+    checkStatus(response);
+  }
+
   /**
    * Register an explicit tool manifest with the runtime over this socket.
    * v3 manifests are still accepted but deprecated; use v4.

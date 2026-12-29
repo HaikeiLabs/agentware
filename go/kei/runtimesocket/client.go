@@ -296,6 +296,27 @@ func (c *Client) OpenSession(ctx context.Context, identity SessionIdentity) (Ses
 	return session, nil
 }
 
+// PushTranscriptRecords appends SDK transcript records through the authenticated
+// local serve socket. agentRunID and every record's trace.agent_run_id must
+// match; the daemon enforces that invariant again.
+func (c *Client) PushTranscriptRecords(ctx context.Context, agentRunID string, records []json.RawMessage) error {
+	if agentRunID == "" || len(records) == 0 {
+		return errors.New("agent_run_id and transcript records are required")
+	}
+	encodedRecords := make([]any, len(records))
+	for i, record := range records {
+		if !json.Valid(record) {
+			return errors.New("transcript record is not valid JSON")
+		}
+		encodedRecords[i] = json.RawMessage(record)
+	}
+	resp, err := c.send(ctx, http.MethodPost, "/v1/transcript-records", "", map[string]any{"agent_run_id": agentRunID, "records": encodedRecords}, c.timeout())
+	if err != nil {
+		return err
+	}
+	return resp.check()
+}
+
 // CloseSession ends session on the daemon. A session the daemon already ended
 // is not an error.
 func (c *Client) CloseSession(ctx context.Context, session Session) error {

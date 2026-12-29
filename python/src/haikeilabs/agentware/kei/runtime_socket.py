@@ -749,6 +749,23 @@ class KeiProxySocketAuthorizeClient:
             return {}
         return _json_object(response)
 
+    async def push_transcript_records(
+        self, agent_run_id: str, records: list[Mapping[str, Any]]
+    ) -> None:
+        """Append records through C10's authenticated local socket route."""
+        import uuid
+
+        if not isinstance(agent_run_id, str) or str(uuid.UUID(agent_run_id)) != agent_run_id:
+            raise ValueError("agent_run_id must be a canonical UUID")
+        if not records:
+            raise ValueError("transcript records are required")
+        response = await self._send(
+            "POST",
+            "/v1/transcript-records",
+            json_body={"agent_run_id": agent_run_id, "records": records},
+        )
+        _check_status(response)
+
     # Transport ------------------------------------------------------------
 
     def _client(self, timeout: float) -> httpx.AsyncClient:
