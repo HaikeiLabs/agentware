@@ -176,26 +176,33 @@ test("same-length compaction records the replacement snapshot", async () => {
   expect(JSON.stringify(records[4])).toContain("compacted summary");
 });
 
-test.each([400, 413])(
-  "C10 permanent HTTP %i rejects and drops the batch",
-  async (status) => {
-    const pusher = {
-      pushTranscriptRecords: jest.fn(async () => {
-        throw Object.assign(new Error("bad request"), { status });
-      }),
-    };
-    const recorder = new TranscriptRecorder(pusher, 4096, { warn: jest.fn() });
-    recorder.wrap(trace, backend).complete([]);
-    await recorder.flush_transcript();
-    expect(recorder.bufferedBytes).toBe(0);
-    expect(recorder.overflowCounts.permanent_rejection).toBe(2);
-  },
-);
-
-test.each([401, 503])("C10 HTTP %i remains retryable", async (status) => {
+test.each([
+  [400, "invalid_transcript_request"],
+  [413, "transcript_request_too_large"],
+  [409, "transcript_capture_disabled"],
+  [409, "transcript_capture_epoch_stale"],
+  [409, "transcript_session_closed"],
+])("C10 permanent HTTP %i (%s) rejects and drops the batch", async (status, code) => {
   const pusher = {
     pushTranscriptRecords: jest.fn(async () => {
-      throw Object.assign(new Error("runtime not ready"), { status });
+      throw Object.assign(new Error("permanent C10 response"), { status, code });
+    }),
+  };
+  const recorder = new TranscriptRecorder(pusher, 4096, { warn: jest.fn() });
+  recorder.wrap(trace, backend).complete([]);
+  await recorder.flush_transcript();
+  expect(recorder.bufferedBytes).toBe(0);
+  expect(recorder.overflowCounts.permanent_rejection).toBe(2);
+});
+
+test.each([
+  [401, "invalid_runtime_token"],
+  [503, "capture_unavailable"],
+  [409, "other_conflict"],
+])("C10 HTTP %i (%s) remains retryable", async (status, code) => {
+  const pusher = {
+    pushTranscriptRecords: jest.fn(async () => {
+      throw Object.assign(new Error("runtime not ready"), { status, code });
     }),
   };
   const recorder = new TranscriptRecorder(pusher, 4096, { warn: jest.fn() });
@@ -205,6 +212,33 @@ test.each([401, 503])("C10 HTTP %i remains retryable", async (status) => {
   );
   expect(recorder.bufferedBytes).toBeGreaterThan(0);
   await expect(recorder.close(10)).rejects.toThrow();
+});
+
+test("valid records after a typed C10 conflict still flush", async () => {
+  const badRun = trace.agent_run_id;
+  const goodRun = "0193f6a2-7c1f-7d10-8a11-2b3c4d5e6f71";
+  const pushedRuns: string[] = [];
+  const pusher = {
+    pushTranscriptRecords: jest.fn(async (runId: string) => {
+      pushedRuns.push(runId);
+      if (runId === badRun)
+        throw Object.assign(new Error("session closed"), {
+          status: 409,
+          code: "transcript_session_closed",
+        });
+    }),
+  };
+  const recorder = new TranscriptRecorder(pusher, 4096, { warn: jest.fn() });
+  recorder.record({ ...trace, agent_run_id: badRun }, 1, "agent", "message", {
+    text: "closed",
+  });
+  recorder.record({ ...trace, agent_run_id: goodRun }, 1, "agent", "message", {
+    text: "valid",
+  });
+  await recorder.flush_transcript();
+  expect(pushedRuns).toEqual([badRun, goodRun]);
+  expect(recorder.overflowCounts.permanent_rejection).toBe(1);
+  expect(recorder.bufferedBytes).toBe(0);
 });
 
 test("close respects deadline and accounts for buffered records", async () => {

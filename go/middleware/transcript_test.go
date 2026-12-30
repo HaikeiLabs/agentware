@@ -220,37 +220,82 @@ func TestTranscriptRecorderDetectsSameLengthCompaction(t *testing.T) {
 	}
 }
 
-type statusTranscriptError int
+type statusTranscriptError struct {
+	status int
+	code   string
+}
 
-func (statusTranscriptError) Error() string    { return "C10 transcript HTTP response" }
-func (e statusTranscriptError) GetStatus() int { return int(e) }
+func (statusTranscriptError) Error() string     { return "C10 transcript HTTP response" }
+func (e statusTranscriptError) GetStatus() int  { return e.status }
+func (e statusTranscriptError) GetCode() string { return e.code }
 
 func TestTranscriptRecorderClassifiesC10Statuses(t *testing.T) {
-	for _, status := range []int{400, 413} {
-		t.Run(fmt.Sprint(status), func(t *testing.T) {
-			r, _ := NewTranscriptRecorder(transcriptPushFunc(func(context.Context, string, []json.RawMessage) error { return statusTranscriptError(status) }), TranscriptRecorderOptions{MaxBytes: 4096})
+	permanent := []struct {
+		status int
+		code   string
+	}{
+		{status: 400},
+		{status: 413},
+		{status: 409, code: "transcript_capture_disabled"},
+		{status: 409, code: "transcript_capture_epoch_stale"},
+		{status: 409, code: "transcript_session_closed"},
+	}
+	for _, tc := range permanent {
+		t.Run(fmt.Sprintf("%d/%s", tc.status, tc.code), func(t *testing.T) {
+			calls := 0
+			r, _ := NewTranscriptRecorder(transcriptPushFunc(func(context.Context, string, []json.RawMessage) error {
+				calls++
+				return statusTranscriptError{status: tc.status, code: tc.code}
+			}), TranscriptRecorderOptions{MaxBytes: 4096})
 			backend, _ := r.WithTrace(TranscriptTrace{TraceSessionID: transcriptTestSession, AgentRunID: transcriptTestRun}, transcriptTestBackend{})
 			_, _ = backend.Complete(context.Background(), &llm.Request{})
 			if err := r.FlushTranscript(context.Background()); err != nil {
 				t.Fatal(err)
 			}
-			if r.BufferedBytes() != 0 || r.OverflowCounts()["permanent_rejection"] == 0 {
-				t.Fatalf("buffer=%d counts=%v", r.BufferedBytes(), r.OverflowCounts())
+			if r.BufferedBytes() != 0 || r.OverflowCounts()["permanent_rejection"] == 0 || calls == 0 {
+				t.Fatalf("buffer=%d counts=%v calls=%d", r.BufferedBytes(), r.OverflowCounts(), calls)
 			}
 		})
 	}
-	for _, status := range []int{401, 503} {
-		t.Run(fmt.Sprint(status), func(t *testing.T) {
-			r, _ := NewTranscriptRecorder(transcriptPushFunc(func(context.Context, string, []json.RawMessage) error { return statusTranscriptError(status) }), TranscriptRecorderOptions{MaxBytes: 4096})
+	for _, tc := range []statusTranscriptError{{status: 401}, {status: 503}, {status: 409, code: "other_conflict"}} {
+		t.Run(fmt.Sprintf("retryable/%d/%s", tc.status, tc.code), func(t *testing.T) {
+			r, _ := NewTranscriptRecorder(transcriptPushFunc(func(context.Context, string, []json.RawMessage) error { return tc }), TranscriptRecorderOptions{MaxBytes: 4096})
 			backend, _ := r.WithTrace(TranscriptTrace{TraceSessionID: transcriptTestSession, AgentRunID: transcriptTestRun}, transcriptTestBackend{})
 			_, _ = backend.Complete(context.Background(), &llm.Request{})
 			if err := r.FlushTranscript(context.Background()); err == nil {
-				t.Fatal("transient C10 response was swallowed")
+				t.Fatal("retryable C10 response was swallowed")
 			}
 			if r.BufferedBytes() == 0 {
-				t.Fatalf("status %d discarded buffered records", status)
+				t.Fatalf("status %d discarded buffered records", tc.status)
 			}
 		})
+	}
+}
+
+func TestTranscriptRecorderFlushesValidRecordsAfterTypedConflict(t *testing.T) {
+	badRun := transcriptTestRun
+	goodRun := "0193f6a2-7c1f-7d10-8a11-2b3c4d5e6f71"
+	var pushed []string
+	r, _ := NewTranscriptRecorder(transcriptPushFunc(func(_ context.Context, run string, _ []json.RawMessage) error {
+		pushed = append(pushed, run)
+		if run == badRun {
+			return statusTranscriptError{status: 409, code: "transcript_session_closed"}
+		}
+		return nil
+	}), TranscriptRecorderOptions{MaxBytes: 4096})
+	r.record(TranscriptTrace{TraceSessionID: transcriptTestSession, AgentRunID: badRun}, 1, "agent", "message", map[string]any{"text": "closed"}, "", "")
+	r.record(TranscriptTrace{TraceSessionID: transcriptTestSession, AgentRunID: goodRun}, 1, "agent", "message", map[string]any{"text": "valid"}, "", "")
+	if err := r.FlushTranscript(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if len(pushed) != 2 || pushed[0] != badRun || pushed[1] != goodRun {
+		t.Fatalf("push order=%v", pushed)
+	}
+	if got := r.OverflowCounts()["permanent_rejection"]; got != 1 {
+		t.Fatalf("permanent rejected records=%d, want 1", got)
+	}
+	if r.BufferedBytes() != 0 {
+		t.Fatalf("valid trailing records were not drained: %d bytes remain", r.BufferedBytes())
 	}
 }
 

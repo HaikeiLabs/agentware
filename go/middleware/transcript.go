@@ -431,9 +431,13 @@ func (r *TranscriptRecorder) FlushTranscript(ctx context.Context) error {
 		r.queue = r.queue[len(batch):]
 		r.mu.Unlock()
 		if err := r.pusher.PushTranscriptRecords(ctx, runID, batch); err != nil {
-			// C10 only defines 400/413 as permanent request errors; 401 and 503 can recover.
 			var status interface{ GetStatus() int }
-			if errors.As(err, &status) && (status.GetStatus() == 400 || status.GetStatus() == 413) {
+			var coded interface{ GetCode() string }
+			permanent := errors.As(err, &status) && (status.GetStatus() == 400 || status.GetStatus() == 413)
+			if errors.As(err, &status) && status.GetStatus() == 409 && errors.As(err, &coded) {
+				permanent = permanentTranscriptConflict(coded.GetCode())
+			}
+			if permanent {
 				r.mu.Lock()
 				r.used -= bytes
 				r.drop("permanent_rejection", uint64(len(batch)))
@@ -456,6 +460,15 @@ func (r *TranscriptRecorder) FlushTranscript(ctx context.Context) error {
 		r.used -= bytes
 		r.warnedOffline = false
 		r.mu.Unlock()
+	}
+}
+
+func permanentTranscriptConflict(code string) bool {
+	switch code {
+	case "transcript_capture_disabled", "transcript_capture_epoch_stale", "transcript_session_closed":
+		return true
+	default:
+		return false
 	}
 }
 

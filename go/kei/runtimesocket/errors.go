@@ -76,6 +76,9 @@ func (e *Error) Error() string {
 // GetStatus reports the HTTP status returned by the local daemon, if any.
 func (e *Error) GetStatus() int { return e.Status }
 
+// GetCode reports the typed daemon error code, if any.
+func (e *Error) GetCode() string { return e.Code }
+
 // Unwrap returns the refusal as an *evaluator.AuthorizeError, so
 // evaluator.KeiProxyEvaluator denies with this reason class.
 func (e *Error) Unwrap() error {

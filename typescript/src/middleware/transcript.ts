@@ -265,13 +265,25 @@ export class TranscriptRecorder {
         try {
           await this.pusher.pushTranscriptRecords(runId, batch);
         } catch (error) {
-          // C10 defines 400/413 as request errors; 401/503 can recover.
           const status =
             typeof error === "object" && error !== null && "status" in error
               ? Number((error as { status: unknown }).status)
               : 0;
+          const code =
+            typeof error === "object" && error !== null && "code" in error
+              ? String((error as { code: unknown }).code)
+              : "";
+          const permanentConflictCodes = new Set([
+            "transcript_capture_disabled",
+            "transcript_capture_epoch_stale",
+            "transcript_session_closed",
+          ]);
+          const permanent =
+            status === 400 ||
+            status === 413 ||
+            (status === 409 && permanentConflictCodes.has(code));
           if (this.closed) return;
-          if (status === 400 || status === 413) {
+          if (permanent) {
             this.inFlight -= reserved.length;
             this.used -= bytes;
             this.drop("permanent_rejection", reserved.length);

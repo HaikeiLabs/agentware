@@ -313,12 +313,21 @@ class TranscriptRecorder:
                 try:
                     await self._pusher.push_transcript_records(run_id, batch)
                 except BaseException as exc:
-                    # C10 defines 400/413 as request errors; 401/503 can recover.
                     status = getattr(exc, "status_code", 0)
+                    code = getattr(exc, "code", "")
+                    permanent = status in (400, 413) or (
+                        status == 409
+                        and code
+                        in {
+                            "transcript_capture_disabled",
+                            "transcript_capture_epoch_stale",
+                            "transcript_session_closed",
+                        }
+                    )
                     with self._lock:
                         if self._closed:
                             return
-                        if status in (400, 413):
+                        if permanent:
                             self._inflight -= len(batch_entries)
                             self._used -= total
                             self._drop("permanent_rejection", len(batch_entries))

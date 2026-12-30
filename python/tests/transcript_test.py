@@ -178,12 +178,20 @@ def test_same_length_compaction_is_recorded_as_new_snapshot():
     assert "compacted summary" in str(records[4])
 
 
-def test_c10_status_classification_drops_only_permanent_request_errors():
-    for status in (400, 413):
+def test_c10_status_classification_drops_only_typed_permanent_errors():
+    for status, code in (
+        (400, "invalid_transcript_request"),
+        (413, "transcript_request_too_large"),
+        (409, "transcript_capture_disabled"),
+        (409, "transcript_capture_epoch_stale"),
+        (409, "transcript_session_closed"),
+    ):
 
         class Rejecting(Pusher):
             async def push_transcript_records(self, run_id, records):
-                raise KeiProxySocketError("proxy_error", "C10 response", status_code=status)
+                raise KeiProxySocketError(
+                    "proxy_error", "C10 response", code=code, status_code=status
+                )
 
         recorder = TranscriptRecorder(Rejecting(), max_bytes=4096)
         recorder.wrap(TranscriptTrace(SESSION, RUN), Backend()).complete([])
@@ -191,11 +199,17 @@ def test_c10_status_classification_drops_only_permanent_request_errors():
         assert recorder.buffered_bytes == 0
         assert recorder.overflow_counts["permanent_rejection"] > 0
 
-    for status in (401, 503):
+    for status, code in (
+        (401, "invalid_runtime_token"),
+        (503, "capture_unavailable"),
+        (409, "other_conflict"),
+    ):
 
         class Transient(Pusher):
             async def push_transcript_records(self, run_id, records):
-                raise KeiProxySocketError("proxy_error", "C10 response", status_code=status)
+                raise KeiProxySocketError(
+                    "proxy_error", "C10 response", code=code, status_code=status
+                )
 
         recorder = TranscriptRecorder(Transient(), max_bytes=4096)
         recorder.wrap(TranscriptTrace(SESSION, RUN), Backend()).complete([])
@@ -204,12 +218,37 @@ def test_c10_status_classification_drops_only_permanent_request_errors():
         except KeiProxySocketError:
             pass
         else:
-            raise AssertionError(f"status {status} was not reported")
+            raise AssertionError(f"status {status}/{code} was not reported")
         assert recorder.buffered_bytes > 0
         try:
             asyncio.run(recorder.close(timeout=0.05))
         except KeiProxySocketError:
             pass
+
+
+def test_valid_records_after_typed_conflict_still_flush():
+    bad_run = RUN
+    good_run = "0193f6a2-7c1f-7d10-8a11-2b3c4d5e6f71"
+
+    class MixedPusher(Pusher):
+        async def push_transcript_records(self, run_id, records):
+            self.calls.append((run_id, records))
+            if run_id == bad_run:
+                raise KeiProxySocketError(
+                    "proxy_error",
+                    "C10 response",
+                    code="transcript_session_closed",
+                    status_code=409,
+                )
+
+    pusher = MixedPusher()
+    recorder = TranscriptRecorder(pusher, max_bytes=4096)
+    recorder._record(TranscriptTrace(SESSION, bad_run), 1, "agent", "message", {"text": "closed"})
+    recorder._record(TranscriptTrace(SESSION, good_run), 1, "agent", "message", {"text": "valid"})
+    asyncio.run(recorder.flush_transcript())
+    assert [run_id for run_id, _ in pusher.calls] == [bad_run, good_run]
+    assert recorder.overflow_counts["permanent_rejection"] == 1
+    assert recorder.buffered_bytes == 0
 
 
 def test_transcript_close_deadline_accounts_for_drops():
