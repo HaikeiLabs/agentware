@@ -50,7 +50,6 @@ type transcriptEntry struct {
 type TranscriptRecorder struct {
 	mu             sync.Mutex
 	flushMu        chan struct{}
-	trace          TranscriptTrace
 	pusher         TranscriptPusher
 	logger         *slog.Logger
 	maxBytes       int
@@ -315,10 +314,4 @@ func (r *TranscriptRecorder) Close(ctx context.Context) error {
 		r.used = 0
 	}
 	return err
-}
-
-// flush_transcript is the Python/TypeScript spelling; Go callers use
-// FlushTranscript to follow Go naming conventions.
-func (r *TranscriptRecorder) flush_transcript(ctx context.Context) error {
-	return r.FlushTranscript(ctx)
 }

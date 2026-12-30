@@ -1,6 +1,7 @@
 import asyncio
 import logging
 import threading
+import time
 
 import httpx
 
@@ -120,9 +121,14 @@ def test_transcript_close_deadline_accounts_for_drops():
 
     recorder = TranscriptRecorder(Stalled(), max_bytes=4096)
     recorder.wrap(TranscriptTrace(SESSION, RUN), Backend()).complete([])
+    started = time.monotonic()
     try:
         asyncio.run(recorder.close(timeout=0.01))
-    except TimeoutError:
+    except asyncio.TimeoutError:
         pass
+    else:
+        raise AssertionError("close unexpectedly succeeded against a stalled socket")
+    assert time.monotonic() - started < 1.0
     assert recorder.buffered_bytes == 0
     assert recorder.overflow_count > 0
+    assert recorder.overflow_counts["shutdown_deadline"] == 1
