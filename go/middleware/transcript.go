@@ -168,7 +168,8 @@ func (b *recordingBackend) Complete(ctx context.Context, req *llm.Request) (*llm
 	}
 	for _, m := range req.Messages[start:] {
 		b.seq++
-		b.recorder.record(b.trace, b.seq, string(m.Role), map[string]any{"text": m.Content, "tool_call_id": m.ToolCallID, "tool_calls": m.ToolCalls})
+		role, kind := transcriptRoleKind(m.Role, len(m.ToolCalls) > 0)
+		b.recorder.record(b.trace, b.seq, role, kind, map[string]any{"text": m.Content, "tool_call_id": m.ToolCallID, "tool_calls": m.ToolCalls})
 	}
 	b.mu.Unlock()
 	resp, err := b.Backend.Complete(ctx, req)
@@ -177,7 +178,8 @@ func (b *recordingBackend) Complete(ctx context.Context, req *llm.Request) (*llm
 	}
 	b.mu.Lock()
 	b.seq++
-	b.recorder.record(b.trace, b.seq, string(llm.RoleAssistant), map[string]any{"text": resp.Content, "tool_calls": resp.ToolCalls, "reasoning": resp.Reasoning})
+	role, kind := transcriptRoleKind(llm.RoleAssistant, len(resp.ToolCalls) > 0)
+	b.recorder.record(b.trace, b.seq, role, kind, map[string]any{"text": resp.Content, "tool_calls": resp.ToolCalls})
 	b.mu.Unlock()
 	return resp, nil
 }
@@ -199,7 +201,8 @@ func redactTranscriptValue(v any) any {
 	case map[string]any:
 		out := make(map[string]any, len(x))
 		for k, val := range x {
-			if strings.Contains(strings.ToLower(k), "metadata") {
+			lower := strings.ToLower(k)
+			if strings.Contains(lower, "metadata") || lower == "reasoning" || lower == "reasoning_content" || lower == "thinking" || lower == "thinking_content" || lower == "extended_thinking" {
 				continue
 			}
 			if sensitiveTranscriptKey(k) {
@@ -219,6 +222,24 @@ func redactTranscriptValue(v any) any {
 		return v
 	}
 }
+func transcriptRoleKind(role llm.Role, hasToolCalls bool) (string, string) {
+	switch role {
+	case llm.RoleSystem:
+		return "system", "message"
+	case llm.RoleUser:
+		return "human", "message"
+	case llm.RoleTool:
+		return "tool", "tool_result"
+	case llm.RoleAssistant:
+		if hasToolCalls {
+			return "agent", "tool_call"
+		}
+		return "agent", "message"
+	default:
+		return "other", "event"
+	}
+}
+
 func sensitiveTranscriptKey(k string) bool {
 	k = strings.ToLower(k)
 	for _, part := range []string{"token", "secret", "password", "api_key", "apikey", "authorization", "credential"} {
@@ -229,7 +250,7 @@ func sensitiveTranscriptKey(k string) bool {
 	return false
 }
 
-func (r *TranscriptRecorder) record(trace TranscriptTrace, seq uint64, role string, native map[string]any) {
+func (r *TranscriptRecorder) record(trace TranscriptTrace, seq uint64, role, kind string, native map[string]any) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if r.closed || r.maxBytes == 0 {
@@ -245,7 +266,7 @@ func (r *TranscriptRecorder) record(trace TranscriptTrace, seq uint64, role stri
 		r.drop("encoding_error")
 		return
 	}
-	record := map[string]any{"v": 1, "trace": trace, "source_id": transcriptSourcePrefix + trace.AgentRunID, "record_seq": seq, "observed_at": nil, "harness_kind": "custom", "role": role, "kind": "message", "native": redactTranscriptValue(nativeValue)}
+	record := map[string]any{"v": 1, "trace": trace, "source_id": transcriptSourcePrefix + trace.AgentRunID, "record_seq": seq, "observed_at": nil, "harness_kind": "sdk", "role": role, "kind": kind, "native": redactTranscriptValue(nativeValue)}
 	data, err := json.Marshal(record)
 	if err != nil {
 		r.drop("encoding_error")

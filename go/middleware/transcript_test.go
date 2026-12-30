@@ -75,8 +75,8 @@ func TestTranscriptRecorderCapturesAndFlushesWithTraceRedaction(t *testing.T) {
 		t.Fatalf("batches=%d records=%d", len(batches), len(batches[0]))
 	}
 	joined := string(batches[0][1])
-	if !containsAll(joined, "\"trace_session_id\"", "\"agent_run_id\"", "[REDACTED]", "\"reasoning\"") {
-		t.Fatalf("record missing identity or redaction: %s", joined)
+	if !containsAll(joined, "\"trace_session_id\"", "\"agent_run_id\"", "\"harness_kind\":\"sdk\"", "\"role\":\"agent\"", "[REDACTED]") || strings.Contains(joined, "reasoning") {
+		t.Fatalf("record missing identity/redaction or retained reasoning: %s", joined)
 	}
 }
 func containsAll(s string, parts ...string) bool {

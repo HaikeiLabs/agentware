@@ -133,7 +133,9 @@ def test_cumulative_histories_record_only_new_messages():
     asyncio.run(recorder.flush_transcript())
     records = pusher.calls[0][1]
     assert [record["record_seq"] for record in records] == [1, 2, 3, 4, 5]
-    assert sum(record["role"] == "user" for record in records) == 2
+    assert sum(record["role"] == "human" for record in records) == 2
+    assert all(record["harness_kind"] == "sdk" for record in records)
+    assert "reasoning" not in str(records)
 
 
 def test_permanent_c10_rejection_drops_batch():

@@ -50,7 +50,18 @@ function safe(value: unknown): unknown {
   if (value && typeof value === "object") {
     const out: Record<string, unknown> = {};
     for (const [key, item] of Object.entries(value)) {
-      if (key.toLowerCase().includes("metadata")) continue;
+      const lower = key.toLowerCase();
+      if (
+        lower.includes("metadata") ||
+        [
+          "reasoning",
+          "reasoning_content",
+          "thinking",
+          "thinking_content",
+          "extended_thinking",
+        ].includes(lower)
+      )
+        continue;
       out[key] = secretKeys.some((part) => key.toLowerCase().includes(part))
         ? "[REDACTED]"
         : safe(item);
@@ -58,6 +69,15 @@ function safe(value: unknown): unknown {
     return out;
   }
   return value;
+}
+
+function roleKind(role: string, hasToolCalls = false): [string, string] {
+  if (role === "system") return ["system", "message"];
+  if (role === "user") return ["human", "message"];
+  if (role === "tool") return ["tool", "tool_result"];
+  if (role === "assistant")
+    return ["agent", hasToolCalls ? "tool_call" : "message"];
+  return ["other", "event"];
 }
 
 function validUUID(value: string): boolean {
@@ -86,7 +106,8 @@ export class TranscriptRecorder {
     private readonly logger: Pick<Console, "warn"> = console,
   ) {
     const configured = process.env.KEI_TRANSCRIPT_BUFFER_BYTES;
-    if (configured !== undefined && /^\d+$/.test(configured)) maxBytes = Number(configured);
+    if (configured !== undefined && /^\d+$/.test(configured))
+      maxBytes = Number(configured);
     this.maxBytes = maxBytes;
     if (!pusher)
       throw new TypeError(
@@ -127,6 +148,7 @@ export class TranscriptRecorder {
     trace: TranscriptTrace,
     seq: number,
     role: string,
+    kind: string,
     native: Record<string, unknown>,
   ): void {
     if (this.maxBytes === 0 || this.closed || this.closing) return;
@@ -139,9 +161,9 @@ export class TranscriptRecorder {
         source_id: `sdk:${trace.agent_run_id}`,
         record_seq: seq,
         observed_at: null,
-        harness_kind: "custom",
+        harness_kind: "sdk",
         role,
-        kind: "message",
+        kind,
         native: safe(native),
       };
       size = Buffer.byteLength(JSON.stringify(record), "utf8") + 1;
@@ -225,9 +247,10 @@ export class TranscriptRecorder {
         try {
           await this.pusher.pushTranscriptRecords(runId, batch);
         } catch (error) {
-          const status = typeof error === "object" && error !== null && "status" in error
-            ? Number((error as { status: unknown }).status)
-            : 0;
+          const status =
+            typeof error === "object" && error !== null && "status" in error
+              ? Number((error as { status: unknown }).status)
+              : 0;
           if (this.closed) return;
           if (status === 400 || status === 413) {
             this.inFlight -= reserved.length;
@@ -289,17 +312,25 @@ class RecordingBackend implements Backend {
   complete(messages: Message[], tools?: ToolDefinition[]): Response {
     const start = messages.length < this.seen ? 0 : this.seen;
     this.seen = messages.length;
-    for (const message of messages.slice(start))
-      this.recorder.record(this.trace, ++this.seq, message.role, {
+    for (const message of messages.slice(start)) {
+      const [role, kind] = roleKind(
+        message.role,
+        Boolean(message.tool_calls?.length),
+      );
+      this.recorder.record(this.trace, ++this.seq, role, kind, {
         text: message.content,
         tool_call_id: message.tool_call_id,
         tool_calls: message.tool_calls,
       });
+    }
     const response = this.backend.complete(messages, tools);
-    this.recorder.record(this.trace, ++this.seq, "assistant", {
+    const [role, kind] = roleKind(
+      "assistant",
+      Boolean(response.tool_calls?.length),
+    );
+    this.recorder.record(this.trace, ++this.seq, role, kind, {
       text: response.content,
       tool_calls: response.tool_calls,
-      reasoning: response.reasoning,
     });
     return response;
   }

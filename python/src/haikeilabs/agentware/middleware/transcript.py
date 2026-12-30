@@ -58,6 +58,18 @@ _SECRET_PATTERNS = (
 _SECRET_KEYS = ("token", "secret", "password", "api_key", "apikey", "authorization", "credential")
 
 
+def _role_kind(role: str, has_tool_calls: bool = False) -> tuple[str, str]:
+    if role == "system":
+        return "system", "message"
+    if role == "user":
+        return "human", "message"
+    if role == "tool":
+        return "tool", "tool_result"
+    if role == "assistant":
+        return "agent", "tool_call" if has_tool_calls else "message"
+    return "other", "event"
+
+
 def _safe(value: Any) -> Any:
     if hasattr(value, "__dataclass_fields__"):
         value = asdict(value)
@@ -69,7 +81,13 @@ def _safe(value: Any) -> Any:
         out = {}
         for key, item in value.items():
             k = str(key)
-            if "metadata" in k.lower():
+            if "metadata" in k.lower() or k.lower() in {
+                "reasoning",
+                "reasoning_content",
+                "thinking",
+                "thinking_content",
+                "extended_thinking",
+            }:
                 continue
             out[k] = (
                 "[REDACTED]" if any(part in k.lower() for part in _SECRET_KEYS) else _safe(item)
@@ -124,7 +142,9 @@ class TranscriptRecorder:
         self._overflow += count
         self._overflow_counts[reason] = self._overflow_counts.get(reason, 0) + count
 
-    def _record(self, trace: TranscriptTrace, seq: int, role: str, native: dict[str, Any]) -> None:
+    def _record(
+        self, trace: TranscriptTrace, seq: int, role: str, kind: str, native: dict[str, Any]
+    ) -> None:
         if self._max_bytes == 0:
             return
         with self._lock:
@@ -144,9 +164,9 @@ class TranscriptRecorder:
                     "source_id": f"sdk:{trace.agent_run_id}",
                     "record_seq": seq,
                     "observed_at": None,
-                    "harness_kind": "custom",
+                    "harness_kind": "sdk",
                     "role": role,
-                    "kind": "message",
+                    "kind": kind,
                     "native": _safe(native),
                 }
                 encoded = json.dumps(record, separators=(",", ":"), ensure_ascii=False)
@@ -276,10 +296,12 @@ class RecordingBackend:
             self._seen = len(messages)
             for message in messages[start:]:
                 self._seq += 1
+                role, kind = _role_kind(message.role.value, bool(message.tool_calls))
                 self._recorder._record(
                     self._trace,
                     self._seq,
-                    message.role.value,
+                    role,
+                    kind,
                     {
                         "text": message.content,
                         "tool_call_id": message.tool_call_id,
@@ -293,14 +315,15 @@ class RecordingBackend:
         )
         with self._record_lock:
             self._seq += 1
+            role, kind = _role_kind("assistant", bool(response.tool_calls))
             self._recorder._record(
                 self._trace,
                 self._seq,
-                "assistant",
+                role,
+                kind,
                 {
                     "text": response.content,
                     "tool_calls": response.tool_calls,
-                    "reasoning": response.reasoning,
                 },
             )
         return response

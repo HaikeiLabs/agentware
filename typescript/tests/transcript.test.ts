@@ -28,9 +28,18 @@ const backend: Backend = {
 };
 
 test("refuses missing or inconsistent ADR-054 identity", () => {
-  const recorder = new TranscriptRecorder({ pushTranscriptRecords: jest.fn(async () => undefined) });
-  expect(() => recorder.wrap({ ...trace, trace_session_id: "unknown" }, backend)).toThrow("canonical ADR-054");
-  expect(() => recorder.wrap({ ...trace, parent_agent_run_id: "0193f6a2-7c1f-7d10-8a11-2b3c4d5e6f70" }, backend)).toThrow("linkage must match");
+  const recorder = new TranscriptRecorder({
+    pushTranscriptRecords: jest.fn(async () => undefined),
+  });
+  expect(() =>
+    recorder.wrap({ ...trace, trace_session_id: "unknown" }, backend),
+  ).toThrow("canonical ADR-054");
+  expect(() =>
+    recorder.wrap(
+      { ...trace, parent_agent_run_id: "0193f6a2-7c1f-7d10-8a11-2b3c4d5e6f70" },
+      backend,
+    ),
+  ).toThrow("linkage must match");
 });
 
 test("records redacted messages, warns once offline, and recovers on flush", async () => {
@@ -91,16 +100,21 @@ test("cumulative histories record only new messages and retain monotonic per-run
     { role: "user", content: "second" },
   ]);
   await recorder.flush_transcript();
-  const records = pusher.pushTranscriptRecords.mock.calls.flatMap((call) => call[1]);
+  const records = pusher.pushTranscriptRecords.mock.calls.flatMap(
+    (call) => call[1],
+  );
   expect(records.map((record) => record.record_seq)).toEqual([1, 2, 3, 4, 5]);
-  expect(records.filter((record) => record.role === "user")).toHaveLength(2);
+  expect(records.filter((record) => record.role === "human")).toHaveLength(2);
+  expect(records.every((record) => record.harness_kind === "sdk")).toBe(true);
+  expect(JSON.stringify(records)).not.toContain("reasoning");
 });
 
 test("permanent C10 request rejection drops only the rejected batch", async () => {
   let rejected = true;
   const pusher = {
     pushTranscriptRecords: jest.fn(async () => {
-      if (rejected) throw Object.assign(new Error("bad request"), { status: 400 });
+      if (rejected)
+        throw Object.assign(new Error("bad request"), { status: 400 });
     }),
   };
   const recorder = new TranscriptRecorder(pusher, 4096, { warn: jest.fn() });
