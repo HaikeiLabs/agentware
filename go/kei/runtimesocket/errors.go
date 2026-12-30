@@ -61,6 +61,7 @@ type Error struct {
 	Class  evaluator.ReasonClass
 	Detail string
 	Code   string
+	Status int
 
 	// cause is a transport or context error kept for errors.Is; its text is
 	// never part of Error().
@@ -71,6 +72,9 @@ type Error struct {
 func (e *Error) Error() string {
 	return fmt.Sprintf("kei-proxy %s: %s", e.Class, e.Detail)
 }
+
+// GetStatus reports the HTTP status returned by the local daemon, if any.
+func (e *Error) GetStatus() int { return e.Status }
 
 // Unwrap returns the refusal as an *evaluator.AuthorizeError, so
 // evaluator.KeiProxyEvaluator denies with this reason class.
@@ -127,7 +131,7 @@ func statusError(status int, code string) *Error {
 	if code != "" {
 		what += " (" + code + ")"
 	}
-	return &Error{Class: evaluator.ReasonProxyError, Detail: what, Code: code}
+	return &Error{Class: evaluator.ReasonProxyError, Detail: what, Code: code, Status: status}
 }
 
 // errorCode extracts the daemon's {"error": {"code"}}, {"error": "code"} or

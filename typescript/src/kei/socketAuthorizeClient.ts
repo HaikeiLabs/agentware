@@ -118,11 +118,13 @@ type JsonObject = Record<string, unknown>;
  */
 export class KeiProxySocketError extends KeiProxyAuthorizeError {
   readonly code: string;
+  readonly status: number;
 
-  constructor(reasonClass: KeiProxyReasonClass, detail: string, code = "") {
+  constructor(reasonClass: KeiProxyReasonClass, detail: string, code = "", status = 0) {
     super(reasonClass, detail);
     this.name = "KeiProxySocketError";
     this.code = code;
+    this.status = status;
   }
 }
 
@@ -364,7 +366,7 @@ export class KeiProxySocketAuthorizeClient {
     for (const key of Object.keys(child))
       if (key === SESSION_ID_ENV || key.startsWith(PARENT_ENV_PREFIX))
         delete child[key];
-    const trace = await this.sessionTrace(session);
+    const trace = await this.resolveSessionTrace(session);
     if (!trace) return child;
     if (!caller.agent_run_id) {
       throw new TypeError(
@@ -382,7 +384,8 @@ export class KeiProxySocketAuthorizeClient {
    * when the daemon no longer knows it (as authorize does). `null` when the
    * daemon returned no trace position: the harness runs unparented.
    */
-  private async sessionTrace(
+  /** Return the canonical trace identity assigned to a runtime session. */
+  async resolveSessionTrace(
     session: KeiProxySocketSession,
   ): Promise<SessionTrace | null> {
     for (let attempt = 0; attempt < 2; attempt++) {
@@ -753,6 +756,27 @@ export class KeiProxySocketAuthorizeClient {
     return body;
   }
 
+  /** Append SDK transcript records through C10's authenticated local route. */
+  async pushTranscriptRecords(
+    agentRunId: string,
+    records: Record<string, unknown>[],
+  ): Promise<void> {
+    if (
+      !/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(
+        agentRunId,
+      ) ||
+      records.length === 0
+    ) {
+      throw new TypeError(
+        "canonical agentRunId and transcript records are required",
+      );
+    }
+    const response = await this.send("POST", "/v1/transcript-records", {
+      body: { agent_run_id: agentRunId, records } as JsonObject,
+    });
+    checkStatus(response);
+  }
+
   /**
    * Register an explicit tool manifest with the runtime over this socket.
    * v3 manifests are still accepted but deprecated; use v4.
@@ -1118,6 +1142,7 @@ function statusError(status: number, code: string): KeiProxySocketError {
     "proxy_error",
     code ? `${what} (${code})` : what,
     code,
+    status,
   );
 }
 

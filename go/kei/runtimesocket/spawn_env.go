@@ -83,7 +83,7 @@ func (c *Client) SpawnEnv(ctx context.Context, session Session, caller middlewar
 			delete(child, k)
 		}
 	}
-	trace, err := c.sessionTrace(ctx, session)
+	trace, err := c.ResolveSessionTrace(ctx, session)
 	if err != nil {
 		return nil, err
 	}
@@ -103,7 +103,8 @@ func (c *Client) SpawnEnv(ctx context.Context, session Session, caller middlewar
 // reopening the session once when the daemon no longer knows it (as authorize
 // does). A nil trace with no error means the daemon returned no trace
 // position: the harness runs unparented.
-func (c *Client) sessionTrace(ctx context.Context, session Session) (*SessionTrace, error) {
+// ResolveSessionTrace returns the canonical trace identity assigned to a runtime session.
+func (c *Client) ResolveSessionTrace(ctx context.Context, session Session) (*SessionTrace, error) {
 	for attempt := 0; attempt < 2; attempt++ {
 		resp, err := c.send(ctx, "GET", "/v1/session", session.SessionID, nil, c.timeout())
 		if err != nil {

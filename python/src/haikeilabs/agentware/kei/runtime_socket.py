@@ -132,9 +132,12 @@ class KeiProxySocketError(KeiProxyAuthorizeError):
     ``invalid_runtime_token`` or ``session_not_found``.
     """
 
-    def __init__(self, reason_class: str, detail: str, code: str = "") -> None:
+    def __init__(
+        self, reason_class: str, detail: str, code: str = "", status_code: int = 0
+    ) -> None:
         super().__init__(reason_class, detail)
         self.code = code
+        self.status_code = status_code
 
 
 @dataclass(frozen=True)
@@ -395,7 +398,7 @@ class KeiProxySocketAuthorizeClient:
         child: dict[str, str] = dict(os.environ) if base is None else dict(base)
         for key in [k for k in child if k == SESSION_ID_ENV or k.startswith(PARENT_ENV_PREFIX)]:
             del child[key]
-        trace = await self._session_trace(session)
+        trace = await self.resolve_session_trace(session)
         if trace is None:
             return child
         if not caller.agent_run_id:
@@ -407,11 +410,11 @@ class KeiProxySocketAuthorizeClient:
         child[PARENT_AGENT_RUN_ID_ENV] = caller.agent_run_id
         return child
 
-    async def _session_trace(self, session: KeiProxySocketSession) -> SessionTrace | None:
-        """Resolve where the session's trace position is, reopening once when lost.
+    async def resolve_session_trace(self, session: KeiProxySocketSession) -> SessionTrace | None:
+        """Return the canonical session trace position, if the daemon has one.
 
-        ``None`` when the daemon returned no trace position: the harness runs
-        unparented.
+        ``None`` means the daemon returned no trace position and the harness
+        runs unparented.
         """
 
         def call(session_id: str) -> Awaitable[httpx.Response]:
@@ -748,6 +751,23 @@ class KeiProxySocketAuthorizeClient:
         if not response.content:
             return {}
         return _json_object(response)
+
+    async def push_transcript_records(
+        self, agent_run_id: str, records: list[Mapping[str, Any]]
+    ) -> None:
+        """Append records through C10's authenticated local socket route."""
+        import uuid
+
+        if not isinstance(agent_run_id, str) or str(uuid.UUID(agent_run_id)) != agent_run_id:
+            raise ValueError("agent_run_id must be a canonical UUID")
+        if not records:
+            raise ValueError("transcript records are required")
+        response = await self._send(
+            "POST",
+            "/v1/transcript-records",
+            json_body={"agent_run_id": agent_run_id, "records": records},
+        )
+        _check_status(response)
 
     # Transport ------------------------------------------------------------
 
@@ -1108,7 +1128,7 @@ def _needs_reopen(exc: KeiProxySocketError, sent_trace: bool) -> bool:
 
 def _status_error(status: int, code: str) -> KeiProxySocketError:
     what = "runtime authentication failed" if status == 401 else f"the daemon answered {status}"
-    return KeiProxySocketError("proxy_error", f"{what} ({code})" if code else what, code)
+    return KeiProxySocketError("proxy_error", f"{what} ({code})" if code else what, code, status)
 
 
 def _error_code(response: httpx.Response) -> str:
