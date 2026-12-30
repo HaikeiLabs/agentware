@@ -1,0 +1,9 @@
+{
+  "v": 1,
+  "harness_kind": "sdk",
+  "role": "agent",
+  "kind": "tool_call",
+  "tool_name": "lookup",
+  "tool_use_id": "call-1",
+  "observed_at": null
+}

@@ -4,6 +4,9 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"os"
+	"reflect"
 	"strings"
 	"sync"
 	"testing"
@@ -22,7 +25,7 @@ func (f transcriptPushFunc) PushTranscriptRecords(ctx context.Context, run strin
 type transcriptTestBackend struct{}
 
 func (transcriptTestBackend) Complete(_ context.Context, req *llm.Request) (*llm.Response, error) {
-	return &llm.Response{Content: "response", Reasoning: "private reasoning", ToolCalls: []llm.ToolCall{{Name: "lookup", Args: map[string]any{"token": "secret-value"}}}}, nil
+	return &llm.Response{Content: "response", Reasoning: "private reasoning", ToolCalls: []llm.ToolCall{{ID: "call-1", Name: "lookup", Args: map[string]any{"token": "secret-value"}}}}, nil
 }
 func (transcriptTestBackend) SupportsNativeToolCalling() bool { return true }
 func (transcriptTestBackend) ModelName() string               { return "test" }
@@ -71,12 +74,29 @@ func TestTranscriptRecorderCapturesAndFlushesWithTraceRedaction(t *testing.T) {
 	if err := r.FlushTranscript(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	if len(batches) != 1 || len(batches[0]) != 2 {
+	if len(batches) != 1 || len(batches[0]) != 3 {
 		t.Fatalf("batches=%d records=%d", len(batches), len(batches[0]))
 	}
-	joined := string(batches[0][1])
-	if !containsAll(joined, "\"trace_session_id\"", "\"agent_run_id\"", "\"harness_kind\":\"sdk\"", "\"role\":\"agent\"", "[REDACTED]") || strings.Contains(joined, "reasoning") {
-		t.Fatalf("record missing identity/redaction or retained reasoning: %s", joined)
+	joined := string(batches[0][1]) + string(batches[0][2])
+	var actual map[string]any
+	if err := json.Unmarshal(batches[0][2], &actual); err != nil {
+		t.Fatal(err)
+	}
+	goldenBytes, err := os.ReadFile("../../fixtures/kei/transcript-sdk-tool-call-v1.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var golden map[string]any
+	if err := json.Unmarshal(goldenBytes, &golden); err != nil {
+		t.Fatal(err)
+	}
+	for key, expected := range golden {
+		if !reflect.DeepEqual(actual[key], expected) {
+			t.Errorf("golden field %s = %#v, want %#v", key, actual[key], expected)
+		}
+	}
+	if !containsAll(joined, "\"trace_session_id\"", "\"agent_run_id\"", "\"harness_kind\":\"sdk\"", "\"role\":\"agent\"", "\"role\":\"reasoning\"", "private reasoning", "\"kind\":\"tool_call\"", "\"tool_name\":\"lookup\"", "\"tool_use_id\":\"call-1\"", "[REDACTED]") {
+		t.Fatalf("record missing identity, reasoning, or redaction: %s", joined)
 	}
 }
 func containsAll(s string, parts ...string) bool {
@@ -164,8 +184,8 @@ func TestTranscriptRecorderDoesNotDuplicateCumulativeHistory(t *testing.T) {
 	_, _ = backend.Complete(context.Background(), &llm.Request{Messages: []llm.Message{{Role: llm.RoleUser, Content: "first"}, {Role: llm.RoleAssistant, Content: "done"}, {Role: llm.RoleUser, Content: "second"}}})
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if len(r.queue) != 5 {
-		t.Fatalf("records=%d, want 5", len(r.queue))
+	if len(r.queue) != 7 {
+		t.Fatalf("records=%d, want 7", len(r.queue))
 	}
 	for i, entry := range r.queue {
 		var record struct {
@@ -180,20 +200,80 @@ func TestTranscriptRecorderDoesNotDuplicateCumulativeHistory(t *testing.T) {
 	}
 }
 
-type permanentTranscriptError struct{}
-
-func (permanentTranscriptError) Error() string  { return "bad transcript request" }
-func (permanentTranscriptError) GetStatus() int { return 400 }
-
-func TestTranscriptRecorderDropsC10PermanentRejection(t *testing.T) {
-	r, _ := NewTranscriptRecorder(transcriptPushFunc(func(context.Context, string, []json.RawMessage) error { return permanentTranscriptError{} }), TranscriptRecorderOptions{MaxBytes: 4096})
+func TestTranscriptRecorderDetectsSameLengthCompaction(t *testing.T) {
+	var records []json.RawMessage
+	r, _ := NewTranscriptRecorder(transcriptPushFunc(func(_ context.Context, _ string, batch []json.RawMessage) error {
+		records = append(records, batch...)
+		return nil
+	}), TranscriptRecorderOptions{MaxBytes: 8192})
 	backend, _ := r.WithTrace(TranscriptTrace{TraceSessionID: transcriptTestSession, AgentRunID: transcriptTestRun}, transcriptTestBackend{})
-	_, _ = backend.Complete(context.Background(), &llm.Request{})
+	_, _ = backend.Complete(context.Background(), &llm.Request{Messages: []llm.Message{{Role: llm.RoleUser, Content: "before"}, {Role: llm.RoleAssistant, Content: "stable"}}})
+	_, _ = backend.Complete(context.Background(), &llm.Request{Messages: []llm.Message{{Role: llm.RoleUser, Content: "compacted summary"}, {Role: llm.RoleAssistant, Content: "stable"}}})
 	if err := r.FlushTranscript(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	if r.BufferedBytes() != 0 || r.OverflowCounts()["permanent_rejection"] != 1 {
-		t.Fatalf("buffer=%d counts=%v", r.BufferedBytes(), r.OverflowCounts())
+	if len(records) != 8 {
+		t.Fatalf("records=%d, want 8", len(records))
+	}
+	if !strings.Contains(string(records[4]), "compacted summary") {
+		t.Fatalf("same-length compaction was not captured: %s", records[4])
+	}
+}
+
+type statusTranscriptError int
+
+func (statusTranscriptError) Error() string    { return "C10 transcript HTTP response" }
+func (e statusTranscriptError) GetStatus() int { return int(e) }
+
+func TestTranscriptRecorderClassifiesC10Statuses(t *testing.T) {
+	for _, status := range []int{400, 413} {
+		t.Run(fmt.Sprint(status), func(t *testing.T) {
+			r, _ := NewTranscriptRecorder(transcriptPushFunc(func(context.Context, string, []json.RawMessage) error { return statusTranscriptError(status) }), TranscriptRecorderOptions{MaxBytes: 4096})
+			backend, _ := r.WithTrace(TranscriptTrace{TraceSessionID: transcriptTestSession, AgentRunID: transcriptTestRun}, transcriptTestBackend{})
+			_, _ = backend.Complete(context.Background(), &llm.Request{})
+			if err := r.FlushTranscript(context.Background()); err != nil {
+				t.Fatal(err)
+			}
+			if r.BufferedBytes() != 0 || r.OverflowCounts()["permanent_rejection"] == 0 {
+				t.Fatalf("buffer=%d counts=%v", r.BufferedBytes(), r.OverflowCounts())
+			}
+		})
+	}
+	for _, status := range []int{401, 503} {
+		t.Run(fmt.Sprint(status), func(t *testing.T) {
+			r, _ := NewTranscriptRecorder(transcriptPushFunc(func(context.Context, string, []json.RawMessage) error { return statusTranscriptError(status) }), TranscriptRecorderOptions{MaxBytes: 4096})
+			backend, _ := r.WithTrace(TranscriptTrace{TraceSessionID: transcriptTestSession, AgentRunID: transcriptTestRun}, transcriptTestBackend{})
+			_, _ = backend.Complete(context.Background(), &llm.Request{})
+			if err := r.FlushTranscript(context.Background()); err == nil {
+				t.Fatal("transient C10 response was swallowed")
+			}
+			if r.BufferedBytes() == 0 {
+				t.Fatalf("status %d discarded buffered records", status)
+			}
+		})
+	}
+}
+
+func TestTranscriptRecorderPeriodicallyFlushes(t *testing.T) {
+	previous := transcriptFlushInterval
+	transcriptFlushInterval = 10 * time.Millisecond
+	defer func() { transcriptFlushInterval = previous }()
+	called := make(chan struct{}, 1)
+	r, err := NewTranscriptRecorder(transcriptPushFunc(func(context.Context, string, []json.RawMessage) error { called <- struct{}{}; return nil }), TranscriptRecorderOptions{MaxBytes: 4096})
+	if err != nil {
+		t.Fatal(err)
+	}
+	backend, _ := r.WithTrace(TranscriptTrace{TraceSessionID: transcriptTestSession, AgentRunID: transcriptTestRun}, transcriptTestBackend{})
+	_, _ = backend.Complete(context.Background(), &llm.Request{})
+	select {
+	case <-called:
+	case <-time.After(time.Second):
+		t.Fatal("periodic flush did not run")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	if err := r.Close(ctx); err != nil {
+		t.Fatal(err)
 	}
 }
 

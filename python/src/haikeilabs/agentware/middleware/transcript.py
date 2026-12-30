@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import asyncio
+import atexit
+import hashlib
 import json
 import logging
 import os
@@ -19,6 +21,7 @@ if TYPE_CHECKING:
 
 DEFAULT_TRANSCRIPT_BUFFER_BYTES = 8 * 1024 * 1024
 MAX_TRANSCRIPT_REQUEST_BYTES = 1024 * 1024
+TRANSCRIPT_FLUSH_INTERVAL_SECONDS = 30
 
 
 class TranscriptPusher(Protocol):
@@ -124,13 +127,46 @@ class TranscriptRecorder:
         self._max_bytes = max_bytes
         self._logger = logger or logging.getLogger(__name__)
         self._lock = threading.Lock()
-        self._flush_lock = asyncio.Lock()
-        self._queue: list[tuple[str, dict[str, Any], int]] = []
+        self._flush_lock = threading.Lock()
+        self._queue: list[tuple[str, bytes, int]] = []
         self._used = 0
+        self._inflight = 0
+        self._stop_periodic = threading.Event()
+        self._periodic_thread: threading.Thread | None = None
         self._overflow = 0
         self._overflow_counts: dict[str, int] = {}
         self._warned = False
         self._closed = False
+        if self._max_bytes > 0:
+            self._periodic_thread = threading.Thread(
+                target=self._periodic_flush_worker,
+                name="agentware-transcript-flush",
+                daemon=True,
+            )
+            self._periodic_thread.start()
+            atexit.register(self._atexit_close)
+
+    def _periodic_flush_worker(self) -> None:
+        while not self._stop_periodic.wait(TRANSCRIPT_FLUSH_INTERVAL_SECONDS):
+            try:
+                asyncio.run(self.flush_transcript(timeout=5.0))
+            except BaseException as exc:
+                self._logger.debug("periodic transcript flush failed: %s", type(exc).__name__)
+
+    def _atexit_close(self) -> None:
+        self._stop_periodic.set()
+
+        def flush_at_exit() -> None:
+            try:
+                asyncio.run(self.close(timeout=5.0))
+            except BaseException:
+                pass
+
+        worker = threading.Thread(
+            target=flush_at_exit, name="agentware-transcript-atexit", daemon=True
+        )
+        worker.start()
+        worker.join(5.5)
 
     def wrap(self, trace: TranscriptTrace, backend: Backend) -> RecordingBackend:
         trace.validate()
@@ -143,7 +179,14 @@ class TranscriptRecorder:
         self._overflow_counts[reason] = self._overflow_counts.get(reason, 0) + count
 
     def _record(
-        self, trace: TranscriptTrace, seq: int, role: str, kind: str, native: dict[str, Any]
+        self,
+        trace: TranscriptTrace,
+        seq: int,
+        role: str,
+        kind: str,
+        native: dict[str, Any],
+        tool_name: str = "",
+        tool_use_id: str = "",
     ) -> None:
         if self._max_bytes == 0:
             return
@@ -167,13 +210,17 @@ class TranscriptRecorder:
                     "harness_kind": "sdk",
                     "role": role,
                     "kind": kind,
+                    **({"tool_name": tool_name} if tool_name else {}),
+                    **({"tool_use_id": tool_use_id} if tool_use_id else {}),
                     "native": _safe(native),
                 }
-                encoded = json.dumps(record, separators=(",", ":"), ensure_ascii=False)
+                encoded = json.dumps(record, separators=(",", ":"), ensure_ascii=False).encode(
+                    "utf-8"
+                )
             except Exception:
                 self._drop("encoding_error")
                 return
-            size = len(encoded.encode()) + 1
+            size = len(encoded)
             if size > self._max_bytes:
                 self._drop("record_too_large")
                 return
@@ -184,7 +231,7 @@ class TranscriptRecorder:
             if self._used + size > self._max_bytes:
                 self._drop("buffer_overflow")
                 return
-            self._queue.append((trace.agent_run_id, record, size))
+            self._queue.append((trace.agent_run_id, encoded, size))
             self._used += size
 
     @property
@@ -204,13 +251,26 @@ class TranscriptRecorder:
 
     async def flush_transcript(self, timeout: float | None = None) -> None:
         async def locked_flush() -> None:
-            async with self._flush_lock:
+            while not self._flush_lock.acquire(blocking=False):
+                await asyncio.sleep(0.005)
+            try:
                 await self._flush_transcript_once()
+            finally:
+                self._flush_lock.release()
 
+        task = asyncio.create_task(locked_flush())
         if timeout is None:
-            await locked_flush()
-        else:
-            await asyncio.wait_for(locked_flush(), timeout=max(0, timeout))
+            await task
+            return
+        done, _ = await asyncio.wait({task}, timeout=max(0, timeout))
+        if task in done:
+            await task
+            return
+        task.cancel()
+        task.add_done_callback(
+            lambda finished: finished.exception() if not finished.cancelled() else None
+        )
+        raise asyncio.TimeoutError
 
     async def _flush_transcript_once(self) -> None:
         async def flush() -> None:
@@ -221,31 +281,49 @@ class TranscriptRecorder:
                     run_id = self._queue[0][0]
                     batch: list[dict[str, Any]] = []
                     total = 0
+                    request_bytes = (
+                        len(
+                            json.dumps(
+                                {"agent_run_id": run_id, "records": []},
+                                separators=(",", ":"),
+                            ).encode("utf-8")
+                        )
+                        - 2
+                    )
                     batch_entries = []
-                    for queued_run, record, size in self._queue:
+                    for queued_run, encoded_record, size in self._queue:
+                        record = json.loads(encoded_record)
                         if (
                             queued_run != run_id
-                            or total + size > MAX_TRANSCRIPT_REQUEST_BYTES - 256
+                            or request_bytes + (1 if batch else 0) + size
+                            > MAX_TRANSCRIPT_REQUEST_BYTES
                         ):
                             break
                         batch.append(record)
-                        batch_entries.append((queued_run, record, size))
+                        batch_entries.append((queued_run, encoded_record, size))
                         total += size
+                        request_bytes += (1 if batch else 0) + size
                     if not batch:
                         _, _, size = self._queue.pop(0)
                         self._used -= size
                         self._drop("request_too_large")
                         continue
                     del self._queue[: len(batch_entries)]
+                    self._inflight += len(batch_entries)
                 try:
                     await self._pusher.push_transcript_records(run_id, batch)
                 except BaseException as exc:
+                    # C10 defines 400/413 as request errors; 401/503 can recover.
                     status = getattr(exc, "status_code", 0)
                     with self._lock:
+                        if self._closed:
+                            return
                         if status in (400, 413):
+                            self._inflight -= len(batch_entries)
                             self._used -= total
                             self._drop("permanent_rejection", len(batch_entries))
                             continue
+                        self._inflight -= len(batch_entries)
                         self._queue[0:0] = batch_entries
                         should_warn = not self._warned
                         self._warned = True
@@ -255,12 +333,16 @@ class TranscriptRecorder:
                         )
                     raise
                 with self._lock:
+                    if self._closed:
+                        return
+                    self._inflight -= len(batch_entries)
                     self._used -= total
                     self._warned = False
 
         await flush()
 
     async def close(self, timeout: float = 5.0) -> None:
+        self._stop_periodic.set()
         error: BaseException | None = None
         try:
             await self.flush_transcript(timeout)
@@ -268,15 +350,46 @@ class TranscriptRecorder:
             error = exc
         with self._lock:
             self._closed = True
-            if self._queue:
+            pending = len(self._queue) + self._inflight
+            if pending:
                 self._drop(
                     "shutdown_deadline" if error is not None else "shutdown_unflushed",
-                    len(self._queue),
+                    pending,
                 )
                 self._queue.clear()
+                self._inflight = 0
                 self._used = 0
+        thread = self._periodic_thread
+        if thread is not None and thread is not threading.current_thread():
+            await asyncio.to_thread(thread.join, min(max(timeout, 0), 0.25))
+        atexit.unregister(self._atexit_close)
         if error is not None:
             raise error
+
+
+def _messages_fingerprint(messages: list[Message]) -> bytes:
+    """Detect same-length history rewrites with fixed-size retained state."""
+    projection = [
+        {
+            "role": message.role.value,
+            "content": message.content,
+            "tool_call_id": message.tool_call_id,
+            "tool_calls": [
+                {"id": call.id, "name": call.name, "arguments": call.arguments}
+                for call in message.tool_calls
+            ],
+        }
+        for message in messages
+    ]
+    try:
+        encoded = json.dumps(
+            projection, sort_keys=True, separators=(",", ":"), default=str
+        ).encode()
+    except Exception:
+        encoded = repr(
+            [(message.role.value, message.content, message.tool_call_id) for message in messages]
+        ).encode()
+    return hashlib.sha256(encoded).digest()
 
 
 class RecordingBackend:
@@ -286,27 +399,46 @@ class RecordingBackend:
         self._recorder, self._trace, self._backend = recorder, trace, backend
         self._seq = 0
         self._seen = 0
+        self._fingerprint = b""
+        self._has_fingerprint = False
         self._record_lock = threading.Lock()
 
     def complete(
         self, messages: list[Message], tools: list[ToolDefinition] | None = None
     ) -> Response:
         with self._record_lock:
-            start = 0 if len(messages) < self._seen else self._seen
+            previous_seen = self._seen
+            changed = self._has_fingerprint and self._fingerprint != _messages_fingerprint(
+                messages[:previous_seen]
+            )
+            start = 0 if len(messages) < previous_seen or changed else previous_seen
             self._seen = len(messages)
+            self._fingerprint = _messages_fingerprint(messages)
+            self._has_fingerprint = True
             for message in messages[start:]:
+                if message.tool_calls:
+                    for call in message.tool_calls:
+                        self._seq += 1
+                        self._recorder._record(
+                            self._trace,
+                            self._seq,
+                            "agent",
+                            "tool_call",
+                            {"text": message.content, "arguments": call.arguments},
+                            call.name,
+                            call.id,
+                        )
+                    continue
                 self._seq += 1
-                role, kind = _role_kind(message.role.value, bool(message.tool_calls))
+                role, kind = _role_kind(message.role.value)
                 self._recorder._record(
                     self._trace,
                     self._seq,
                     role,
                     kind,
-                    {
-                        "text": message.content,
-                        "tool_call_id": message.tool_call_id,
-                        "tool_calls": message.tool_calls,
-                    },
+                    {"text": message.content, "tool_call_id": message.tool_call_id},
+                    "",
+                    message.tool_call_id,
                 )
         response = (
             self._backend.complete(messages, tools=tools)
@@ -314,18 +446,32 @@ class RecordingBackend:
             else self._backend.complete(messages)
         )
         with self._record_lock:
-            self._seq += 1
-            role, kind = _role_kind("assistant", bool(response.tool_calls))
-            self._recorder._record(
-                self._trace,
-                self._seq,
-                role,
-                kind,
-                {
-                    "text": response.content,
-                    "tool_calls": response.tool_calls,
-                },
-            )
+            if response.reasoning:
+                self._seq += 1
+                self._recorder._record(
+                    self._trace,
+                    self._seq,
+                    "reasoning",
+                    "message",
+                    {"text": response.reasoning},
+                )
+            if response.tool_calls:
+                for call in response.tool_calls:
+                    self._seq += 1
+                    self._recorder._record(
+                        self._trace,
+                        self._seq,
+                        "agent",
+                        "tool_call",
+                        {"text": response.content, "arguments": call.arguments},
+                        call.name,
+                        call.id,
+                    )
+            else:
+                self._seq += 1
+                self._recorder._record(
+                    self._trace, self._seq, "agent", "message", {"text": response.content}
+                )
         return response
 
     def supports_native_tool_calling(self) -> bool:

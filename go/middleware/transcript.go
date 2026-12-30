@@ -2,8 +2,10 @@ package middleware
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log/slog"
 	"os"
 	"regexp"
@@ -21,6 +23,8 @@ const (
 	MaxTranscriptRequestBytes    = 1 << 20
 	transcriptSourcePrefix       = "sdk:"
 )
+
+var transcriptFlushInterval = 30 * time.Second
 
 // TranscriptTrace is the ADR-054 identity attached to every transcript record.
 // IDs are required; recorder construction never guesses or mints trace identity.
@@ -103,7 +107,7 @@ func NewTranscriptRecorder(pusher TranscriptPusher, opts TranscriptRecorderOptio
 
 func (r *TranscriptRecorder) periodicFlush() {
 	defer close(r.periodicDone)
-	ticker := time.NewTicker(30 * time.Second)
+	ticker := time.NewTicker(transcriptFlushInterval)
 	defer ticker.Stop()
 	for {
 		select {
@@ -148,38 +152,55 @@ func canonicalUUID(v string) bool {
 
 type recordingBackend struct {
 	llm.Backend
-	recorder *TranscriptRecorder
-	trace    TranscriptTrace
-	mu       sync.Mutex
-	seq      uint64
-	seen     int
+	recorder       *TranscriptRecorder
+	trace          TranscriptTrace
+	mu             sync.Mutex
+	seq            uint64
+	seen           int
+	fingerprint    [32]byte
+	hasFingerprint bool
 }
 
 func (b *recordingBackend) Complete(ctx context.Context, req *llm.Request) (*llm.Response, error) {
 	b.mu.Lock()
 	start := b.seen
-	if len(req.Messages) < b.seen {
-		start = 0 // Compaction replaced the previous context; capture the compacted snapshot.
-	}
-	if len(req.Messages) >= b.seen {
-		b.seen = len(req.Messages)
-	} else {
-		b.seen = len(req.Messages)
+	if len(req.Messages) < b.seen || (b.hasFingerprint && transcriptMessagesFingerprint(req.Messages[:b.seen]) != b.fingerprint) {
+		start = 0 // Compaction or rewrite replaced prior context; capture the new snapshot.
 	}
 	for _, m := range req.Messages[start:] {
+		if len(m.ToolCalls) > 0 {
+			for _, call := range m.ToolCalls {
+				b.seq++
+				b.recorder.record(b.trace, b.seq, "agent", "tool_call", map[string]any{"text": m.Content, "arguments": call.Args}, call.Name, call.ID)
+			}
+			continue
+		}
 		b.seq++
-		role, kind := transcriptRoleKind(m.Role, len(m.ToolCalls) > 0)
-		b.recorder.record(b.trace, b.seq, role, kind, map[string]any{"text": m.Content, "tool_call_id": m.ToolCallID, "tool_calls": m.ToolCalls})
+		role, kind := transcriptRoleKind(m.Role, false)
+		b.recorder.record(b.trace, b.seq, role, kind, map[string]any{"text": m.Content, "tool_call_id": m.ToolCallID}, "", m.ToolCallID)
 	}
+	b.seen = len(req.Messages)
+	b.fingerprint = transcriptMessagesFingerprint(req.Messages)
+	b.hasFingerprint = true
 	b.mu.Unlock()
 	resp, err := b.Backend.Complete(ctx, req)
 	if err != nil {
 		return nil, err
 	}
 	b.mu.Lock()
-	b.seq++
-	role, kind := transcriptRoleKind(llm.RoleAssistant, len(resp.ToolCalls) > 0)
-	b.recorder.record(b.trace, b.seq, role, kind, map[string]any{"text": resp.Content, "tool_calls": resp.ToolCalls})
+	if resp.Reasoning != "" {
+		b.seq++
+		b.recorder.record(b.trace, b.seq, "reasoning", "message", map[string]any{"text": resp.Reasoning}, "", "")
+	}
+	if len(resp.ToolCalls) > 0 {
+		for _, call := range resp.ToolCalls {
+			b.seq++
+			b.recorder.record(b.trace, b.seq, "agent", "tool_call", map[string]any{"text": resp.Content, "arguments": call.Args}, call.Name, call.ID)
+		}
+	} else {
+		b.seq++
+		b.recorder.record(b.trace, b.seq, "agent", "message", map[string]any{"text": resp.Content}, "", "")
+	}
 	b.mu.Unlock()
 	return resp, nil
 }
@@ -222,6 +243,35 @@ func redactTranscriptValue(v any) any {
 		return v
 	}
 }
+
+// transcriptMessagesFingerprint detects same-length context rewrites without retaining history.
+func transcriptMessagesFingerprint(messages []llm.Message) [32]byte {
+	type callFingerprint struct {
+		ID   string
+		Name string
+		Args map[string]any
+	}
+	type messageFingerprint struct {
+		Role       llm.Role
+		Content    string
+		ToolCallID string
+		ToolCalls  []callFingerprint
+	}
+	values := make([]messageFingerprint, 0, len(messages))
+	for _, message := range messages {
+		value := messageFingerprint{Role: message.Role, Content: message.Content, ToolCallID: message.ToolCallID}
+		for _, call := range message.ToolCalls {
+			value.ToolCalls = append(value.ToolCalls, callFingerprint{ID: call.ID, Name: call.Name, Args: call.Args})
+		}
+		values = append(values, value)
+	}
+	encoded, err := json.Marshal(values)
+	if err != nil {
+		encoded = []byte(fmt.Sprintf("%#v", values))
+	}
+	return sha256.Sum256(encoded)
+}
+
 func transcriptRoleKind(role llm.Role, hasToolCalls bool) (string, string) {
 	switch role {
 	case llm.RoleSystem:
@@ -250,7 +300,7 @@ func sensitiveTranscriptKey(k string) bool {
 	return false
 }
 
-func (r *TranscriptRecorder) record(trace TranscriptTrace, seq uint64, role, kind string, native map[string]any) {
+func (r *TranscriptRecorder) record(trace TranscriptTrace, seq uint64, role, kind string, native map[string]any, toolName, toolUseID string) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if r.closed || r.maxBytes == 0 {
@@ -267,6 +317,12 @@ func (r *TranscriptRecorder) record(trace TranscriptTrace, seq uint64, role, kin
 		return
 	}
 	record := map[string]any{"v": 1, "trace": trace, "source_id": transcriptSourcePrefix + trace.AgentRunID, "record_seq": seq, "observed_at": nil, "harness_kind": "sdk", "role": role, "kind": kind, "native": redactTranscriptValue(nativeValue)}
+	if toolName != "" {
+		record["tool_name"] = toolName
+	}
+	if toolUseID != "" {
+		record["tool_use_id"] = toolUseID
+	}
 	data, err := json.Marshal(record)
 	if err != nil {
 		r.drop("encoding_error")
@@ -336,6 +392,7 @@ func (r *TranscriptRecorder) FlushTranscript(ctx context.Context) error {
 		}
 		batch := make([]json.RawMessage, 0)
 		bytes := 0
+		requestBytes := 0
 		var runID string
 		for _, e := range r.queue {
 			var item struct {
@@ -348,12 +405,20 @@ func (r *TranscriptRecorder) FlushTranscript(ctx context.Context) error {
 			if runID != "" && item.Trace.AgentRunID != runID {
 				break
 			}
-			if bytes+e.size > MaxTranscriptRequestBytes-256 {
+			if runID == "" {
+				runID = item.Trace.AgentRunID
+				requestBytes = len(`{"agent_run_id":"`) + len(runID) + len(`","records":[`) + len(`]}`)
+			}
+			separator := 0
+			if len(batch) > 0 {
+				separator = 1
+			}
+			if requestBytes+separator+e.size > MaxTranscriptRequestBytes {
 				break
 			}
-			runID = item.Trace.AgentRunID
 			batch = append(batch, append(json.RawMessage(nil), e.raw...))
 			bytes += e.size
+			requestBytes += separator + e.size
 		}
 		if len(batch) == 0 {
 			r.drop("request_too_large")
@@ -366,6 +431,7 @@ func (r *TranscriptRecorder) FlushTranscript(ctx context.Context) error {
 		r.queue = r.queue[len(batch):]
 		r.mu.Unlock()
 		if err := r.pusher.PushTranscriptRecords(ctx, runID, batch); err != nil {
+			// C10 only defines 400/413 as permanent request errors; 401 and 503 can recover.
 			var status interface{ GetStatus() int }
 			if errors.As(err, &status) && (status.GetStatus() == 400 || status.GetStatus() == 413) {
 				r.mu.Lock()

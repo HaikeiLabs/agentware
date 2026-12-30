@@ -1,9 +1,11 @@
+import { createHash } from "node:crypto";
 import type { Backend } from "../llm/backend.js";
 import type { Message, ToolDefinition } from "../llm/request.js";
 import type { Response } from "../llm/response.js";
 
 export const DEFAULT_TRANSCRIPT_BUFFER_BYTES = 8 * 1024 * 1024;
 export const MAX_TRANSCRIPT_REQUEST_BYTES = 1024 * 1024;
+export const TRANSCRIPT_FLUSH_INTERVAL_MS = 30_000;
 
 export interface TranscriptTrace {
   trace_session_id: string;
@@ -21,7 +23,7 @@ export interface TranscriptPusher {
 
 interface Entry {
   runId: string;
-  record: Record<string, unknown>;
+  raw: Buffer;
   size: number;
 }
 const secretPatterns = [
@@ -116,9 +118,10 @@ export class TranscriptRecorder {
     if (!Number.isSafeInteger(maxBytes) || maxBytes < 0)
       throw new RangeError("maxBytes must be a non-negative safe integer");
     if (maxBytes > 0) {
+      registerForBeforeExit(this);
       this.periodicTimer = setInterval(() => {
         void this.flush_transcript().catch(() => undefined);
-      }, 30_000);
+      }, TRANSCRIPT_FLUSH_INTERVAL_MS);
       if ("unref" in this.periodicTimer) this.periodicTimer.unref();
     }
   }
@@ -150,12 +153,14 @@ export class TranscriptRecorder {
     role: string,
     kind: string,
     native: Record<string, unknown>,
+    toolName = "",
+    toolUseId = "",
   ): void {
     if (this.maxBytes === 0 || this.closed || this.closing) return;
     let size: number;
-    let record: Record<string, unknown>;
+    let raw: Buffer;
     try {
-      record = {
+      const record: Record<string, unknown> = {
         v: 1,
         trace,
         source_id: `sdk:${trace.agent_run_id}`,
@@ -164,9 +169,13 @@ export class TranscriptRecorder {
         harness_kind: "sdk",
         role,
         kind,
+        ...(toolName ? { tool_name: toolName } : {}),
+        ...(toolUseId ? { tool_use_id: toolUseId } : {}),
         native: safe(native),
       };
-      size = Buffer.byteLength(JSON.stringify(record), "utf8") + 1;
+      const encoded = JSON.stringify(record);
+      raw = Buffer.from(encoded, "utf8");
+      size = raw.byteLength;
     } catch {
       this.drop("encoding_error");
       return;
@@ -183,7 +192,7 @@ export class TranscriptRecorder {
       this.drop("buffer_overflow");
       return;
     }
-    this.queue.push({ runId: trace.agent_run_id, record, size });
+    this.queue.push({ runId: trace.agent_run_id, raw, size });
     this.used += size;
   }
 
@@ -228,14 +237,23 @@ export class TranscriptRecorder {
         const runId = this.queue[0].runId;
         const batch: Record<string, unknown>[] = [];
         let bytes = 0;
+        let requestBytes =
+          Buffer.byteLength(
+            JSON.stringify({ agent_run_id: runId, records: [] }),
+            "utf8",
+          ) - 2;
         for (const entry of this.queue) {
+          const separator = batch.length > 0 ? 1 : 0;
           if (
             entry.runId !== runId ||
-            bytes + entry.size > MAX_TRANSCRIPT_REQUEST_BYTES - 256
+            requestBytes + separator + entry.size > MAX_TRANSCRIPT_REQUEST_BYTES
           )
             break;
-          batch.push(entry.record);
+          batch.push(
+            JSON.parse(entry.raw.toString("utf8")) as Record<string, unknown>,
+          );
           bytes += entry.size;
+          requestBytes += separator + entry.size;
         }
         if (!batch.length) {
           this.used -= this.queue.shift()!.size;
@@ -247,6 +265,7 @@ export class TranscriptRecorder {
         try {
           await this.pusher.pushTranscriptRecords(runId, batch);
         } catch (error) {
+          // C10 defines 400/413 as request errors; 401/503 can recover.
           const status =
             typeof error === "object" && error !== null && "status" in error
               ? Number((error as { status: unknown }).status)
@@ -286,6 +305,7 @@ export class TranscriptRecorder {
       failure = error;
     }
     this.closed = true;
+    activeRecorders.delete(this);
     if (this.periodicTimer) clearInterval(this.periodicTimer);
     const pending = this.queue.length + this.inFlight;
     if (pending) {
@@ -301,6 +321,46 @@ export class TranscriptRecorder {
   }
 }
 
+/** Detect same-length context rewrites without retaining the message graph. */
+function messagesFingerprint(messages: Message[]): string {
+  const projection = messages.map((message) => ({
+    role: message.role,
+    content: message.content,
+    tool_call_id: message.tool_call_id,
+    tool_calls: message.tool_calls?.map((call) => ({
+      id: call.id,
+      name: call.name,
+      arguments: call.arguments,
+    })),
+  }));
+  let encoded: string;
+  try {
+    encoded = JSON.stringify(projection);
+  } catch {
+    encoded = JSON.stringify(
+      messages.map((message) => [
+        message.role,
+        message.content,
+        message.tool_call_id,
+      ]),
+    );
+  }
+  return createHash("sha256").update(encoded).digest("hex");
+}
+
+const activeRecorders = new Set<TranscriptRecorder>();
+let beforeExitRegistered = false;
+
+function registerForBeforeExit(recorder: TranscriptRecorder): void {
+  activeRecorders.add(recorder);
+  if (beforeExitRegistered) return;
+  beforeExitRegistered = true;
+  process.once("beforeExit", () => {
+    for (const active of [...activeRecorders])
+      void active.close(5000).catch(() => undefined);
+  });
+}
+
 class RecordingBackend implements Backend {
   constructor(
     private readonly recorder: TranscriptRecorder,
@@ -309,29 +369,73 @@ class RecordingBackend implements Backend {
   ) {}
   private seq = 0;
   private seen = 0;
+  private fingerprint = "";
+  private hasFingerprint = false;
   complete(messages: Message[], tools?: ToolDefinition[]): Response {
-    const start = messages.length < this.seen ? 0 : this.seen;
+    const previousSeen = this.seen;
+    const changed =
+      this.hasFingerprint &&
+      this.fingerprint !== messagesFingerprint(messages.slice(0, previousSeen));
+    const start = messages.length < previousSeen || changed ? 0 : previousSeen;
     this.seen = messages.length;
+    this.fingerprint = messagesFingerprint(messages);
+    this.hasFingerprint = true;
     for (const message of messages.slice(start)) {
-      const [role, kind] = roleKind(
-        message.role,
-        Boolean(message.tool_calls?.length),
+      if (message.tool_calls?.length) {
+        for (const call of message.tool_calls)
+          this.recorder.record(
+            this.trace,
+            ++this.seq,
+            "agent",
+            "tool_call",
+            {
+              text: message.content,
+              arguments: call.arguments,
+            },
+            call.name,
+            call.id,
+          );
+        continue;
+      }
+      const [role, kind] = roleKind(message.role);
+      this.recorder.record(
+        this.trace,
+        ++this.seq,
+        role,
+        kind,
+        {
+          text: message.content,
+          tool_call_id: message.tool_call_id,
+        },
+        "",
+        message.tool_call_id,
       );
-      this.recorder.record(this.trace, ++this.seq, role, kind, {
-        text: message.content,
-        tool_call_id: message.tool_call_id,
-        tool_calls: message.tool_calls,
-      });
     }
     const response = this.backend.complete(messages, tools);
-    const [role, kind] = roleKind(
-      "assistant",
-      Boolean(response.tool_calls?.length),
-    );
-    this.recorder.record(this.trace, ++this.seq, role, kind, {
-      text: response.content,
-      tool_calls: response.tool_calls,
-    });
+    if (response.reasoning) {
+      this.recorder.record(this.trace, ++this.seq, "reasoning", "message", {
+        text: response.reasoning,
+      });
+    }
+    if (response.tool_calls?.length) {
+      for (const call of response.tool_calls)
+        this.recorder.record(
+          this.trace,
+          ++this.seq,
+          "agent",
+          "tool_call",
+          {
+            text: response.content,
+            arguments: call.arguments,
+          },
+          call.name,
+          call.id,
+        );
+    } else {
+      this.recorder.record(this.trace, ++this.seq, "agent", "message", {
+        text: response.content,
+      });
+    }
     return response;
   }
   supportsNativeToolCalling(): boolean {

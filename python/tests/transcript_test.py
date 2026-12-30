@@ -1,10 +1,13 @@
 import asyncio
+import json
 import logging
 import threading
 import time
+from pathlib import Path
 
 import httpx
 
+import haikeilabs.agentware.middleware.transcript as transcript_module
 from haikeilabs.agentware.kei.runtime_socket import (
     KeiProxySocketAuthorizeClient,
     KeiProxySocketError,
@@ -22,7 +25,7 @@ class Backend:
         return Response(
             content="done",
             reasoning="hidden",
-            tool_calls=[ToolCall("c", "lookup", {"token": "secret-value"})],
+            tool_calls=[ToolCall("call-1", "lookup", {"token": "secret-value"})],
         )
 
     def supports_native_tool_calling(self):
@@ -95,6 +98,10 @@ def test_transcript_100_sessions_share_bounded_serialized_buffer():
         thread.join()
     assert not failures
     assert recorder.buffered_bytes <= 64 * 1024
+    assert all(
+        isinstance(entry[1], bytes) and len(entry[1]) == entry[2] for entry in recorder._queue
+    )
+    assert sum(entry[2] for entry in recorder._queue) == recorder.buffered_bytes
     assert recorder.overflow_count > 0
     assert recorder.overflow_counts["buffer_overflow"] > 0
 
@@ -132,22 +139,77 @@ def test_cumulative_histories_record_only_new_messages():
     )
     asyncio.run(recorder.flush_transcript())
     records = pusher.calls[0][1]
-    assert [record["record_seq"] for record in records] == [1, 2, 3, 4, 5]
+    assert [record["record_seq"] for record in records] == [1, 2, 3, 4, 5, 6, 7]
     assert sum(record["role"] == "human" for record in records) == 2
     assert all(record["harness_kind"] == "sdk" for record in records)
-    assert "reasoning" not in str(records)
+    assert any(record["role"] == "reasoning" for record in records)
+    assert "hidden" in str(records)
+    tool_record = records[-1]
+    golden_path = (
+        Path(__file__).resolve().parents[2] / "fixtures/kei/transcript-sdk-tool-call-v1.json"
+    )
+    golden = json.loads(golden_path.read_text())
+    assert {key: tool_record.get(key) for key in golden} == golden
 
 
-def test_permanent_c10_rejection_drops_batch():
-    class Rejecting(Pusher):
-        async def push_transcript_records(self, run_id, records):
-            raise KeiProxySocketError("proxy_error", "bad request", status_code=400)
-
-    recorder = TranscriptRecorder(Rejecting(), max_bytes=4096)
+def test_periodic_flush_runs_without_explicit_flush(monkeypatch):
+    monkeypatch.setattr(transcript_module, "TRANSCRIPT_FLUSH_INTERVAL_SECONDS", 0.01)
+    pusher = Pusher()
+    pusher.offline = False
+    recorder = TranscriptRecorder(pusher, max_bytes=4096)
     recorder.wrap(TranscriptTrace(SESSION, RUN), Backend()).complete([])
+    deadline = time.monotonic() + 1.0
+    while not pusher.calls and time.monotonic() < deadline:
+        time.sleep(0.01)
+    assert pusher.calls
+    asyncio.run(recorder.close(timeout=0.2))
+
+
+def test_same_length_compaction_is_recorded_as_new_snapshot():
+    pusher = Pusher()
+    pusher.offline = False
+    recorder = TranscriptRecorder(pusher, max_bytes=8192)
+    backend = recorder.wrap(TranscriptTrace(SESSION, RUN), Backend())
+    backend.complete([Message(Role.USER, "before"), Message(Role.ASSISTANT, "stable")])
+    backend.complete([Message(Role.USER, "compacted summary"), Message(Role.ASSISTANT, "stable")])
     asyncio.run(recorder.flush_transcript())
-    assert recorder.buffered_bytes == 0
-    assert recorder.overflow_counts["permanent_rejection"] == 1
+    records = pusher.calls[0][1]
+    assert len(records) == 8
+    assert "compacted summary" in str(records[4])
+
+
+def test_c10_status_classification_drops_only_permanent_request_errors():
+    for status in (400, 413):
+
+        class Rejecting(Pusher):
+            async def push_transcript_records(self, run_id, records):
+                raise KeiProxySocketError("proxy_error", "C10 response", status_code=status)
+
+        recorder = TranscriptRecorder(Rejecting(), max_bytes=4096)
+        recorder.wrap(TranscriptTrace(SESSION, RUN), Backend()).complete([])
+        asyncio.run(recorder.flush_transcript())
+        assert recorder.buffered_bytes == 0
+        assert recorder.overflow_counts["permanent_rejection"] > 0
+
+    for status in (401, 503):
+
+        class Transient(Pusher):
+            async def push_transcript_records(self, run_id, records):
+                raise KeiProxySocketError("proxy_error", "C10 response", status_code=status)
+
+        recorder = TranscriptRecorder(Transient(), max_bytes=4096)
+        recorder.wrap(TranscriptTrace(SESSION, RUN), Backend()).complete([])
+        try:
+            asyncio.run(recorder.flush_transcript())
+        except KeiProxySocketError:
+            pass
+        else:
+            raise AssertionError(f"status {status} was not reported")
+        assert recorder.buffered_bytes > 0
+        try:
+            asyncio.run(recorder.close(timeout=0.05))
+        except KeiProxySocketError:
+            pass
 
 
 def test_transcript_close_deadline_accounts_for_drops():
@@ -167,4 +229,4 @@ def test_transcript_close_deadline_accounts_for_drops():
     assert time.monotonic() - started < 1.0
     assert recorder.buffered_bytes == 0
     assert recorder.overflow_count > 0
-    assert recorder.overflow_counts["shutdown_deadline"] == 1
+    assert recorder.overflow_counts["shutdown_deadline"] == 2

@@ -1,5 +1,8 @@
 import { jest } from "@jest/globals";
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
 import {
+  TRANSCRIPT_FLUSH_INTERVAL_MS,
   TranscriptRecorder,
   type TranscriptTrace,
 } from "../src/middleware/transcript.js";
@@ -15,7 +18,7 @@ const response: Response = {
   content: "done",
   reasoning: "hidden",
   tool_calls: [
-    { id: "c", name: "lookup", arguments: { token: "secret-value" } },
+    { id: "call-1", name: "lookup", arguments: { token: "secret-value" } },
   ],
   finish_reason: "stop",
   usage_tokens: { prompt_tokens: 1, completion_tokens: 1, total_tokens: 2 },
@@ -85,6 +88,18 @@ test("100 concurrent session wrappers share a bounded buffer and count overflow"
   });
   expect(work).toHaveLength(100);
   expect(recorder.bufferedBytes).toBeLessThanOrEqual(64 * 1024);
+  const queued = (
+    recorder as unknown as { queue: { raw: Buffer; size: number }[] }
+  ).queue;
+  expect(
+    queued.every(
+      (entry) =>
+        Buffer.isBuffer(entry.raw) && entry.raw.byteLength === entry.size,
+    ),
+  ).toBe(true);
+  expect(queued.reduce((total, entry) => total + entry.size, 0)).toBe(
+    recorder.bufferedBytes,
+  );
   expect(recorder.overflowCount).toBeGreaterThan(0);
   expect(recorder.overflowCounts.buffer_overflow).toBeGreaterThan(0);
 });
@@ -103,26 +118,93 @@ test("cumulative histories record only new messages and retain monotonic per-run
   const records = pusher.pushTranscriptRecords.mock.calls.flatMap(
     (call) => call[1],
   );
-  expect(records.map((record) => record.record_seq)).toEqual([1, 2, 3, 4, 5]);
+  expect(records.map((record) => record.record_seq)).toEqual([
+    1, 2, 3, 4, 5, 6, 7,
+  ]);
   expect(records.filter((record) => record.role === "human")).toHaveLength(2);
   expect(records.every((record) => record.harness_kind === "sdk")).toBe(true);
-  expect(JSON.stringify(records)).not.toContain("reasoning");
+  expect(records.some((record) => record.role === "reasoning")).toBe(true);
+  expect(JSON.stringify(records)).toContain("hidden");
+  const toolRecord = records.at(-1)!;
+  const golden = JSON.parse(
+    readFileSync(
+      resolve(
+        process.cwd(),
+        "../fixtures/kei/transcript-sdk-tool-call-v1.json",
+      ),
+      "utf8",
+    ),
+  ) as Record<string, unknown>;
+  expect(
+    Object.fromEntries(
+      Object.keys(golden).map((key) => [key, toolRecord[key]]),
+    ),
+  ).toEqual(golden);
 });
 
-test("permanent C10 request rejection drops only the rejected batch", async () => {
-  let rejected = true;
+test("periodic flush runs without an explicit flush", async () => {
+  jest.useFakeTimers();
+  try {
+    const pusher = { pushTranscriptRecords: jest.fn(async () => undefined) };
+    const recorder = new TranscriptRecorder(pusher, 4096, { warn: jest.fn() });
+    recorder.wrap(trace, backend).complete([]);
+    await jest.advanceTimersByTimeAsync(TRANSCRIPT_FLUSH_INTERVAL_MS);
+    expect(pusher.pushTranscriptRecords).toHaveBeenCalledTimes(1);
+    await recorder.close(100);
+  } finally {
+    jest.useRealTimers();
+  }
+});
+
+test("same-length compaction records the replacement snapshot", async () => {
+  const pusher = { pushTranscriptRecords: jest.fn(async () => undefined) };
+  const recorder = new TranscriptRecorder(pusher, 8192, { warn: jest.fn() });
+  const wrapped = recorder.wrap(trace, backend);
+  wrapped.complete([
+    { role: "user", content: "before" },
+    { role: "assistant", content: "stable" },
+  ]);
+  wrapped.complete([
+    { role: "user", content: "compacted summary" },
+    { role: "assistant", content: "stable" },
+  ]);
+  await recorder.flush_transcript();
+  const records = pusher.pushTranscriptRecords.mock.calls.flatMap(
+    (call) => call[1],
+  );
+  expect(records).toHaveLength(8);
+  expect(JSON.stringify(records[4])).toContain("compacted summary");
+});
+
+test.each([400, 413])(
+  "C10 permanent HTTP %i rejects and drops the batch",
+  async (status) => {
+    const pusher = {
+      pushTranscriptRecords: jest.fn(async () => {
+        throw Object.assign(new Error("bad request"), { status });
+      }),
+    };
+    const recorder = new TranscriptRecorder(pusher, 4096, { warn: jest.fn() });
+    recorder.wrap(trace, backend).complete([]);
+    await recorder.flush_transcript();
+    expect(recorder.bufferedBytes).toBe(0);
+    expect(recorder.overflowCounts.permanent_rejection).toBe(2);
+  },
+);
+
+test.each([401, 503])("C10 HTTP %i remains retryable", async (status) => {
   const pusher = {
     pushTranscriptRecords: jest.fn(async () => {
-      if (rejected)
-        throw Object.assign(new Error("bad request"), { status: 400 });
+      throw Object.assign(new Error("runtime not ready"), { status });
     }),
   };
   const recorder = new TranscriptRecorder(pusher, 4096, { warn: jest.fn() });
   recorder.wrap(trace, backend).complete([]);
-  await recorder.flush_transcript();
-  expect(recorder.bufferedBytes).toBe(0);
-  expect(recorder.overflowCounts.permanent_rejection).toBe(1);
-  rejected = false;
+  await expect(recorder.flush_transcript()).rejects.toThrow(
+    "runtime not ready",
+  );
+  expect(recorder.bufferedBytes).toBeGreaterThan(0);
+  await expect(recorder.close(10)).rejects.toThrow();
 });
 
 test("close respects deadline and accounts for buffered records", async () => {
