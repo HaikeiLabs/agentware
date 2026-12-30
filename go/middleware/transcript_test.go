@@ -21,6 +21,19 @@ type transcriptPushFunc func(context.Context, string, []json.RawMessage) error
 func (f transcriptPushFunc) PushTranscriptRecords(ctx context.Context, run string, records []json.RawMessage) error {
 	return f(ctx, run, records)
 }
+func (transcriptPushFunc) CloseTranscriptSession(context.Context, string) error { return nil }
+
+type transcriptSessionPushFuncs struct {
+	push  func(context.Context, string, []json.RawMessage) error
+	close func(context.Context, string) error
+}
+
+func (p transcriptSessionPushFuncs) PushTranscriptRecords(ctx context.Context, run string, records []json.RawMessage) error {
+	return p.push(ctx, run, records)
+}
+func (p transcriptSessionPushFuncs) CloseTranscriptSession(ctx context.Context, run string) error {
+	return p.close(ctx, run)
+}
 
 type transcriptTestBackend struct{}
 
@@ -322,7 +335,7 @@ func TestTranscriptRecorderPeriodicallyFlushes(t *testing.T) {
 	}
 }
 
-func TestTranscriptRecorderCloseHonorsDeadlineAndCountsLoss(t *testing.T) {
+func TestTranscriptRecorderCloseHonorsDeadlineAndPreservesTransientRecords(t *testing.T) {
 	p := transcriptPushFunc(func(ctx context.Context, _ string, _ []json.RawMessage) error { <-ctx.Done(); return ctx.Err() })
 	r, _ := NewTranscriptRecorder(p, TranscriptRecorderOptions{MaxBytes: 2048})
 	b, _ := r.WithTrace(TranscriptTrace{TraceSessionID: transcriptTestSession, AgentRunID: transcriptTestRun}, transcriptTestBackend{})
@@ -330,11 +343,110 @@ func TestTranscriptRecorderCloseHonorsDeadlineAndCountsLoss(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
 	defer cancel()
 	started := time.Now()
-	_ = r.Close(ctx)
+	if err := r.Close(ctx); err == nil {
+		t.Fatal("close unexpectedly succeeded with a transient push failure")
+	}
 	if time.Since(started) > time.Second {
 		t.Fatal("close exceeded deadline")
 	}
-	if r.BufferedBytes() != 0 || r.OverflowCount() == 0 {
-		t.Fatal("close did not account for dropped buffered records")
+	if r.BufferedBytes() == 0 || r.OverflowCounts()["shutdown_deadline"] != 0 {
+		t.Fatal("transiently failed records were not preserved")
+	}
+}
+
+func TestTranscriptRecorderCloseFlushesThenClosesEachTrackedRun(t *testing.T) {
+	goodRun := "0193f6a2-7c1f-7d10-8a11-2b3c4d5e6f71"
+	var calls []string
+	p := transcriptSessionPushFuncs{
+		push: func(_ context.Context, run string, _ []json.RawMessage) error {
+			calls = append(calls, "push:"+run)
+			return nil
+		},
+		close: func(_ context.Context, run string) error {
+			calls = append(calls, "close:"+run)
+			return nil
+		},
+	}
+	r, _ := NewTranscriptRecorder(p, TranscriptRecorderOptions{MaxBytes: 4096})
+	r.record(TranscriptTrace{TraceSessionID: transcriptTestSession, AgentRunID: transcriptTestRun}, 1, "agent", "message", map[string]any{"text": "one"}, "", "")
+	r.record(TranscriptTrace{TraceSessionID: transcriptTestSession, AgentRunID: goodRun}, 1, "agent", "message", map[string]any{"text": "two"}, "", "")
+	if err := r.FlushTranscript(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if len(calls) != 2 {
+		t.Fatalf("ordinary flush sent close requests: %v", calls)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	if err := r.Close(ctx); err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"push:" + transcriptTestRun, "push:" + goodRun, "close:" + transcriptTestRun, "close:" + goodRun}
+	if !reflect.DeepEqual(calls, want) {
+		t.Fatalf("calls=%v want=%v", calls, want)
+	}
+	if err := r.Close(ctx); err != nil {
+		t.Fatalf("second close is not idempotent: %v", err)
+	}
+	if !reflect.DeepEqual(calls, want) {
+		t.Fatalf("repeated close resent requests: %v", calls)
+	}
+}
+
+func TestTranscriptRecorderCloseFlushesNonemptyBufferBeforeCloseSignal(t *testing.T) {
+	var calls []string
+	p := transcriptSessionPushFuncs{
+		push: func(_ context.Context, run string, _ []json.RawMessage) error {
+			calls = append(calls, "push:"+run)
+			return nil
+		},
+		close: func(_ context.Context, run string) error {
+			calls = append(calls, "close:"+run)
+			return nil
+		},
+	}
+	r, _ := NewTranscriptRecorder(p, TranscriptRecorderOptions{MaxBytes: 4096})
+	r.record(TranscriptTrace{TraceSessionID: transcriptTestSession, AgentRunID: transcriptTestRun}, 1, "agent", "message", map[string]any{"text": "pending"}, "", "")
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	if err := r.Close(ctx); err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"push:" + transcriptTestRun, "close:" + transcriptTestRun}
+	if !reflect.DeepEqual(calls, want) {
+		t.Fatalf("calls=%v want=%v", calls, want)
+	}
+}
+
+func TestTranscriptRecorderRetriesCloseSignalWithEmptyBuffer(t *testing.T) {
+	closeCalls := 0
+	p := transcriptSessionPushFuncs{
+		push: func(context.Context, string, []json.RawMessage) error { return nil },
+		close: func(context.Context, string) error {
+			closeCalls++
+			if closeCalls == 1 {
+				return statusTranscriptError{status: 503, code: "transcript_capture_unavailable"}
+			}
+			return nil
+		},
+	}
+	r, _ := NewTranscriptRecorder(p, TranscriptRecorderOptions{MaxBytes: 4096})
+	r.record(TranscriptTrace{TraceSessionID: transcriptTestSession, AgentRunID: transcriptTestRun}, 1, "agent", "message", map[string]any{"text": "already flushed"}, "", "")
+	if err := r.FlushTranscript(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if r.BufferedBytes() != 0 {
+		t.Fatalf("buffer is not empty after flush: %d", r.BufferedBytes())
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	if err := r.Close(ctx); err == nil {
+		t.Fatal("transient close failure was swallowed")
+	}
+	if err := r.Close(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if closeCalls != 2 {
+		t.Fatalf("close requests=%d, want retry", closeCalls)
 	}
 }

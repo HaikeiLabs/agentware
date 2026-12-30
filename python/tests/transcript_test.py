@@ -42,11 +42,17 @@ class Pusher:
     def __init__(self):
         self.offline = True
         self.calls = []
+        self.close_calls = []
 
     async def push_transcript_records(self, run_id, records):
         if self.offline:
             raise OSError("offline")
         self.calls.append((run_id, records))
+
+    async def close_transcript_session(self, run_id):
+        if self.offline:
+            raise OSError("offline")
+        self.close_calls.append(run_id)
 
 
 def test_transcript_rejects_unverified_trace_identity():
@@ -122,6 +128,11 @@ def test_socket_pusher_posts_authenticated_c10_contract():
     assert seen[0].url.path == "/v1/transcript-records"
     assert seen[0].headers["authorization"] == "Bearer runtime-secret"
     assert seen[0].read().decode().find('"agent_run_id"') >= 0
+    asyncio.run(client.close_transcript_session(RUN))
+    close_body = json.loads(seen[1].read())
+    assert seen[1].url.path == "/v1/transcript-records"
+    assert seen[1].headers["authorization"] == "Bearer runtime-secret"
+    assert close_body == {"agent_run_id": RUN, "records": [], "session_closed": True}
 
 
 def test_cumulative_histories_record_only_new_messages():
@@ -251,7 +262,7 @@ def test_valid_records_after_typed_conflict_still_flush():
     assert recorder.buffered_bytes == 0
 
 
-def test_transcript_close_deadline_accounts_for_drops():
+def test_transcript_close_deadline_preserves_transient_records():
     class Stalled(Pusher):
         async def push_transcript_records(self, run_id, records):
             await asyncio.Event().wait()
@@ -266,6 +277,65 @@ def test_transcript_close_deadline_accounts_for_drops():
     else:
         raise AssertionError("close unexpectedly succeeded against a stalled socket")
     assert time.monotonic() - started < 1.0
+    assert recorder.buffered_bytes > 0
+    assert recorder.overflow_counts.get("shutdown_deadline", 0) == 0
+
+
+def test_close_after_empty_buffer_sends_final_request_per_recorded_run():
+    pusher = Pusher()
+    pusher.offline = False
+    second_run = "0193f6a2-7c1f-7d10-8a11-2b3c4d5e6f71"
+    recorder = TranscriptRecorder(pusher, max_bytes=4096)
+    recorder._record(TranscriptTrace(SESSION, RUN), 1, "agent", "message", {"text": "one"})
+    recorder._record(TranscriptTrace(SESSION, second_run), 1, "agent", "message", {"text": "two"})
+    awaitable = recorder.flush_transcript()
+    asyncio.run(awaitable)
     assert recorder.buffered_bytes == 0
-    assert recorder.overflow_count > 0
-    assert recorder.overflow_counts["shutdown_deadline"] == 2
+    assert pusher.close_calls == []
+    asyncio.run(recorder.close(timeout=0.2))
+    assert pusher.close_calls == [RUN, second_run]
+    assert len(pusher.calls) == 2
+
+
+def test_close_flushes_nonempty_buffer_before_close_signal():
+    pusher = Pusher()
+    pusher.offline = False
+    recorder = TranscriptRecorder(pusher, max_bytes=4096)
+    recorder._record(TranscriptTrace(SESSION, RUN), 1, "agent", "message", {"text": "pending"})
+    asyncio.run(recorder.close(timeout=0.2))
+    assert [run_id for run_id, _ in pusher.calls] == [RUN]
+    assert pusher.close_calls == [RUN]
+
+
+def test_close_retries_transient_close_signal_failure_with_empty_buffer():
+    class CloseOnce(Pusher):
+        def __init__(self):
+            super().__init__()
+            self.offline = False
+            self.close_attempts = 0
+
+        async def close_transcript_session(self, run_id):
+            self.close_attempts += 1
+            if self.close_attempts == 1:
+                raise KeiProxySocketError(
+                    "proxy_error",
+                    "C10 unavailable",
+                    code="transcript_capture_unavailable",
+                    status_code=503,
+                )
+            self.close_calls.append(run_id)
+
+    pusher = CloseOnce()
+    recorder = TranscriptRecorder(pusher, max_bytes=4096)
+    recorder._record(TranscriptTrace(SESSION, RUN), 1, "agent", "message", {"text": "done"})
+    asyncio.run(recorder.flush_transcript())
+    assert recorder.buffered_bytes == 0
+    try:
+        asyncio.run(recorder.close(timeout=0.2))
+    except KeiProxySocketError:
+        pass
+    else:
+        raise AssertionError("transient close failure was swallowed")
+    asyncio.run(recorder.close(timeout=0.2))
+    assert pusher.close_attempts == 2
+    assert pusher.close_calls == [RUN]

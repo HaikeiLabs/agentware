@@ -38,6 +38,7 @@ type TranscriptTrace struct {
 // TranscriptPusher sends a bounded batch through the authenticated runtime socket.
 type TranscriptPusher interface {
 	PushTranscriptRecords(context.Context, string, []json.RawMessage) error
+	CloseTranscriptSession(context.Context, string) error
 }
 
 type TranscriptRecorderOptions struct {
@@ -60,11 +61,15 @@ type TranscriptRecorder struct {
 	periodicStop   chan struct{}
 	periodicDone   chan struct{}
 	stopOnce       sync.Once
+	closing        bool
 	pusher         TranscriptPusher
 	logger         *slog.Logger
 	maxBytes       int
 	used           int
 	queue          []transcriptEntry
+	runs           []string
+	runSet         map[string]struct{}
+	closedRuns     map[string]struct{}
 	overflow       uint64
 	overflowCounts map[string]uint64
 	warnedOffline  bool
@@ -96,7 +101,7 @@ func NewTranscriptRecorder(pusher TranscriptPusher, opts TranscriptRecorderOptio
 	if opts.Logger == nil {
 		opts.Logger = slog.Default()
 	}
-	r := &TranscriptRecorder{pusher: pusher, logger: opts.Logger, maxBytes: opts.MaxBytes, overflowCounts: make(map[string]uint64), flushMu: make(chan struct{}, 1), periodicStop: make(chan struct{}), periodicDone: make(chan struct{})}
+	r := &TranscriptRecorder{pusher: pusher, logger: opts.Logger, maxBytes: opts.MaxBytes, overflowCounts: make(map[string]uint64), runSet: make(map[string]struct{}), closedRuns: make(map[string]struct{}), flushMu: make(chan struct{}, 1), periodicStop: make(chan struct{}), periodicDone: make(chan struct{})}
 	if opts.MaxBytes > 0 {
 		go r.periodicFlush()
 	} else {
@@ -303,7 +308,7 @@ func sensitiveTranscriptKey(k string) bool {
 func (r *TranscriptRecorder) record(trace TranscriptTrace, seq uint64, role, kind string, native map[string]any, toolName, toolUseID string) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if r.closed || r.maxBytes == 0 {
+	if r.closed || r.closing || r.maxBytes == 0 {
 		return
 	}
 	encodedNative, err := json.Marshal(native)
@@ -344,6 +349,10 @@ func (r *TranscriptRecorder) record(trace TranscriptTrace, seq uint64, role, kin
 	}
 	r.queue = append(r.queue, transcriptEntry{raw: data, size: size})
 	r.used += size
+	if _, exists := r.runSet[trace.AgentRunID]; !exists {
+		r.runSet[trace.AgentRunID] = struct{}{}
+		r.runs = append(r.runs, trace.AgentRunID)
+	}
 }
 
 // OverflowCount reports records dropped because they were too large or evicted
@@ -431,13 +440,7 @@ func (r *TranscriptRecorder) FlushTranscript(ctx context.Context) error {
 		r.queue = r.queue[len(batch):]
 		r.mu.Unlock()
 		if err := r.pusher.PushTranscriptRecords(ctx, runID, batch); err != nil {
-			var status interface{ GetStatus() int }
-			var coded interface{ GetCode() string }
-			permanent := errors.As(err, &status) && (status.GetStatus() == 400 || status.GetStatus() == 413)
-			if errors.As(err, &status) && status.GetStatus() == 409 && errors.As(err, &coded) {
-				permanent = permanentTranscriptConflict(coded.GetCode())
-			}
-			if permanent {
+			if permanentTranscriptPushError(err) {
 				r.mu.Lock()
 				r.used -= bytes
 				r.drop("permanent_rejection", uint64(len(batch)))
@@ -472,9 +475,30 @@ func permanentTranscriptConflict(code string) bool {
 	}
 }
 
-// Close flushes with the caller's deadline, then accounts for records that
-// cannot be delivered before shutdown. It never waits beyond ctx's deadline.
+func permanentTranscriptPushError(err error) bool {
+	var status interface{ GetStatus() int }
+	if !errors.As(err, &status) {
+		return false
+	}
+	if status.GetStatus() == 400 || status.GetStatus() == 413 {
+		return true
+	}
+	var coded interface{ GetCode() string }
+	return status.GetStatus() == 409 && errors.As(err, &coded) && permanentTranscriptConflict(coded.GetCode())
+}
+
+// Close flushes all captured records, then closes every run that contributed a
+// queued record. Failed transient work remains buffered and Close may be retried.
 func (r *TranscriptRecorder) Close(ctx context.Context) error {
+	r.mu.Lock()
+	if r.closed {
+		r.mu.Unlock()
+		return nil
+	}
+	r.closing = true
+	runs := append([]string(nil), r.runs...)
+	r.mu.Unlock()
+
 	r.stopOnce.Do(func() {
 		if r.maxBytes > 0 {
 			close(r.periodicStop)
@@ -483,20 +507,27 @@ func (r *TranscriptRecorder) Close(ctx context.Context) error {
 	select {
 	case <-r.periodicDone:
 	case <-ctx.Done():
+		return ctx.Err()
 	}
-	err := r.FlushTranscript(ctx)
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	r.closed = true
-	if len(r.queue) > 0 {
-		reason := "shutdown_unflushed"
-		if err != nil {
-			reason = "shutdown_deadline"
+	if err := r.FlushTranscript(ctx); err != nil {
+		return err
+	}
+	for _, runID := range runs {
+		r.mu.Lock()
+		_, alreadyClosed := r.closedRuns[runID]
+		r.mu.Unlock()
+		if alreadyClosed {
+			continue
 		}
-		r.overflow += uint64(len(r.queue))
-		r.overflowCounts[reason] += uint64(len(r.queue))
-		r.queue = nil
-		r.used = 0
+		if err := r.pusher.CloseTranscriptSession(ctx, runID); err != nil && !permanentTranscriptPushError(err) {
+			return err
+		}
+		r.mu.Lock()
+		r.closedRuns[runID] = struct{}{}
+		r.mu.Unlock()
 	}
-	return err
+	r.mu.Lock()
+	r.closed = true
+	r.mu.Unlock()
+	return nil
 }

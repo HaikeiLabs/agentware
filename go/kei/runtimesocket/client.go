@@ -300,7 +300,20 @@ func (c *Client) OpenSession(ctx context.Context, identity SessionIdentity) (Ses
 // local serve socket. agentRunID and every record's trace.agent_run_id must
 // match; the daemon enforces that invariant again.
 func (c *Client) PushTranscriptRecords(ctx context.Context, agentRunID string, records []json.RawMessage) error {
-	if agentRunID == "" || len(records) == 0 {
+	if len(records) == 0 {
+		return errors.New("transcript records are required")
+	}
+	return c.pushTranscriptRequest(ctx, agentRunID, records, false)
+}
+
+// CloseTranscriptSession sends C10's close-only request after the caller has
+// flushed all transcript records for this run.
+func (c *Client) CloseTranscriptSession(ctx context.Context, agentRunID string) error {
+	return c.pushTranscriptRequest(ctx, agentRunID, nil, true)
+}
+
+func (c *Client) pushTranscriptRequest(ctx context.Context, agentRunID string, records []json.RawMessage, sessionClosed bool) error {
+	if agentRunID == "" || (len(records) == 0 && !sessionClosed) {
 		return errors.New("agent_run_id and transcript records are required")
 	}
 	encodedRecords := make([]any, len(records))
@@ -310,7 +323,11 @@ func (c *Client) PushTranscriptRecords(ctx context.Context, agentRunID string, r
 		}
 		encodedRecords[i] = json.RawMessage(record)
 	}
-	resp, err := c.send(ctx, http.MethodPost, "/v1/transcript-records", "", map[string]any{"agent_run_id": agentRunID, "records": encodedRecords}, c.timeout())
+	body := map[string]any{"agent_run_id": agentRunID, "records": encodedRecords}
+	if sessionClosed {
+		body["session_closed"] = true
+	}
+	resp, err := c.send(ctx, http.MethodPost, "/v1/transcript-records", "", body, c.timeout())
 	if err != nil {
 		return err
 	}

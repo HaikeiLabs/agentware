@@ -10,6 +10,7 @@ import logging
 import os
 import re
 import threading
+import time
 import uuid
 from dataclasses import asdict, dataclass
 from typing import TYPE_CHECKING, Any, Protocol
@@ -24,10 +25,26 @@ MAX_TRANSCRIPT_REQUEST_BYTES = 1024 * 1024
 TRANSCRIPT_FLUSH_INTERVAL_SECONDS = 30
 
 
+def _permanent_transcript_error(error: BaseException) -> bool:
+    status = getattr(error, "status_code", 0)
+    code = getattr(error, "code", "")
+    return status in (400, 413) or (
+        status == 409
+        and code
+        in {
+            "transcript_capture_disabled",
+            "transcript_capture_epoch_stale",
+            "transcript_session_closed",
+        }
+    )
+
+
 class TranscriptPusher(Protocol):
     async def push_transcript_records(
         self, agent_run_id: str, records: list[dict[str, Any]]
     ) -> None: ...
+
+    async def close_transcript_session(self, agent_run_id: str) -> None: ...
 
 
 @dataclass(frozen=True)
@@ -129,6 +146,10 @@ class TranscriptRecorder:
         self._lock = threading.Lock()
         self._flush_lock = threading.Lock()
         self._queue: list[tuple[str, bytes, int]] = []
+        self._runs: list[str] = []
+        self._run_set: set[str] = set()
+        self._closed_runs: set[str] = set()
+        self._closing = False
         self._used = 0
         self._inflight = 0
         self._stop_periodic = threading.Event()
@@ -191,7 +212,7 @@ class TranscriptRecorder:
         if self._max_bytes == 0:
             return
         with self._lock:
-            if self._closed:
+            if self._closed or self._closing:
                 return
             trace_ref = {
                 "trace_session_id": trace.trace_session_id,
@@ -233,6 +254,9 @@ class TranscriptRecorder:
                 return
             self._queue.append((trace.agent_run_id, encoded, size))
             self._used += size
+            if trace.agent_run_id not in self._run_set:
+                self._run_set.add(trace.agent_run_id)
+                self._runs.append(trace.agent_run_id)
 
     @property
     def overflow_count(self) -> int:
@@ -351,29 +375,41 @@ class TranscriptRecorder:
         await flush()
 
     async def close(self, timeout: float = 5.0) -> None:
-        self._stop_periodic.set()
-        error: BaseException | None = None
-        try:
-            await self.flush_transcript(timeout)
-        except BaseException as exc:
-            error = exc
+        """Flush records, then close every run captured by this recorder.
+
+        Transient failures keep buffered records and the pending close signal so
+        callers can retry close with a fresh deadline.
+        """
+        deadline = time.monotonic() + max(timeout, 0)
         with self._lock:
-            self._closed = True
-            pending = len(self._queue) + self._inflight
-            if pending:
-                self._drop(
-                    "shutdown_deadline" if error is not None else "shutdown_unflushed",
-                    pending,
-                )
-                self._queue.clear()
-                self._inflight = 0
-                self._used = 0
-        thread = self._periodic_thread
-        if thread is not None and thread is not threading.current_thread():
-            await asyncio.to_thread(thread.join, min(max(timeout, 0), 0.25))
-        atexit.unregister(self._atexit_close)
-        if error is not None:
-            raise error
+            if self._closed:
+                return
+            self._closing = True
+            runs = tuple(self._runs)
+        self._stop_periodic.set()
+        try:
+            await self.flush_transcript(max(0, deadline - time.monotonic()))
+            for run_id in runs:
+                with self._lock:
+                    if run_id in self._closed_runs:
+                        continue
+                remaining = max(0, deadline - time.monotonic())
+                try:
+                    await asyncio.wait_for(
+                        self._pusher.close_transcript_session(run_id), timeout=remaining
+                    )
+                except BaseException as exc:
+                    if not _permanent_transcript_error(exc):
+                        raise
+                with self._lock:
+                    self._closed_runs.add(run_id)
+            with self._lock:
+                self._closed = True
+            atexit.unregister(self._atexit_close)
+        finally:
+            thread = self._periodic_thread
+            if thread is not None and thread is not threading.current_thread():
+                await asyncio.to_thread(thread.join, min(max(timeout, 0), 0.25))
 
 
 def _messages_fingerprint(messages: list[Message]) -> bytes:

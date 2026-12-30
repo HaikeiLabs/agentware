@@ -19,6 +19,7 @@ export interface TranscriptPusher {
     agentRunId: string,
     records: Record<string, unknown>[],
   ): Promise<void>;
+  closeTranscriptSession(agentRunId: string): Promise<void>;
 }
 
 interface Entry {
@@ -32,6 +33,22 @@ const secretPatterns = [
   /\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b/g,
   /(api[_-]?key|access[_-]?token|password|secret)\s*[:=]\s*[^\s,;]+/gi,
 ];
+function isPermanentTranscriptError(error: unknown): boolean {
+  if (typeof error !== "object" || error === null) return false;
+  const status = "status" in error ? Number(error.status) : 0;
+  const code = "code" in error ? String(error.code) : "";
+  return (
+    status === 400 ||
+    status === 413 ||
+    (status === 409 &&
+      [
+        "transcript_capture_disabled",
+        "transcript_capture_epoch_stale",
+        "transcript_session_closed",
+      ].includes(code))
+  );
+}
+
 const secretKeys = [
   "token",
   "secret",
@@ -91,6 +108,9 @@ function validUUID(value: string): boolean {
 /** A byte-bounded process recorder shared by session-specific backend wrappers. */
 export class TranscriptRecorder {
   private readonly queue: Entry[] = [];
+  private readonly runIds: string[] = [];
+  private readonly runIdSet = new Set<string>();
+  private readonly closedRunIds = new Set<string>();
   private readonly maxBytes: number;
   private used = 0;
   private inFlight = 0;
@@ -194,6 +214,10 @@ export class TranscriptRecorder {
     }
     this.queue.push({ runId: trace.agent_run_id, raw, size });
     this.used += size;
+    if (!this.runIdSet.has(trace.agent_run_id)) {
+      this.runIdSet.add(trace.agent_run_id);
+      this.runIds.push(trace.agent_run_id);
+    }
   }
 
   get overflowCount(): number {
@@ -308,28 +332,37 @@ export class TranscriptRecorder {
     await send();
   }
 
+  /** Flush records and send one final close-only request per captured run. */
   async close(timeoutMs = 5000): Promise<void> {
+    if (this.closed) return;
     this.closing = true;
-    let failure: unknown;
-    try {
-      await this.flush_transcript(timeoutMs);
-    } catch (error) {
-      failure = error;
+    const deadline = Date.now() + Math.max(0, timeoutMs);
+    if (this.periodicTimer) clearInterval(this.periodicTimer);
+    await this.flush_transcript(Math.max(0, deadline - Date.now()));
+    for (const runId of this.runIds) {
+      if (this.closedRunIds.has(runId)) continue;
+      const remaining = Math.max(0, deadline - Date.now());
+      await new Promise<void>((resolve, reject) => {
+        const timer = setTimeout(
+          () => reject(new Error("transcript close deadline exceeded")),
+          remaining,
+        );
+        this.pusher.closeTranscriptSession(runId).then(
+          () => {
+            clearTimeout(timer);
+            resolve();
+          },
+          (error: unknown) => {
+            clearTimeout(timer);
+            if (isPermanentTranscriptError(error)) resolve();
+            else reject(error);
+          },
+        );
+      });
+      this.closedRunIds.add(runId);
     }
     this.closed = true;
     activeRecorders.delete(this);
-    if (this.periodicTimer) clearInterval(this.periodicTimer);
-    const pending = this.queue.length + this.inFlight;
-    if (pending) {
-      this.drop(
-        failure !== undefined ? "shutdown_deadline" : "shutdown_unflushed",
-        pending,
-      );
-      this.queue.length = 0;
-      this.inFlight = 0;
-      this.used = 0;
-    }
-    if (failure !== undefined) throw failure;
   }
 }
 

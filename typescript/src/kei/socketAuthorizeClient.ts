@@ -120,7 +120,12 @@ export class KeiProxySocketError extends KeiProxyAuthorizeError {
   readonly code: string;
   readonly status: number;
 
-  constructor(reasonClass: KeiProxyReasonClass, detail: string, code = "", status = 0) {
+  constructor(
+    reasonClass: KeiProxyReasonClass,
+    detail: string,
+    code = "",
+    status = 0,
+  ) {
     super(reasonClass, detail);
     this.name = "KeiProxySocketError";
     this.code = code;
@@ -761,12 +766,7 @@ export class KeiProxySocketAuthorizeClient {
     agentRunId: string,
     records: Record<string, unknown>[],
   ): Promise<void> {
-    if (
-      !/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(
-        agentRunId,
-      ) ||
-      records.length === 0
-    ) {
+    if (!this.isCanonicalRunId(agentRunId) || records.length === 0) {
       throw new TypeError(
         "canonical agentRunId and transcript records are required",
       );
@@ -775,6 +775,26 @@ export class KeiProxySocketAuthorizeClient {
       body: { agent_run_id: agentRunId, records } as JsonObject,
     });
     checkStatus(response);
+  }
+
+  /** Send C10's final close-only transcript request for one run. */
+  async closeTranscriptSession(agentRunId: string): Promise<void> {
+    if (!this.isCanonicalRunId(agentRunId))
+      throw new TypeError("canonical agentRunId is required");
+    const response = await this.send("POST", "/v1/transcript-records", {
+      body: {
+        agent_run_id: agentRunId,
+        records: [],
+        session_closed: true,
+      },
+    });
+    checkStatus(response);
+  }
+
+  private isCanonicalRunId(agentRunId: string): boolean {
+    return /^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(
+      agentRunId,
+    );
   }
 
   /**

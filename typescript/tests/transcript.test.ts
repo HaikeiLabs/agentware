@@ -8,6 +8,7 @@ import {
 } from "../src/middleware/transcript.js";
 import type { Backend } from "../src/llm/backend.js";
 import type { Response } from "../src/llm/response.js";
+import { KeiProxySocketAuthorizeClient } from "../src/kei/socketAuthorizeClient.js";
 
 const trace: TranscriptTrace = {
   trace_session_id: "0193f6a2-7c1e-7b3a-9d2e-4f8a1c2b3d4e",
@@ -33,6 +34,7 @@ const backend: Backend = {
 test("refuses missing or inconsistent ADR-054 identity", () => {
   const recorder = new TranscriptRecorder({
     pushTranscriptRecords: jest.fn(async () => undefined),
+    closeTranscriptSession: jest.fn(async () => undefined),
   });
   expect(() =>
     recorder.wrap({ ...trace, trace_session_id: "unknown" }, backend),
@@ -51,6 +53,7 @@ test("records redacted messages, warns once offline, and recovers on flush", asy
     pushTranscriptRecords: jest.fn(async () => {
       if (offline) throw new Error("offline");
     }),
+    closeTranscriptSession: jest.fn(async () => undefined),
   };
   const warn = jest.fn();
   const recorder = new TranscriptRecorder(pusher, 4096, { warn });
@@ -75,7 +78,10 @@ test("records redacted messages, warns once offline, and recovers on flush", asy
 });
 
 test("100 concurrent session wrappers share a bounded buffer and count overflow", () => {
-  const pusher = { pushTranscriptRecords: jest.fn(async () => undefined) };
+  const pusher = {
+    pushTranscriptRecords: jest.fn(async () => undefined),
+    closeTranscriptSession: jest.fn(async () => undefined),
+  };
   const recorder = new TranscriptRecorder(pusher, 64 * 1024, {
     warn: jest.fn(),
   });
@@ -105,7 +111,10 @@ test("100 concurrent session wrappers share a bounded buffer and count overflow"
 });
 
 test("cumulative histories record only new messages and retain monotonic per-run sequence", async () => {
-  const pusher = { pushTranscriptRecords: jest.fn(async () => undefined) };
+  const pusher = {
+    pushTranscriptRecords: jest.fn(async () => undefined),
+    closeTranscriptSession: jest.fn(async () => undefined),
+  };
   const recorder = new TranscriptRecorder(pusher, 4096, { warn: jest.fn() });
   const wrapped = recorder.wrap(trace, backend);
   wrapped.complete([{ role: "user", content: "first" }]);
@@ -145,7 +154,10 @@ test("cumulative histories record only new messages and retain monotonic per-run
 test("periodic flush runs without an explicit flush", async () => {
   jest.useFakeTimers();
   try {
-    const pusher = { pushTranscriptRecords: jest.fn(async () => undefined) };
+    const pusher = {
+      pushTranscriptRecords: jest.fn(async () => undefined),
+      closeTranscriptSession: jest.fn(async () => undefined),
+    };
     const recorder = new TranscriptRecorder(pusher, 4096, { warn: jest.fn() });
     recorder.wrap(trace, backend).complete([]);
     await jest.advanceTimersByTimeAsync(TRANSCRIPT_FLUSH_INTERVAL_MS);
@@ -157,7 +169,10 @@ test("periodic flush runs without an explicit flush", async () => {
 });
 
 test("same-length compaction records the replacement snapshot", async () => {
-  const pusher = { pushTranscriptRecords: jest.fn(async () => undefined) };
+  const pusher = {
+    pushTranscriptRecords: jest.fn(async () => undefined),
+    closeTranscriptSession: jest.fn(async () => undefined),
+  };
   const recorder = new TranscriptRecorder(pusher, 8192, { warn: jest.fn() });
   const wrapped = recorder.wrap(trace, backend);
   wrapped.complete([
@@ -182,18 +197,25 @@ test.each([
   [409, "transcript_capture_disabled"],
   [409, "transcript_capture_epoch_stale"],
   [409, "transcript_session_closed"],
-])("C10 permanent HTTP %i (%s) rejects and drops the batch", async (status, code) => {
-  const pusher = {
-    pushTranscriptRecords: jest.fn(async () => {
-      throw Object.assign(new Error("permanent C10 response"), { status, code });
-    }),
-  };
-  const recorder = new TranscriptRecorder(pusher, 4096, { warn: jest.fn() });
-  recorder.wrap(trace, backend).complete([]);
-  await recorder.flush_transcript();
-  expect(recorder.bufferedBytes).toBe(0);
-  expect(recorder.overflowCounts.permanent_rejection).toBe(2);
-});
+])(
+  "C10 permanent HTTP %i (%s) rejects and drops the batch",
+  async (status, code) => {
+    const pusher = {
+      pushTranscriptRecords: jest.fn(async () => {
+        throw Object.assign(new Error("permanent C10 response"), {
+          status,
+          code,
+        });
+      }),
+      closeTranscriptSession: jest.fn(async () => undefined),
+    };
+    const recorder = new TranscriptRecorder(pusher, 4096, { warn: jest.fn() });
+    recorder.wrap(trace, backend).complete([]);
+    await recorder.flush_transcript();
+    expect(recorder.bufferedBytes).toBe(0);
+    expect(recorder.overflowCounts.permanent_rejection).toBe(2);
+  },
+);
 
 test.each([
   [401, "invalid_runtime_token"],
@@ -204,6 +226,7 @@ test.each([
     pushTranscriptRecords: jest.fn(async () => {
       throw Object.assign(new Error("runtime not ready"), { status, code });
     }),
+    closeTranscriptSession: jest.fn(async () => undefined),
   };
   const recorder = new TranscriptRecorder(pusher, 4096, { warn: jest.fn() });
   recorder.wrap(trace, backend).complete([]);
@@ -227,6 +250,7 @@ test("valid records after a typed C10 conflict still flush", async () => {
           code: "transcript_session_closed",
         });
     }),
+    closeTranscriptSession: jest.fn(async () => undefined),
   };
   const recorder = new TranscriptRecorder(pusher, 4096, { warn: jest.fn() });
   recorder.record({ ...trace, agent_run_id: badRun }, 1, "agent", "message", {
@@ -241,13 +265,109 @@ test("valid records after a typed C10 conflict still flush", async () => {
   expect(recorder.bufferedBytes).toBe(0);
 });
 
-test("close respects deadline and accounts for buffered records", async () => {
+test("socket client sends C10's exact close-only payload", async () => {
+  const client = new KeiProxySocketAuthorizeClient({
+    env: { KEI_RUNTIME_TOKEN: "runtime-secret" },
+  });
+  const send = jest
+    .spyOn(
+      client as unknown as { send: (...args: unknown[]) => Promise<unknown> },
+      "send",
+    )
+    .mockResolvedValue({ status: 202, body: Buffer.alloc(0) });
+  await client.closeTranscriptSession(trace.agent_run_id);
+  expect(send).toHaveBeenCalledWith("POST", "/v1/transcript-records", {
+    body: {
+      agent_run_id: trace.agent_run_id,
+      records: [],
+      session_closed: true,
+    },
+  });
+});
+
+test("close flushes first, then sends close for every tracked run with an empty buffer", async () => {
+  const secondRun = "0193f6a2-7c1f-7d10-8a11-2b3c4d5e6f71";
+  const events: string[] = [];
+  const pusher = {
+    pushTranscriptRecords: jest.fn(async (runId: string) => {
+      events.push(`push:${runId}`);
+    }),
+    closeTranscriptSession: jest.fn(async (runId: string) => {
+      events.push(`close:${runId}`);
+    }),
+  };
+  const recorder = new TranscriptRecorder(pusher, 4096, { warn: jest.fn() });
+  recorder.record(trace, 1, "agent", "message", { text: "one" });
+  recorder.record(
+    { ...trace, agent_run_id: secondRun },
+    1,
+    "agent",
+    "message",
+    { text: "two" },
+  );
+  await recorder.flush_transcript();
+  expect(recorder.bufferedBytes).toBe(0);
+  expect(pusher.closeTranscriptSession).not.toHaveBeenCalled();
+  await recorder.close(1000);
+  expect(events).toEqual([
+    `push:${trace.agent_run_id}`,
+    `push:${secondRun}`,
+    `close:${trace.agent_run_id}`,
+    `close:${secondRun}`,
+  ]);
+  await recorder.close(1000);
+  expect(pusher.closeTranscriptSession).toHaveBeenCalledTimes(2);
+});
+
+test("close flushes a nonempty buffer before sending the close signal", async () => {
+  const events: string[] = [];
+  const pusher = {
+    pushTranscriptRecords: jest.fn(async (runId: string) => {
+      events.push(`push:${runId}`);
+    }),
+    closeTranscriptSession: jest.fn(async (runId: string) => {
+      events.push(`close:${runId}`);
+    }),
+  };
+  const recorder = new TranscriptRecorder(pusher, 4096, { warn: jest.fn() });
+  recorder.record(trace, 1, "agent", "message", { text: "pending" });
+  await recorder.close(1000);
+  expect(events).toEqual([
+    `push:${trace.agent_run_id}`,
+    `close:${trace.agent_run_id}`,
+  ]);
+});
+
+test("close retries a transient final close request with an empty buffer", async () => {
+  let attempts = 0;
+  const pusher = {
+    pushTranscriptRecords: jest.fn(async () => undefined),
+    closeTranscriptSession: jest.fn(async () => {
+      attempts++;
+      if (attempts === 1)
+        throw Object.assign(new Error("unavailable"), {
+          status: 503,
+          code: "transcript_capture_unavailable",
+        });
+    }),
+  };
+  const recorder = new TranscriptRecorder(pusher, 4096, { warn: jest.fn() });
+  recorder.record(trace, 1, "agent", "message", { text: "already flushed" });
+  await recorder.flush_transcript();
+  expect(recorder.bufferedBytes).toBe(0);
+  await expect(recorder.close(1000)).rejects.toThrow("unavailable");
+  await recorder.close(1000);
+  expect(attempts).toBe(2);
+});
+
+test("close respects deadline and preserves transiently buffered records", async () => {
   const pusher = {
     pushTranscriptRecords: jest.fn(() => new Promise<void>(() => undefined)),
+    closeTranscriptSession: jest.fn(async () => undefined),
   };
   const recorder = new TranscriptRecorder(pusher, 4096, { warn: jest.fn() });
   recorder.wrap(trace, backend).complete([]);
   await expect(recorder.close(10)).rejects.toThrow("deadline");
-  expect(recorder.bufferedBytes).toBe(0);
-  expect(recorder.overflowCount).toBeGreaterThan(0);
+  expect(recorder.bufferedBytes).toBeGreaterThan(0);
+  expect(recorder.overflowCounts.shutdown_deadline ?? 0).toBe(0);
 });

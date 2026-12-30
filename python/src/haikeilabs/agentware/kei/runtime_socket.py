@@ -756,17 +756,29 @@ class KeiProxySocketAuthorizeClient:
         self, agent_run_id: str, records: list[Mapping[str, Any]]
     ) -> None:
         """Append records through C10's authenticated local socket route."""
+        await self._push_transcript_request(agent_run_id, records, session_closed=False)
+
+    async def close_transcript_session(self, agent_run_id: str) -> None:
+        """Send C10's close-only request after records for this run are flushed."""
+        await self._push_transcript_request(agent_run_id, [], session_closed=True)
+
+    async def _push_transcript_request(
+        self,
+        agent_run_id: str,
+        records: list[Mapping[str, Any]],
+        *,
+        session_closed: bool,
+    ) -> None:
         import uuid
 
         if not isinstance(agent_run_id, str) or str(uuid.UUID(agent_run_id)) != agent_run_id:
             raise ValueError("agent_run_id must be a canonical UUID")
-        if not records:
+        if not records and not session_closed:
             raise ValueError("transcript records are required")
-        response = await self._send(
-            "POST",
-            "/v1/transcript-records",
-            json_body={"agent_run_id": agent_run_id, "records": records},
-        )
+        body: dict[str, Any] = {"agent_run_id": agent_run_id, "records": records}
+        if session_closed:
+            body["session_closed"] = True
+        response = await self._send("POST", "/v1/transcript-records", json_body=body)
         _check_status(response)
 
     # Transport ------------------------------------------------------------
