@@ -5,7 +5,10 @@ import time
 
 import httpx
 
-from haikeilabs.agentware.kei.runtime_socket import KeiProxySocketAuthorizeClient
+from haikeilabs.agentware.kei.runtime_socket import (
+    KeiProxySocketAuthorizeClient,
+    KeiProxySocketError,
+)
 from haikeilabs.agentware.llm.request import Message, Role
 from haikeilabs.agentware.llm.response import Response, ToolCall
 from haikeilabs.agentware.middleware.transcript import TranscriptRecorder, TranscriptTrace
@@ -112,6 +115,37 @@ def test_socket_pusher_posts_authenticated_c10_contract():
     assert seen[0].url.path == "/v1/transcript-records"
     assert seen[0].headers["authorization"] == "Bearer runtime-secret"
     assert seen[0].read().decode().find('"agent_run_id"') >= 0
+
+
+def test_cumulative_histories_record_only_new_messages():
+    pusher = Pusher()
+    pusher.offline = False
+    recorder = TranscriptRecorder(pusher, max_bytes=4096)
+    backend = recorder.wrap(TranscriptTrace(SESSION, RUN), Backend())
+    backend.complete([Message(Role.USER, "first")])
+    backend.complete(
+        [
+            Message(Role.USER, "first"),
+            Message(Role.ASSISTANT, "done"),
+            Message(Role.USER, "second"),
+        ]
+    )
+    asyncio.run(recorder.flush_transcript())
+    records = pusher.calls[0][1]
+    assert [record["record_seq"] for record in records] == [1, 2, 3, 4, 5]
+    assert sum(record["role"] == "user" for record in records) == 2
+
+
+def test_permanent_c10_rejection_drops_batch():
+    class Rejecting(Pusher):
+        async def push_transcript_records(self, run_id, records):
+            raise KeiProxySocketError("proxy_error", "bad request", status_code=400)
+
+    recorder = TranscriptRecorder(Rejecting(), max_bytes=4096)
+    recorder.wrap(TranscriptTrace(SESSION, RUN), Backend()).complete([])
+    asyncio.run(recorder.flush_transcript())
+    assert recorder.buffered_bytes == 0
+    assert recorder.overflow_counts["permanent_rejection"] == 1
 
 
 def test_transcript_close_deadline_accounts_for_drops():

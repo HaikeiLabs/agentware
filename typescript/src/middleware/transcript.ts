@@ -69,26 +69,37 @@ function validUUID(value: string): boolean {
 /** A byte-bounded process recorder shared by session-specific backend wrappers. */
 export class TranscriptRecorder {
   private readonly queue: Entry[] = [];
+  private readonly maxBytes: number;
   private used = 0;
+  private inFlight = 0;
   private overflow = 0;
   private readonly overflowReasons: Record<string, number> = {};
-  private readonly seq = new Map<string, number>();
   private warned = false;
   private closed = false;
   private closing = false;
   private flushing?: Promise<void>;
+  private readonly periodicTimer?: ReturnType<typeof setInterval>;
 
   constructor(
     private readonly pusher: TranscriptPusher,
-    private readonly maxBytes = DEFAULT_TRANSCRIPT_BUFFER_BYTES,
+    maxBytes = DEFAULT_TRANSCRIPT_BUFFER_BYTES,
     private readonly logger: Pick<Console, "warn"> = console,
   ) {
+    const configured = process.env.KEI_TRANSCRIPT_BUFFER_BYTES;
+    if (configured !== undefined && /^\d+$/.test(configured)) maxBytes = Number(configured);
+    this.maxBytes = maxBytes;
     if (!pusher)
       throw new TypeError(
         "transcript recorder requires an authenticated runtime socket pusher",
       );
     if (!Number.isSafeInteger(maxBytes) || maxBytes < 0)
       throw new RangeError("maxBytes must be a non-negative safe integer");
+    if (maxBytes > 0) {
+      this.periodicTimer = setInterval(() => {
+        void this.flush_transcript().catch(() => undefined);
+      }, 30_000);
+      if ("unref" in this.periodicTimer) this.periodicTimer.unref();
+    }
   }
 
   wrap(trace: TranscriptTrace, backend: Backend): Backend {
@@ -114,25 +125,25 @@ export class TranscriptRecorder {
 
   record(
     trace: TranscriptTrace,
+    seq: number,
     role: string,
     native: Record<string, unknown>,
   ): void {
     if (this.maxBytes === 0 || this.closed || this.closing) return;
-    const seq = (this.seq.get(trace.agent_run_id) ?? 0) + 1;
-    this.seq.set(trace.agent_run_id, seq);
-    const record: Record<string, unknown> = {
-      v: 1,
-      trace,
-      source_id: `sdk:${trace.agent_run_id}`,
-      record_seq: seq,
-      observed_at: null,
-      harness_kind: "custom",
-      role,
-      kind: "message",
-      native: safe(native),
-    };
     let size: number;
+    let record: Record<string, unknown>;
     try {
+      record = {
+        v: 1,
+        trace,
+        source_id: `sdk:${trace.agent_run_id}`,
+        record_seq: seq,
+        observed_at: null,
+        harness_kind: "custom",
+        role,
+        kind: "message",
+        native: safe(native),
+      };
       size = Buffer.byteLength(JSON.stringify(record), "utf8") + 1;
     } catch {
       this.drop("encoding_error");
@@ -145,6 +156,10 @@ export class TranscriptRecorder {
     while (this.used + size > this.maxBytes && this.queue.length) {
       this.used -= this.queue.shift()!.size;
       this.drop("buffer_overflow");
+    }
+    if (this.used + size > this.maxBytes) {
+      this.drop("buffer_overflow");
+      return;
     }
     this.queue.push({ runId: trace.agent_run_id, record, size });
     this.used += size;
@@ -205,9 +220,23 @@ export class TranscriptRecorder {
           this.drop("request_too_large");
           continue;
         }
+        const reserved = this.queue.splice(0, batch.length);
+        this.inFlight += reserved.length;
         try {
           await this.pusher.pushTranscriptRecords(runId, batch);
         } catch (error) {
+          const status = typeof error === "object" && error !== null && "status" in error
+            ? Number((error as { status: unknown }).status)
+            : 0;
+          if (this.closed) return;
+          if (status === 400 || status === 413) {
+            this.inFlight -= reserved.length;
+            this.used -= bytes;
+            this.drop("permanent_rejection", reserved.length);
+            continue;
+          }
+          this.inFlight -= reserved.length;
+          this.queue.unshift(...reserved);
           if (!this.warned) {
             this.warned = true;
             this.logger.warn(
@@ -217,11 +246,8 @@ export class TranscriptRecorder {
           throw error;
         }
         if (this.closed) return;
-        for (let i = 0; i < batch.length; i++) {
-          const sent = this.queue.shift();
-          if (!sent) break;
-          this.used -= sent.size;
-        }
+        this.inFlight -= reserved.length;
+        this.used -= bytes;
         this.warned = false;
       }
     };
@@ -237,12 +263,15 @@ export class TranscriptRecorder {
       failure = error;
     }
     this.closed = true;
-    if (this.queue.length) {
+    if (this.periodicTimer) clearInterval(this.periodicTimer);
+    const pending = this.queue.length + this.inFlight;
+    if (pending) {
       this.drop(
         failure !== undefined ? "shutdown_deadline" : "shutdown_unflushed",
-        this.queue.length,
+        pending,
       );
       this.queue.length = 0;
+      this.inFlight = 0;
       this.used = 0;
     }
     if (failure !== undefined) throw failure;
@@ -255,15 +284,19 @@ class RecordingBackend implements Backend {
     private readonly trace: TranscriptTrace,
     private readonly backend: Backend,
   ) {}
+  private seq = 0;
+  private seen = 0;
   complete(messages: Message[], tools?: ToolDefinition[]): Response {
-    for (const message of messages)
-      this.recorder.record(this.trace, message.role, {
+    const start = messages.length < this.seen ? 0 : this.seen;
+    this.seen = messages.length;
+    for (const message of messages.slice(start))
+      this.recorder.record(this.trace, ++this.seq, message.role, {
         text: message.content,
         tool_call_id: message.tool_call_id,
         tool_calls: message.tool_calls,
       });
     const response = this.backend.complete(messages, tools);
-    this.recorder.record(this.trace, "assistant", {
+    this.recorder.record(this.trace, ++this.seq, "assistant", {
       text: response.content,
       tool_calls: response.tool_calls,
       reasoning: response.reasoning,

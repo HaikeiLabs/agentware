@@ -80,6 +80,37 @@ test("100 concurrent session wrappers share a bounded buffer and count overflow"
   expect(recorder.overflowCounts.buffer_overflow).toBeGreaterThan(0);
 });
 
+test("cumulative histories record only new messages and retain monotonic per-run sequence", async () => {
+  const pusher = { pushTranscriptRecords: jest.fn(async () => undefined) };
+  const recorder = new TranscriptRecorder(pusher, 4096, { warn: jest.fn() });
+  const wrapped = recorder.wrap(trace, backend);
+  wrapped.complete([{ role: "user", content: "first" }]);
+  wrapped.complete([
+    { role: "user", content: "first" },
+    { role: "assistant", content: "done" },
+    { role: "user", content: "second" },
+  ]);
+  await recorder.flush_transcript();
+  const records = pusher.pushTranscriptRecords.mock.calls.flatMap((call) => call[1]);
+  expect(records.map((record) => record.record_seq)).toEqual([1, 2, 3, 4, 5]);
+  expect(records.filter((record) => record.role === "user")).toHaveLength(2);
+});
+
+test("permanent C10 request rejection drops only the rejected batch", async () => {
+  let rejected = true;
+  const pusher = {
+    pushTranscriptRecords: jest.fn(async () => {
+      if (rejected) throw Object.assign(new Error("bad request"), { status: 400 });
+    }),
+  };
+  const recorder = new TranscriptRecorder(pusher, 4096, { warn: jest.fn() });
+  recorder.wrap(trace, backend).complete([]);
+  await recorder.flush_transcript();
+  expect(recorder.bufferedBytes).toBe(0);
+  expect(recorder.overflowCounts.permanent_rejection).toBe(1);
+  rejected = false;
+});
+
 test("close respects deadline and accounts for buffered records", async () => {
   const pusher = {
     pushTranscriptRecords: jest.fn(() => new Promise<void>(() => undefined)),

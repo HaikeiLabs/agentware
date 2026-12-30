@@ -5,9 +5,12 @@ import (
 	"encoding/json"
 	"errors"
 	"log/slog"
+	"os"
 	"regexp"
+	"strconv"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/haikeilabs/agentware/go/llm"
@@ -50,11 +53,13 @@ type transcriptEntry struct {
 type TranscriptRecorder struct {
 	mu             sync.Mutex
 	flushMu        chan struct{}
+	periodicStop   chan struct{}
+	periodicDone   chan struct{}
+	stopOnce       sync.Once
 	pusher         TranscriptPusher
 	logger         *slog.Logger
 	maxBytes       int
 	used           int
-	nextSeq        map[string]uint64
 	queue          []transcriptEntry
 	overflow       uint64
 	overflowCounts map[string]uint64
@@ -69,13 +74,47 @@ func NewTranscriptRecorder(pusher TranscriptPusher, opts TranscriptRecorderOptio
 	if pusher == nil {
 		return nil, errors.New("transcript recorder requires a runtime socket pusher")
 	}
-	if opts.MaxBytes < 0 || (opts.MaxBytes == 0 && !opts.Disabled) {
+	if opts.MaxBytes < 0 {
+		return nil, errors.New("transcript buffer size must not be negative")
+	}
+	envConfigured := false
+	if value, ok := os.LookupEnv("KEI_TRANSCRIPT_BUFFER_BYTES"); ok {
+		if n, err := strconv.Atoi(value); err == nil && n >= 0 {
+			opts.MaxBytes = n
+			envConfigured = true
+		}
+	}
+	if opts.Disabled {
+		opts.MaxBytes = 0
+	} else if opts.MaxBytes == 0 && !envConfigured {
 		opts.MaxBytes = DefaultTranscriptBufferBytes
 	}
 	if opts.Logger == nil {
 		opts.Logger = slog.Default()
 	}
-	return &TranscriptRecorder{pusher: pusher, logger: opts.Logger, maxBytes: opts.MaxBytes, overflowCounts: make(map[string]uint64), nextSeq: make(map[string]uint64), flushMu: make(chan struct{}, 1)}, nil
+	r := &TranscriptRecorder{pusher: pusher, logger: opts.Logger, maxBytes: opts.MaxBytes, overflowCounts: make(map[string]uint64), flushMu: make(chan struct{}, 1), periodicStop: make(chan struct{}), periodicDone: make(chan struct{})}
+	if opts.MaxBytes > 0 {
+		go r.periodicFlush()
+	} else {
+		close(r.periodicDone)
+	}
+	return r, nil
+}
+
+func (r *TranscriptRecorder) periodicFlush() {
+	defer close(r.periodicDone)
+	ticker := time.NewTicker(30 * time.Second)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-r.periodicStop:
+			return
+		case <-ticker.C:
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			_ = r.FlushTranscript(ctx)
+			cancel()
+		}
+	}
 }
 
 // WithTrace returns a backend decorator. Trace IDs must be canonical UUIDs.
@@ -111,17 +150,35 @@ type recordingBackend struct {
 	llm.Backend
 	recorder *TranscriptRecorder
 	trace    TranscriptTrace
+	mu       sync.Mutex
+	seq      uint64
+	seen     int
 }
 
 func (b *recordingBackend) Complete(ctx context.Context, req *llm.Request) (*llm.Response, error) {
-	for _, m := range req.Messages {
-		b.recorder.record(b.trace, string(m.Role), map[string]any{"text": m.Content, "tool_call_id": m.ToolCallID, "tool_calls": m.ToolCalls})
+	b.mu.Lock()
+	start := b.seen
+	if len(req.Messages) < b.seen {
+		start = 0 // Compaction replaced the previous context; capture the compacted snapshot.
 	}
+	if len(req.Messages) >= b.seen {
+		b.seen = len(req.Messages)
+	} else {
+		b.seen = len(req.Messages)
+	}
+	for _, m := range req.Messages[start:] {
+		b.seq++
+		b.recorder.record(b.trace, b.seq, string(m.Role), map[string]any{"text": m.Content, "tool_call_id": m.ToolCallID, "tool_calls": m.ToolCalls})
+	}
+	b.mu.Unlock()
 	resp, err := b.Backend.Complete(ctx, req)
 	if err != nil {
 		return nil, err
 	}
-	b.recorder.record(b.trace, string(llm.RoleAssistant), map[string]any{"text": resp.Content, "tool_calls": resp.ToolCalls, "reasoning": resp.Reasoning})
+	b.mu.Lock()
+	b.seq++
+	b.recorder.record(b.trace, b.seq, string(llm.RoleAssistant), map[string]any{"text": resp.Content, "tool_calls": resp.ToolCalls, "reasoning": resp.Reasoning})
+	b.mu.Unlock()
 	return resp, nil
 }
 
@@ -172,14 +229,12 @@ func sensitiveTranscriptKey(k string) bool {
 	return false
 }
 
-func (r *TranscriptRecorder) record(trace TranscriptTrace, role string, native map[string]any) {
+func (r *TranscriptRecorder) record(trace TranscriptTrace, seq uint64, role string, native map[string]any) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if r.closed || r.maxBytes == 0 {
 		return
 	}
-	r.nextSeq[trace.AgentRunID]++
-	seq := r.nextSeq[trace.AgentRunID]
 	encodedNative, err := json.Marshal(native)
 	if err != nil {
 		r.drop("encoding_error")
@@ -206,13 +261,24 @@ func (r *TranscriptRecorder) record(trace TranscriptTrace, role string, native m
 		r.queue = r.queue[1:]
 		r.drop("buffer_overflow")
 	}
+	if r.used+size > r.maxBytes {
+		r.drop("buffer_overflow")
+		return
+	}
 	r.queue = append(r.queue, transcriptEntry{raw: data, size: size})
 	r.used += size
 }
 
 // OverflowCount reports records dropped because they were too large or evicted
 // to maintain the process-wide serialized-byte cap.
-func (r *TranscriptRecorder) drop(reason string) { r.overflow++; r.overflowCounts[reason]++ }
+func (r *TranscriptRecorder) drop(reason string, count ...uint64) {
+	n := uint64(1)
+	if len(count) > 0 {
+		n = count[0]
+	}
+	r.overflow += n
+	r.overflowCounts[reason] += n
+}
 
 // OverflowCounts returns a copy of drop totals keyed by reason.
 func (r *TranscriptRecorder) OverflowCounts() map[string]uint64 {
@@ -275,8 +341,21 @@ func (r *TranscriptRecorder) FlushTranscript(ctx context.Context) error {
 			r.mu.Unlock()
 			continue
 		}
+		reserved := append([]transcriptEntry(nil), r.queue[:len(batch)]...)
+		r.queue = r.queue[len(batch):]
 		r.mu.Unlock()
 		if err := r.pusher.PushTranscriptRecords(ctx, runID, batch); err != nil {
+			var status interface{ GetStatus() int }
+			if errors.As(err, &status) && (status.GetStatus() == 400 || status.GetStatus() == 413) {
+				r.mu.Lock()
+				r.used -= bytes
+				r.drop("permanent_rejection", uint64(len(batch)))
+				r.mu.Unlock()
+				continue
+			}
+			r.mu.Lock()
+			r.queue = append(reserved, r.queue...)
+			r.mu.Unlock()
 			r.mu.Lock()
 			first := !r.warnedOffline
 			r.warnedOffline = true
@@ -287,10 +366,7 @@ func (r *TranscriptRecorder) FlushTranscript(ctx context.Context) error {
 			return err
 		}
 		r.mu.Lock()
-		for i := 0; i < len(batch) && len(r.queue) > 0; i++ {
-			r.used -= r.queue[0].size
-			r.queue = r.queue[1:]
-		}
+		r.used -= bytes
 		r.warnedOffline = false
 		r.mu.Unlock()
 	}
@@ -299,6 +375,15 @@ func (r *TranscriptRecorder) FlushTranscript(ctx context.Context) error {
 // Close flushes with the caller's deadline, then accounts for records that
 // cannot be delivered before shutdown. It never waits beyond ctx's deadline.
 func (r *TranscriptRecorder) Close(ctx context.Context) error {
+	r.stopOnce.Do(func() {
+		if r.maxBytes > 0 {
+			close(r.periodicStop)
+		}
+	})
+	select {
+	case <-r.periodicDone:
+	case <-ctx.Done():
+	}
 	err := r.FlushTranscript(ctx)
 	r.mu.Lock()
 	defer r.mu.Unlock()

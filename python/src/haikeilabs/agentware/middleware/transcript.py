@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import os
 import re
 import threading
 import uuid
@@ -93,6 +94,14 @@ class TranscriptRecorder:
             raise ValueError("transcript recorder requires an authenticated runtime socket pusher")
         if max_bytes < 0:
             raise ValueError("max_bytes must not be negative")
+        configured = os.getenv("KEI_TRANSCRIPT_BUFFER_BYTES")
+        if configured is not None:
+            try:
+                value = int(configured)
+                if value >= 0:
+                    max_bytes = value
+            except ValueError:
+                pass
         self._pusher = pusher
         self._max_bytes = max_bytes
         self._logger = logger or logging.getLogger(__name__)
@@ -100,7 +109,6 @@ class TranscriptRecorder:
         self._flush_lock = asyncio.Lock()
         self._queue: list[tuple[str, dict[str, Any], int]] = []
         self._used = 0
-        self._seq: dict[str, int] = {}
         self._overflow = 0
         self._overflow_counts: dict[str, int] = {}
         self._warned = False
@@ -116,14 +124,12 @@ class TranscriptRecorder:
         self._overflow += count
         self._overflow_counts[reason] = self._overflow_counts.get(reason, 0) + count
 
-    def _record(self, trace: TranscriptTrace, role: str, native: dict[str, Any]) -> None:
+    def _record(self, trace: TranscriptTrace, seq: int, role: str, native: dict[str, Any]) -> None:
         if self._max_bytes == 0:
             return
         with self._lock:
             if self._closed:
                 return
-            seq = self._seq.get(trace.agent_run_id, 0) + 1
-            self._seq[trace.agent_run_id] = seq
             trace_ref = {
                 "trace_session_id": trace.trace_session_id,
                 "agent_run_id": trace.agent_run_id,
@@ -131,20 +137,20 @@ class TranscriptRecorder:
             }
             if trace.parent_agent_run_id:
                 trace_ref["parent_agent_run_id"] = trace.parent_agent_run_id
-            record = {
-                "v": 1,
-                "trace": trace_ref,
-                "source_id": f"sdk:{trace.agent_run_id}",
-                "record_seq": seq,
-                "observed_at": None,
-                "harness_kind": "custom",
-                "role": role,
-                "kind": "message",
-                "native": _safe(native),
-            }
             try:
+                record = {
+                    "v": 1,
+                    "trace": trace_ref,
+                    "source_id": f"sdk:{trace.agent_run_id}",
+                    "record_seq": seq,
+                    "observed_at": None,
+                    "harness_kind": "custom",
+                    "role": role,
+                    "kind": "message",
+                    "native": _safe(native),
+                }
                 encoded = json.dumps(record, separators=(",", ":"), ensure_ascii=False)
-            except (TypeError, ValueError):
+            except Exception:
                 self._drop("encoding_error")
                 return
             size = len(encoded.encode()) + 1
@@ -155,6 +161,9 @@ class TranscriptRecorder:
                 _, _, dropped = self._queue.pop(0)
                 self._used -= dropped
                 self._drop("buffer_overflow")
+            if self._used + size > self._max_bytes:
+                self._drop("buffer_overflow")
+                return
             self._queue.append((trace.agent_run_id, record, size))
             self._used += size
 
@@ -192,6 +201,7 @@ class TranscriptRecorder:
                     run_id = self._queue[0][0]
                     batch: list[dict[str, Any]] = []
                     total = 0
+                    batch_entries = []
                     for queued_run, record, size in self._queue:
                         if (
                             queued_run != run_id
@@ -199,16 +209,24 @@ class TranscriptRecorder:
                         ):
                             break
                         batch.append(record)
+                        batch_entries.append((queued_run, record, size))
                         total += size
                     if not batch:
                         _, _, size = self._queue.pop(0)
                         self._used -= size
                         self._drop("request_too_large")
                         continue
+                    del self._queue[: len(batch_entries)]
                 try:
                     await self._pusher.push_transcript_records(run_id, batch)
-                except Exception:
+                except BaseException as exc:
+                    status = getattr(exc, "status_code", 0)
                     with self._lock:
+                        if status in (400, 413):
+                            self._used -= total
+                            self._drop("permanent_rejection", len(batch_entries))
+                            continue
+                        self._queue[0:0] = batch_entries
                         should_warn = not self._warned
                         self._warned = True
                     if should_warn:
@@ -217,9 +235,7 @@ class TranscriptRecorder:
                         )
                     raise
                 with self._lock:
-                    for _ in batch:
-                        _, _, size = self._queue.pop(0)
-                        self._used -= size
+                    self._used -= total
                     self._warned = False
 
         await flush()
@@ -248,34 +264,45 @@ class RecordingBackend:
         self, recorder: TranscriptRecorder, trace: TranscriptTrace, backend: Backend
     ) -> None:
         self._recorder, self._trace, self._backend = recorder, trace, backend
+        self._seq = 0
+        self._seen = 0
+        self._record_lock = threading.Lock()
 
     def complete(
         self, messages: list[Message], tools: list[ToolDefinition] | None = None
     ) -> Response:
-        for message in messages:
-            self._recorder._record(
-                self._trace,
-                message.role.value,
-                {
-                    "text": message.content,
-                    "tool_call_id": message.tool_call_id,
-                    "tool_calls": message.tool_calls,
-                },
-            )
+        with self._record_lock:
+            start = 0 if len(messages) < self._seen else self._seen
+            self._seen = len(messages)
+            for message in messages[start:]:
+                self._seq += 1
+                self._recorder._record(
+                    self._trace,
+                    self._seq,
+                    message.role.value,
+                    {
+                        "text": message.content,
+                        "tool_call_id": message.tool_call_id,
+                        "tool_calls": message.tool_calls,
+                    },
+                )
         response = (
             self._backend.complete(messages, tools=tools)
             if tools is not None
             else self._backend.complete(messages)
         )
-        self._recorder._record(
-            self._trace,
-            "assistant",
-            {
-                "text": response.content,
-                "tool_calls": response.tool_calls,
-                "reasoning": response.reasoning,
-            },
-        )
+        with self._record_lock:
+            self._seq += 1
+            self._recorder._record(
+                self._trace,
+                self._seq,
+                "assistant",
+                {
+                    "text": response.content,
+                    "tool_calls": response.tool_calls,
+                    "reasoning": response.reasoning,
+                },
+            )
         return response
 
     def supports_native_tool_calling(self) -> bool:

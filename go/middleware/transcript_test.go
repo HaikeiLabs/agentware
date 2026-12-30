@@ -33,9 +33,15 @@ const transcriptTestRun = "0193f6a2-7c1f-7d10-8a11-2b3c4d5e6f70"
 
 func TestTranscriptRecorderRejectsUnverifiedTraceIdentity(t *testing.T) {
 	r, err := NewTranscriptRecorder(transcriptPushFunc(func(context.Context, string, []json.RawMessage) error { return nil }), TranscriptRecorderOptions{})
-	if err != nil { t.Fatal(err) }
-	if _, err := r.WithTrace(TranscriptTrace{TraceSessionID: "caller-claimed-session", AgentRunID: transcriptTestRun}, transcriptTestBackend{}); err == nil { t.Fatal("noncanonical trace identity was accepted") }
-	if _, err := r.WithTrace(TranscriptTrace{TraceSessionID: transcriptTestSession, AgentRunID: transcriptTestRun, ParentAgentRunID: transcriptTestSession, Linkage: "none"}, transcriptTestBackend{}); err == nil { t.Fatal("inconsistent parent linkage was accepted") }
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.WithTrace(TranscriptTrace{TraceSessionID: "caller-claimed-session", AgentRunID: transcriptTestRun}, transcriptTestBackend{}); err == nil {
+		t.Fatal("noncanonical trace identity was accepted")
+	}
+	if _, err := r.WithTrace(TranscriptTrace{TraceSessionID: transcriptTestSession, AgentRunID: transcriptTestRun, ParentAgentRunID: transcriptTestSession, Linkage: "none"}, transcriptTestBackend{}); err == nil {
+		t.Fatal("inconsistent parent linkage was accepted")
+	}
 }
 
 func TestTranscriptRecorderCapturesAndFlushesWithTraceRedaction(t *testing.T) {
@@ -145,6 +151,52 @@ func TestTranscriptRecorderOfflineWarningOnceAndRecovery(t *testing.T) {
 		t.Fatalf("buffer=%d calls=%d", r.BufferedBytes(), calls)
 	}
 }
+func TestTranscriptRecorderDoesNotDuplicateCumulativeHistory(t *testing.T) {
+	r, err := NewTranscriptRecorder(transcriptPushFunc(func(context.Context, string, []json.RawMessage) error { return nil }), TranscriptRecorderOptions{MaxBytes: 4096})
+	if err != nil {
+		t.Fatal(err)
+	}
+	backend, err := r.WithTrace(TranscriptTrace{TraceSessionID: transcriptTestSession, AgentRunID: transcriptTestRun}, transcriptTestBackend{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _ = backend.Complete(context.Background(), &llm.Request{Messages: []llm.Message{{Role: llm.RoleUser, Content: "first"}}})
+	_, _ = backend.Complete(context.Background(), &llm.Request{Messages: []llm.Message{{Role: llm.RoleUser, Content: "first"}, {Role: llm.RoleAssistant, Content: "done"}, {Role: llm.RoleUser, Content: "second"}}})
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if len(r.queue) != 5 {
+		t.Fatalf("records=%d, want 5", len(r.queue))
+	}
+	for i, entry := range r.queue {
+		var record struct {
+			Seq uint64 `json:"record_seq"`
+		}
+		if err := json.Unmarshal(entry.raw, &record); err != nil {
+			t.Fatal(err)
+		}
+		if record.Seq != uint64(i+1) {
+			t.Fatalf("record %d seq=%d", i, record.Seq)
+		}
+	}
+}
+
+type permanentTranscriptError struct{}
+
+func (permanentTranscriptError) Error() string  { return "bad transcript request" }
+func (permanentTranscriptError) GetStatus() int { return 400 }
+
+func TestTranscriptRecorderDropsC10PermanentRejection(t *testing.T) {
+	r, _ := NewTranscriptRecorder(transcriptPushFunc(func(context.Context, string, []json.RawMessage) error { return permanentTranscriptError{} }), TranscriptRecorderOptions{MaxBytes: 4096})
+	backend, _ := r.WithTrace(TranscriptTrace{TraceSessionID: transcriptTestSession, AgentRunID: transcriptTestRun}, transcriptTestBackend{})
+	_, _ = backend.Complete(context.Background(), &llm.Request{})
+	if err := r.FlushTranscript(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if r.BufferedBytes() != 0 || r.OverflowCounts()["permanent_rejection"] != 1 {
+		t.Fatalf("buffer=%d counts=%v", r.BufferedBytes(), r.OverflowCounts())
+	}
+}
+
 func TestTranscriptRecorderCloseHonorsDeadlineAndCountsLoss(t *testing.T) {
 	p := transcriptPushFunc(func(ctx context.Context, _ string, _ []json.RawMessage) error { <-ctx.Done(); return ctx.Err() })
 	r, _ := NewTranscriptRecorder(p, TranscriptRecorderOptions{MaxBytes: 2048})
